@@ -121,10 +121,9 @@ struct OptionalModuleControls: View {
 
     var body: some View {
         Button { showingModules = true } label: {
-            DSRowLabel(title: "管理可选功能", systemImage: "slider.horizontal.3")
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Label("管理可选功能", systemImage: "slider.horizontal.3")
+                .labelStyle(.iconOnly)
         }
-        .buttonStyle(.plain)
         .accessibilityIdentifier("friends.optionalModules")
         .sheet(isPresented: $showingModules) {
             NavigationStack {

@@ -248,7 +248,7 @@ struct PadFriendsDetailPane: View {
             }
 
             if entries.isEmpty {
-                Text("暂无已保存的共同记忆。私聊或群聊中可自动提炼，也可点击「管理记忆」手动添加。")
+                Text("暂无共同记忆。可以在私聊中积累，也可以手动添加。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
@@ -278,7 +278,7 @@ struct PadFriendsDetailPane: View {
         ContentUnavailableView {
             Label("选择一位好友或创建角色", systemImage: "person.2")
         } description: {
-            Text("创建独立人物档案，或从书架书籍中生成按阅读进度防剧透的书中好友，并支持邀请加入圆桌群聊。")
+            Text("创建人物档案，或从书架添加一位只聊到当前阅读进度的书中好友。")
         }
     }
 }

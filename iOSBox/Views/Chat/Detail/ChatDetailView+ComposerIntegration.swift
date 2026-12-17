@@ -101,6 +101,9 @@ extension ChatDetailView {
                     }
 
                     composer(writingFirst: true)
+                    if hasDraft, !inputFocused, let landingHeader {
+                        landingHeader
+                    }
 
                     if !hasDraft {
                         if let workspaceNavigation, geometry.size.width >= 600 {
@@ -117,8 +120,10 @@ extension ChatDetailView {
                                 }
                                 if preferences.showsFriendsWorkspace {
                                     padQuickEntryCard(
-                                        title: String(localized: "好友与圆桌"),
-                                        subtitle: String(localized: "书中好友伴读与持续记忆"),
+                                        title: String(localized: "好友"),
+                                        subtitle: preferences.showsBookFriends
+                                            ? String(localized: "书中好友伴读与持续记忆")
+                                            : String(localized: "语习私教"),
                                         symbol: "person.2.fill"
                                     ) {
                                         workspaceNavigation.openFriends()
@@ -133,7 +138,7 @@ extension ChatDetailView {
                                 .foregroundStyle(DS.Surface.inkSecondary)
                                 .padding(.horizontal, 2)
 
-                            quickSuggestionButton(String(localized: "帮我对比一下 Swift Actor 和传统锁的性能与适用场景"))
+                            quickSuggestionButton(String(localized: "用通俗的话解释这段文字"))
                             quickSuggestionButton(String(localized: "帮我把这段学习笔记整理成三个要点"))
                             LocalReadingSampleButton()
                                 .buttonStyle(.bordered)
@@ -151,7 +156,7 @@ extension ChatDetailView {
         }
         .safeAreaInset(edge: .top) {
             // Leave space for the model and send controls above the landscape keyboard.
-            if !inputFocused, let landingHeader { landingHeader }
+            if !hasDraft, !inputFocused, let landingHeader { landingHeader }
         }
     }
 

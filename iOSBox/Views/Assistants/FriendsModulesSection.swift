@@ -12,8 +12,8 @@ struct FriendsModulesSection: View {
     private var preferences: AppPreferences { .shared }
 
     var body: some View {
-        Section {
-            if preferences.showsEnglishCoach {
+        if preferences.showsEnglishCoach {
+            Section {
                 Button { destination = .coach(nil) } label: {
                     DSRowLabel(title: "语习私教", systemImage: "waveform.and.mic")
                 }
@@ -29,7 +29,6 @@ struct FriendsModulesSection: View {
                     .accessibilityIdentifier("friends.resumePractice")
                 }
             }
-            OptionalModuleControls()
         }
     }
 }

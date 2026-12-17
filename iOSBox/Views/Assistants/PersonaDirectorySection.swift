@@ -4,6 +4,7 @@ import FuguePersistence
 
 struct PersonaDirectorySection: View {
     let profiles: [PersonaProfile]
+    let latestChats: [UUID: Conversation]
     var searchQuery: String = ""
     var onOpenMemory: ((FriendMemorySubject) -> Void)? = nil
     @Environment(\.modelContext) private var context
@@ -15,7 +16,9 @@ struct PersonaDirectorySection: View {
     @State private var memoryStore = FriendMemoryStore.shared
 
     private var filteredProfiles: [PersonaProfile] {
-        FriendsDirectoryFilter.profiles(profiles, matching: searchQuery)
+        FriendsDirectoryFilter.profiles(profiles, matching: searchQuery).sorted {
+            (latestChats[$0.id]?.updatedAt ?? .distantPast) > (latestChats[$1.id]?.updatedAt ?? .distantPast)
+        }
     }
 
     var body: some View {
@@ -28,16 +31,26 @@ struct PersonaDirectorySection: View {
                             if let member { PersonaAvatar(identity: PersonaByline(member), size: 38) }
                             VStack(alignment: .leading) {
                                 Text(verbatim: profile.name).font(.headline)
-                                if let title = member?.title, !title.isEmpty {
+                                if let chat = latestChats[profile.id], !chat.lastMessagePreview.isEmpty {
+                                    Text(verbatim: MarkdownPreviewText.strip(chat.lastMessagePreview))
+                                        .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                                } else if let title = member?.title, !title.isEmpty {
                                     Text(verbatim: title).font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
+                            Spacer(minLength: 0)
                         }
+                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Text(verbatim: profile.name))
                     .accessibilityHint("私聊")
-                    Spacer()
+                    if let chat = latestChats[profile.id] {
+                        ConversationDateLabel.text(for: chat.updatedAt)
+                            .font(.caption).foregroundStyle(DS.Surface.inkSecondary)
+                    }
                     Menu {
                         Button("好友记忆") { presentMemory(.persona(profile)) }
                         Button("编辑人物档案") { do { editing = try profile.member() } catch { self.error = error.localizedDescription } }

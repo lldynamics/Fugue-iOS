@@ -42,7 +42,8 @@ struct LinkedChatFriendsSection: View {
             Button { onOpen(chat) } label: {
                 PhoneWorkspaceRow(
                     title: chat.linkedFriendName ?? chat.title,
-                    subtitle: String(localized: "继续原对话"),
+                    subtitle: chat.lastMessagePreview.isEmpty ? String(localized: "继续原对话")
+                        : MarkdownPreviewText.strip(chat.lastMessagePreview),
                     symbol: "person.crop.circle"
                 )
             }
@@ -101,6 +102,16 @@ struct FriendsAddMenu: View {
 }
 
 enum FriendsDirectoryFilter {
+    static func latestPersonaChats(_ conversations: [Conversation]) -> [UUID: Conversation] {
+        var latest: [UUID: Conversation] = [:]
+        for chat in conversations where !chat.isDeleted && !chat.isArenaMode && !chat.isGroupMode {
+            guard let id = chat.assistanceSettings.privatePersona?.profileID, chat.messageCount > 0 else { continue }
+            if let existing = latest[id], existing.updatedAt >= chat.updatedAt { continue }
+            latest[id] = chat
+        }
+        return latest
+    }
+
     static func linkedChats(_ conversations: [Conversation], matching query: String) -> [Conversation] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return conversations.filter { chat in

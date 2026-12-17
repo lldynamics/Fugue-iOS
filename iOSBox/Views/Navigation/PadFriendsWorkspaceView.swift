@@ -213,7 +213,7 @@ struct PadFriendsWorkspaceView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 PadCompactSpaceToolbarContent()
-                ToolbarItem(placement: .topBarTrailing) { friendsAddToolbarItem }
+                ToolbarItemGroup(placement: .topBarTrailing) { OptionalModuleControls(); friendsAddToolbarItem }
             }
         }
     }
@@ -240,7 +240,7 @@ struct PadFriendsWorkspaceView: View {
                     }
                 } else {
                     PadCompactSpaceToolbarContent()
-                    ToolbarItem(placement: .topBarTrailing) { friendsAddToolbarItem }
+                    ToolbarItemGroup(placement: .topBarTrailing) { OptionalModuleControls(); friendsAddToolbarItem }
                 }
             }
         }

@@ -32,7 +32,12 @@ struct BookFriendsDirectorySection: View {
                             VStack(alignment: .leading) {
                                 Text(verbatim: friend.name).font(.headline)
                                 Text("来自《\(friend.bookTitle)》 · \(friend.progressLabel(in: book))")
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                                if !chat.lastMessagePreview.isEmpty {
+                                    Text(verbatim: MarkdownPreviewText.strip(chat.lastMessagePreview))
+                                        .font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
@@ -112,6 +117,7 @@ struct PhoneFriendsView: View {
 
                 PersonaDirectorySection(
                     profiles: profiles,
+                    latestChats: FriendsDirectoryFilter.latestPersonaChats(conversations),
                     searchQuery: searchText,
                     onOpenMemory: { activeMemorySubject = $0 }
                 )
@@ -148,6 +154,7 @@ struct PhoneFriendsView: View {
             prompt: "搜索好友或书名"
         )
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { OptionalModuleControls() }
             if preferences.showsBookFriends {
                 ToolbarItem(placement: .topBarTrailing) {
                     FriendsAddMenu(
