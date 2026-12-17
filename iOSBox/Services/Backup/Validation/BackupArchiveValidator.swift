@@ -13,7 +13,7 @@ struct BackupJSONImportShape: Decodable {
     enum Key: String, CodingKey {
         case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceSettings, assistanceMetadata, revisions, attachments
         case providers, presets, requests, memories, books, annotations, tombstones
-        case personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
+        case workspaceDocuments, standaloneProjects, personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
     }
 
     private struct AnyKey: CodingKey {
@@ -41,7 +41,7 @@ struct BackupJSONImportShape: Decodable {
 
     private static let topLevelArrayKeys: [Key] = [
         .providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
-        .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers
+        .workspaceDocuments, .standaloneProjects, .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers
     ]
 
     let recordsUsed: Int
@@ -217,6 +217,7 @@ struct BackupContentBudget {
                 try count(project.name)
                 try count(project.instruction)
                 try count(project.notes)
+                for item in project.tasks ?? [] { try count(item.title) }
                 try count(project.defaultModelID)
             }
             for stage in settings.stageSummaries ?? [] {
@@ -231,6 +232,10 @@ struct BackupContentBudget {
                 try count(study.material)
                 for review in study.reviews ?? [] {
                     try count(review.question)
+                    for attempt in review.attempts {
+                        try count(attempt.answer)
+                        try count(attempt.explanation)
+                    }
                     try count(review.stableKey)
                 }
             }
@@ -239,6 +244,7 @@ struct BackupContentBudget {
             try BackupArchiveValidator.countRevisions(in: message, remaining: &remainingRevisions)
             try count(message.content)
             try count(message.reasoningContent)
+            try count(message.assistanceMetadata?.bookmarkedText)
             try count(message.assistanceMetadata?.quotedExcerpt)
             for material in message.assistanceMetadata?.quotedMaterials ?? [] {
                 try count(material.text)

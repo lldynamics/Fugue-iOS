@@ -195,7 +195,10 @@ enum BackupExportBuilder {
                 let reader = ModelContext(container)
                 reader.autosaveEnabled = false
                 var snapshot = try archive(context: reader, sidecars: sidecars, includeChapters: false, casStore: casStore)
-                if includeSecrets { return try payloadWithSecrets(archive: snapshot, context: reader, mcpTokensSnapshot: mcpTokens) }
+                if includeSecrets {
+                    if sidecars.includeMemoryCollections { try snapshot.captureWorkspace(in: reader) }
+                    return try payloadWithSecrets(archive: snapshot, context: reader, mcpTokensSnapshot: mcpTokens)
+                }
                 snapshot.removePrivateSubscriptionURLs()
                 return EncryptedBackupFullPayload(archive: snapshot, providerSecrets: [], tavilyAPIKey: "")
             }

@@ -14,6 +14,7 @@ extension BackupImportCoordinator {
         guard archive.conversations.allSatisfy({ $0.messages.count <= BackupArchiveValidator.maximumImportedMessagesPerConversation }) else {
             throw BackupError.conversationMessageLimit
         }
+        try archive.validateWorkspace()
         var owners = [UUID: UUID]()
         var remainingRevisionBudget = BackupArchiveValidator.maximumArchiveRevisions
         for conversation in archive.conversations {

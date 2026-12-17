@@ -16,6 +16,22 @@ final class PendingConversationDeletion {
     static func delete(_ chats: [Conversation], in context: ModelContext, at date: Date = Date()) throws {
         let durable = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         try context.transaction {
+            // V16 projects existed only on their members. Preserve the latest settings,
+            // never the deleted messages, in the same transaction as a local deletion.
+            if context.container.schema.entitiesByName["WorkspaceRecord"] != nil {
+                for project in ChatProject.profiles(in: chats) {
+                    if let record = try WorkspaceRecord.find(project.id, in: context) {
+                        guard let local = record.project else { throw ChatMaterial.Failure.changed }
+                        if ChatProject.merged(local, project) != local {
+                            record.data = try JSONEncoder().encode(project)
+                            record.updated = .now
+                        }
+                    } else {
+                        let data = try JSONEncoder().encode(project)
+                        context.insert(WorkspaceRecord(id: project.id, kind: .project, data: data))
+                    }
+                }
+            }
             for chat in chats {
                 if durable { context.insert(PendingConversationDeletion(conversationID: chat.id, deletedAt: date)) }
                 context.delete(chat)

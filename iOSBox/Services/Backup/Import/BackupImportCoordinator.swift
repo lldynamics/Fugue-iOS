@@ -328,6 +328,9 @@ enum BackupImportCoordinator {
             sidecars: &sidecars,
             summary: &summary
         )
+        if !enforcingTombstones {
+            summary.workspaceItems = try archive.restoreWorkspace(in: txContext)
+        }
         sidecars.clearedTombstones.append(contentsOf: clearedTombstones)
     }
 }

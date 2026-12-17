@@ -25,6 +25,8 @@ struct BackupArchive: Codable {
     var tombstones: [SyncTombstone]? = nil
     var englishCoach: CoachPersistedState? = nil
     var annotations: [ReadingAnnotation.Snapshot]? = nil
+    var workspaceDocuments: [WorkDocument]? = nil
+    var standaloneProjects: [ChatProject]? = nil
     var memoryCollections: [NamedMemoryCollection]? = nil
     var friendMemories: FriendMemoryStore.PersistedState? = nil
     var blindCases: [BlindCase]? = nil
@@ -362,6 +364,7 @@ struct ImportSummary: Equatable, Sendable {
     var restoredProfiles = 0
     var originalPDFWriteFailed = false
     var knowledgeRestoreFailed = false
+    var workspaceItems = 0
     var memoryCollections = 0
     var memoryCollectionWriteFailed = false
     var englishCoachWriteFailed = false
@@ -383,6 +386,7 @@ struct ImportSummary: Equatable, Sendable {
     var description: String {
         var parts: [String] = []
         if restoredProfiles > 0 { parts.append(String(localized: "人物档案 \(restoredProfiles) 个")) }
+        if workspaceItems > 0 { parts.append(String(localized: "工作区内容 \(workspaceItems) 项")) }
         if memoryCollections > 0 { parts.append(String(localized: "记忆集合 \(memoryCollections) 个")) }
         if annotations > 0 { parts.append(String(localized: "读书摘录 \(annotations) 条")) }
         if drafts > 0 { parts.append(String(localized: "未发送草稿 \(drafts) 份")) }

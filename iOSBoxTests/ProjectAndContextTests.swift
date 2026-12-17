@@ -225,7 +225,7 @@ final class ProjectAndContextTests: XCTestCase {
         let localBook = BookVolume(id: UUID(), title: "Local Book", chapterManifest: [])
         let remoteOnlyBookID = UUID()
         context.insert(localBook)
-        var project = ChatProject(name: "Alpha", instruction: "Keep concise", notes: "Notes", bookIDs: [localBook.id])
+        let project = ChatProject(name: "Alpha", instruction: "Keep concise", notes: "Notes", bookIDs: [localBook.id])
         let first = try XCTUnwrap(project.save(replacing: nil, in: [], context: context, providers: [], books: [localBook], startChat: true))
         let coldDate = Date(timeIntervalSinceNow: -40 * 86_400)
         first.updatedAt = coldDate

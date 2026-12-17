@@ -51,7 +51,7 @@ enum SchemaV15: VersionedSchema {
     static var models: [any PersistentModel.Type] { SchemaV14.models + [HistoricalStoreModels.PendingMemoryDeletion.self] }
 }
 
-/// Historical V16 and the current live model share one on-disk layout.
+/// Frozen layout before local project and document storage.
 enum SchemaV16: VersionedSchema {
     static let versionIdentifier = Schema.Version(16, 0, 0)
     static var models: [any PersistentModel.Type] {
@@ -59,7 +59,7 @@ enum SchemaV16: VersionedSchema {
     }
 }
 
-enum CurrentSchema: VersionedSchema {
+enum LiveSchemaV16: VersionedSchema {
     static let versionIdentifier = SchemaV16.versionIdentifier
     static var coreModels: [any PersistentModel.Type] {
         [ProviderConfig.self, AssistantPreset.self, Conversation.self, ChatMessage.self,
@@ -71,8 +71,14 @@ enum CurrentSchema: VersionedSchema {
     }
 }
 
+enum CurrentSchema: VersionedSchema {
+    static let versionIdentifier = Schema.Version(17, 0, 0)
+    static var coreModels: [any PersistentModel.Type] { LiveSchemaV16.coreModels }
+    static var models: [any PersistentModel.Type] { LiveSchemaV16.models + [WorkspaceRecord.self] }
+}
+
 enum StoreMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, CurrentSchema.self] }
+    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, LiveSchemaV16.self, CurrentSchema.self] }
     static var stages: [MigrationStage] {
         zip(schemas, schemas.dropFirst()).map { .lightweight(fromVersion: $0.0, toVersion: $0.1) }
     }

@@ -24,6 +24,8 @@ struct FugueV2HotStatePayload: Codable {
     var tombstones: [SyncTombstone]?
     var englishCoach: CoachPersistedState?
     var annotations: [ReadingAnnotation.Snapshot]?
+    var workspaceDocuments: [WorkDocument]? = nil
+    var standaloneProjects: [ChatProject]? = nil
     var memoryCollections: [NamedMemoryCollection]?
     var friendMemories: FriendMemoryStore.PersistedState?
     var blindCases: [BlindCase]? = nil

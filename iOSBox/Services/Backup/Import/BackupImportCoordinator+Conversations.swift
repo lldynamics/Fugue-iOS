@@ -123,7 +123,17 @@ extension BackupImportCoordinator {
                 guard let project = $0.assistanceSettings.project else { return false }
                 return affectedProjects.contains(project.id)
             } + addedMembers
-            for group in ChatProject.groups(in: members) {
+            let supportsRecords = txContext.container.schema.entities.contains { $0.name == "WorkspaceRecord" }
+            let independent = supportsRecords ? try txContext.fetch(FetchDescriptor<WorkspaceRecord>(predicate: #Predicate { $0.kind == "project" })).filter { affectedProjects.contains($0.id) } : []
+            for group in ChatProject.groups(in: members, stored: independent) where !group.members.isEmpty {
+                if supportsRecords {
+                    let data = try JSONEncoder().encode(group.project)
+                    if let stored = independent.first(where: { $0.id == group.id }) {
+                        if stored.project != group.project { stored.data = data; stored.updated = .now }
+                    } else {
+                        txContext.insert(WorkspaceRecord(id: group.id, kind: .project, data: data))
+                    }
+                }
                 for chat in group.members where chat.assistanceSettings.project != group.project {
                     let prior = chat.assistanceSettings.project
                     if chat.folderTag == prior?.name { chat.folderTag = group.project.name }
@@ -252,6 +262,7 @@ extension BackupImportCoordinator {
                 if !incomingMeta.isBookmarked { sidecars.removedBookmarks.append((c.id, localMsg.id)) }
                 localMeta.isBookmarked = incomingMeta.isBookmarked
                 localMeta.bookmarkUpdatedTimestamp = timestamp
+                localMeta.bookmarkedText = incomingMeta.isBookmarked ? incomingMeta.bookmarkedText : nil
                 metaMutated = true
             } else if incomingMsg.role == localMsg.roleRaw && incomingMsg.content == localMsg.content &&
                         incomingMeta.isBookmarked && !localMeta.isBookmarked &&

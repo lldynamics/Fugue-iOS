@@ -26,13 +26,13 @@ final class LegacyStoreMigrationTests: XCTestCase {
         return try PersistenceController.open(schema: schema, configuration: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
     }
 
-    func testHistoricalModelChecksumsAndCurrentV16Layout() throws {
+    func testHistoricalModelChecksumsAndLiveV16Layout() throws {
         let versions: [(any VersionedSchema.Type, String)] = [
             (SchemaV13.self, "rKBJOo0qcTny9EHUEht4Kql4gWiKk4Yy6r+61uFS2aQ="),
             (SchemaV14.self, "EyHlm5j6tNIBZs+4oVltTQT3pPt7QKj6BsISPcBD+W4="),
             (SchemaV15.self, "ErQyZXotrLMA9o6PNdZlEUVl6P6SY/1OG9sYuH002tE="),
             (SchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY="),
-            (CurrentSchema.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY=")
+            (LiveSchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY=")
         ]
         for (version, expected) in versions {
             let url = try storeURL(useV11Archive: false)
@@ -40,6 +40,29 @@ final class LegacyStoreMigrationTests: XCTestCase {
             let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: NSSQLiteStoreType, at: url)
             XCTAssertEqual(metadata["NSStoreModelVersionChecksumKey"] as? String, expected, version.versionIdentifier.description)
         }
+    }
+
+    func testV16MigrationKeepsChatAndCanSaveIndependentWorkspace() throws {
+        let url = try storeURL(useV11Archive: false)
+        let id = try autoreleasepool {
+            let old = try open(LiveSchemaV16.self, at: url)
+            let chat = Conversation(title: "Legacy project")
+            old.mainContext.insert(chat)
+            try old.mainContext.save()
+            return chat.id
+        }
+        try autoreleasepool {
+            let current = try migrate(url)
+            let chat = try XCTUnwrap(current.mainContext.fetch(FetchDescriptor<Conversation>()).first)
+            XCTAssertEqual(chat.id, id)
+            XCTAssertEqual(chat.title, "Legacy project")
+            let doc = WorkDocument(title: "Original", body: "Checked")
+            try doc.save(replacing: nil, in: current.mainContext)
+        }
+        let reopened = try migrate(url)
+        let records = try reopened.mainContext.fetch(FetchDescriptor<WorkspaceRecord>())
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(try JSONDecoder().decode(WorkDocument.self, from: XCTUnwrap(records.first).data).body, "Checked")
     }
 
     func testProfileRestoreOutboxFollowsDatabaseCommitAndSurvivesSidecarFailure() throws {

@@ -11,11 +11,19 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
     var notes = ""
     var defaultModelID = ""
     var bookIDs: [UUID] = []
+    var archived: Bool?
+    var paused: Bool?
+    var spendingLimit: Double?
+    var currency: String?
+    var tasks: [ProjectTask]?
     var revision = UUID()
     var modifiedAt: TimeInterval = 0
 
     var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.count <= 80 &&
+        (tasks?.count ?? 0) <= 500 && Set((tasks ?? []).map(\.id)).count == (tasks?.count ?? 0) &&
+        (tasks ?? []).allSatisfy { !$0.title.isEmpty && $0.title.count <= 500 } &&
+        (spendingLimit.map { $0.isFinite && $0 >= 0 } ?? true) &&
         instruction.count <= 4000 && notes.count <= 8000 &&
         bookIDs.count <= 12 && Set(bookIDs).count == bookIDs.count && modifiedAt.isFinite
     }
@@ -36,7 +44,7 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
 
     /// Preserve the query's recency order for both projects and their conversations.
     @MainActor
-    static func groups(in chats: [Conversation]) -> [Group] {
+    static func groups(in chats: [Conversation], stored: [WorkspaceRecord] = []) -> [Group] {
         var positions = [UUID: Int]()
         var groups = [Group]()
         for chat in chats where !chat.isDeleted {
@@ -47,6 +55,15 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
             } else {
                 positions[project.id] = groups.count
                 groups.append(Group(project: project, members: [chat]))
+            }
+        }
+        for item in stored {
+            guard let project = item.project else { continue }
+            if let i = positions[project.id] {
+                if project.isNewer(than: groups[i].project) { groups[i].project = project }
+            } else {
+                positions[project.id] = groups.count
+                groups.append(.init(project: project, members: []))
             }
         }
         return groups
@@ -90,7 +107,9 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
     @MainActor
     func save(replacing original: Self?, in chats: [Conversation], context: ModelContext,
               providers: [ProviderConfig], books: [BookVolume], startChat: Bool) throws -> Conversation? {
-        let group = Self.groups(in: chats).first { $0.id == id }
+        let record = try WorkspaceRecord.find(id, in: context)
+        guard record == nil || record?.project != nil else { throw ChatMaterial.Failure.changed }
+        let group = Self.groups(in: chats, stored: [record].compactMap { $0 }).first { $0.id == id }
         guard PersistenceController.canCommitUserData(in: context), isValid, group?.project == original else {
             throw ChatMaterial.Failure.changed
         }
@@ -103,9 +122,9 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
         }
         let newChat = startChat ? try next.makeChat(providers: providers, books: books) : nil
         let members = group?.members ?? []
-        guard newChat != nil || !members.isEmpty else { throw ChatMaterial.Failure.changed }
+        guard newChat != nil || !members.isEmpty || record != nil else { throw ChatMaterial.Failure.changed }
         if context.hasChanges { try context.save() }
-        let before = members.map { ($0, $0.assistanceSettingsData, $0.folderTag) }
+        let encoded = try JSONEncoder().encode(next)
         do {
             if self != original {
                 for member in members {
@@ -115,14 +134,12 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
                     member.assistanceSettings.project = next
                 }
             }
+            if let record { record.data = encoded; record.updated = .now }
+            else { context.insert(WorkspaceRecord(id: next.id, kind: .project, data: encoded)) }
             if let newChat { context.insert(newChat) }
             try context.save()
         } catch {
-            if let newChat { context.delete(newChat) }
-            for (member, data, tag) in before {
-                member.assistanceSettingsData = data
-                member.folderTag = tag
-            }
+            context.rollback()
             throw error
         }
         CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
