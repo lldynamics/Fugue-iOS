@@ -14,6 +14,11 @@ struct DocumentComparisonView: View {
     @State private var result: DocumentComparison.Result?
     @State private var error: String?
     @State private var draftError: String?
+    @State private var selection = Set<Int>()
+    @State private var filter = 0
+    @State private var report: WorkDocument?
+    @State private var reviewing = false
+    @State private var includeImpact = false
 
     private var pair: DocumentComparison.Pair? {
         guard !first.isDeleted, !second.isDeleted, first.id != second.id else { return nil }
@@ -47,8 +52,43 @@ struct DocumentComparisonView: View {
                                 .accessibilityIdentifier("comparison.summary")
                         }
                     }
-                    ForEach(result.changes) { change in
+                    if !result.changes.isEmpty {
+                        DisclosureGroup("筛选与批量处理", isExpanded: $reviewing) {
+                            Picker("筛选", selection: $filter) {
+                                Text("全部").tag(0)
+                                Text("修改").tag(1)
+                                Text("新增").tag(2)
+                                Text("删除").tag(3)
+                                Text("数字或单位变化").tag(4)
+                            }
+                            Button("选择当前结果") { selection = Set(filtered(result).map(\.id)) }
+                            Button("取消选择") { selection = [] }
+                            Toggle("报告中包含相关笔记与对话摘录", isOn: $includeImpact)
+                            Button("整理变更报告") { makeReport(input, result) }.disabled(selection.isEmpty)
+                            Button("组合提问（\(selection.count)）") {
+                                let sources = result.changes.filter { selection.contains($0.id) }.flatMap(\.sources)
+                                do {
+                                    guard input == pair else { throw ChatMaterial.Failure.changed }
+                                    let prompt = String(localized: "按顺序分析变更，核对数字和单位，列出待复核事项。")
+                                    onCreate(try ReadingDraftRequest(text: prompt, sources: sources).create(in: context))
+                                } catch { draftError = error.localizedDescription }
+                            }.disabled(selection.isEmpty)
+                            Button("关联为前后版本") {
+                                do { try VersionLink.connect(input.before.id, input.after.id, in: context) }
+                                catch { draftError = error.localizedDescription }
+                            }
+                        }
+                    }
+                    ForEach(filtered(result)) { change in
                         Section {
+                            if reviewing {
+                                Toggle("选择", isOn: Binding(get: { selection.contains(change.id) }, set: { value in
+                                    if value { selection.insert(change.id) } else { selection.remove(change.id) }
+                                }))
+                                if change.numericChange {
+                                    Text(verbatim: change.numberSummary).font(.callout.monospacedDigit()).foregroundStyle(DS.StatusText.warning)
+                                }
+                            }
                             if let before = change.before { passage(before, isOld: true) }
                             if let after = change.after { passage(after, isOld: false) }
                             if change.kind == .changed {
@@ -94,11 +134,41 @@ struct DocumentComparisonView: View {
                 result = nil
                 self.error = error.localizedDescription
             }
+            includeImpact = false
+            selection = []
+            filter = 0
             completed = input
         }
+        .sheet(item: $report) { WorkDocumentEditor(seed: $0) }
         .alert("无法保存草稿", isPresented: Binding(get: { draftError != nil }, set: { if !$0 { draftError = nil } })) {
             Button("好") { draftError = nil }
         } message: { Text(verbatim: draftError ?? "") }
+    }
+
+    private func filtered(_ result: DocumentComparison.Result) -> [DocumentComparison.Change] {
+        switch filter {
+        case 1: result.changes.filter { $0.kind == .changed }
+        case 2: result.changes.filter { $0.kind == .added }
+        case 3: result.changes.filter { $0.kind == .removed }
+        case 4: result.changes.filter(\.numericChange)
+        default: result.changes
+        }
+    }
+
+    private func makeReport(_ input: DocumentComparison.Pair, _ result: DocumentComparison.Result) {
+        guard input == pair else { return }
+        let changes = result.changes.filter { selection.contains($0.id) }
+        let title = input.before.title + " → " + input.after.title
+        let rows = changes.map { change in
+            let lines = change.sources.map { $0.quoteHeading + "\n" + $0.excerpt }
+            let caption = change.kind == .changed ? String(localized: "修改") :
+                (change.kind == .added ? String(localized: "新增") : String(localized: "删除"))
+            return (["## " + caption] + lines + [change.shortened ? "…" : "", change.numericChange ? change.numberSummary : ""]).joined(separator: "\n")
+        }
+        do {
+            let impacted = includeImpact ? try VersionLink.impact(of: changes.compactMap(\.before), in: context) : []
+            report = WorkDocument(title: title, body: (["# " + title] + rows + impacted).joined(separator: "\n\n"))
+        } catch { draftError = error.localizedDescription }
     }
 
     private func scope(_ document: DocumentComparison.Document, isOld: Bool, selected: Binding<Int?>) -> some View {
