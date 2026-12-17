@@ -11,7 +11,7 @@ struct LiveTranscriptSection: View {
     var theme: DS.AccentTheme = AppPreferences.shared.accentTheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+        LazyVStack(alignment: .leading, spacing: DS.Spacing.sm) {
             ForEach(transcript.lines) { line in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -274,6 +274,10 @@ struct RealtimeVoiceCallControlBar: View {
     let modelID: String
     let endButtonTitle: String
     var endButtonAccessibilityID: String = "chatLive.end"
+    var immersive = false
+    @State private var typing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
     var onCaptureCamera: (() -> Void)? = nil
     var onPickPhoto: (() -> Void)? = nil
     var onShareBookPage: (() -> Void)? = nil
@@ -290,11 +294,9 @@ struct RealtimeVoiceCallControlBar: View {
     var body: some View {
         VStack(spacing: DS.Spacing.sm) {
             HStack(spacing: DS.Spacing.sm) {
-                RealtimeVoiceWaveformBar(
-                    meters: voice.meters,
-                    isMuted: state.muted,
-                    theme: theme
-                )
+                if !immersive {
+                    RealtimeVoiceWaveformBar(meters: voice.meters, isMuted: state.muted, theme: theme)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -304,9 +306,9 @@ struct RealtimeVoiceCallControlBar: View {
                             .lineLimit(1)
                             .accessibilityIdentifier("liveVoice.status")
 
-                        if let start = state.connectedAt, state.isRunning {
+                        if state.connectedAt != nil, state.isRunning {
                             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                                let secs = max(0, Int(ctx.date.timeIntervalSince(start)))
+                                let secs = Int(state.elapsed(at: ctx.date))
                                 Text(Duration.seconds(secs).formatted(.time(pattern: .minuteSecond)))
                                     .font(.caption2.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(DS.Surface.inkSecondary)
@@ -314,27 +316,76 @@ struct RealtimeVoiceCallControlBar: View {
                         }
                     }
 
-                    HStack(spacing: 6) {
-                        Text("\(providerName) · \(modelID)")
-                            .font(.caption2)
-                            .foregroundStyle(DS.Surface.inkSecondary)
-                            .lineLimit(1)
-                        if let latency = voice.audibleReplyLatencyMs {
-                            DSBadge(text: "\(latency) ms", style: .neutral)
-                        }
-                        if state.interruptedPlaybackCount > 0 {
-                            DSBadge(text: String(localized: "打断 \(state.interruptedPlaybackCount)"), style: .neutral)
-                                .accessibilityIdentifier("liveVoice.interruptions")
-                        }
-                        if state.sentImageFrameCount > 0 {
-                            DSBadge(text: String(localized: "画面 \(state.sentImageFrameCount)"), icon: "photo", style: .neutral)
-                        }
-                        if state.executedToolCallCount > 0 {
-                            DSBadge(text: String(localized: "工具 \(state.executedToolCallCount)"), icon: "wrench.and.screwdriver", style: .neutral)
+                    if !immersive {
+                        HStack(spacing: 6) {
+                            Text("\(providerName) · \(modelID)")
+                                .font(.caption2)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                                .lineLimit(1)
+                            if let latency = voice.audibleReplyLatencyMs {
+                                DSBadge(text: "\(latency) ms", style: .neutral)
+                            }
+                            if state.interruptedPlaybackCount > 0 {
+                                DSBadge(text: String(localized: "打断 \(state.interruptedPlaybackCount)"), style: .neutral)
+                                    .accessibilityIdentifier("liveVoice.interruptions")
+                            }
+                            if state.sentImageFrameCount > 0 {
+                                DSBadge(text: String(localized: "画面 \(state.sentImageFrameCount)"), icon: "photo", style: .neutral)
+                            }
+                            if state.executedToolCallCount > 0 {
+                                DSBadge(text: String(localized: "工具 \(state.executedToolCallCount)"), icon: "wrench.and.screwdriver", style: .neutral)
+                            }
                         }
                     }
                 }
                 Spacer(minLength: 0)
+                if state.isReadyForSpeech {
+                    Button {
+                        if focused {
+                            focused = false
+                        } else {
+                            typing.toggle()
+                        }
+                    } label: {
+                        Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel(Text("文字补充", tableName: "VoiceMemory"))
+                    .accessibilityIdentifier("liveVoice.type")
+                }
+            }
+            if typing && state.isReadyForSpeech {
+                HStack {
+                    TextField(String(localized: "文字补充", table: "VoiceMemory"), text: $draft, axis: .vertical)
+                        .focused($focused)
+                        .accessibilityIdentifier("liveVoice.draft")
+                        .onAppear { focused = true }
+                        .onChange(of: focused) { _, active in
+                            if !active && draft.isEmpty { typing = false }
+                        }
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...3)
+                        .disabled(state.sendingText)
+                        .onChange(of: draft) { _, value in
+                            if value.count > 4000 { draft = String(value.prefix(4000)) }
+                        }
+                    Button {
+                        Task {
+                            if await voice.sendText(draft) {
+                                draft = ""
+                                typing = false
+                                focused = false
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(state.manualTurn != .idle || state.sendingText || state.changingTurnMode ||
+                              draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel(Text("发送文字", tableName: "VoiceMemory"))
+                }
             }
 
             if let toolLabel = state.activeToolCallLabel {
@@ -359,7 +410,12 @@ struct RealtimeVoiceCallControlBar: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if state.isRunning && state.usesTapTurns {
+            if case .paused = state.phase {
+                Button { voice.resumePausedCall() } label: {
+                    Text("恢复通话", tableName: "VoiceMemory")
+                }
+                .buttonStyle(.borderedProminent)
+            } else if state.isRunning && state.usesTapTurns {
                 Button {
                     Task {
                         if state.manualTurn == .recording { await voice.submitManualTurn() }
@@ -375,7 +431,7 @@ struct RealtimeVoiceCallControlBar: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(!state.isReadyForSpeech || state.isFinishing || [.preparing, .waiting].contains(state.manualTurn))
+                .disabled(state.manualTurn != .recording && !state.canStartManualTurn)
                 .accessibilityIdentifier("practice.takeTurn")
             }
 
@@ -403,7 +459,7 @@ struct RealtimeVoiceCallControlBar: View {
                         .accessibilityIdentifier("chatLive.sendFrame")
                     }
 
-                    if state.isReadyForSpeech && !state.speakerRequiresTapTurns {
+                    if state.isReadyForSpeech && !state.sendingText && !state.speakerRequiresTapTurns {
                         Button {
                             Task {
                                 if state.usesTapTurns { await voice.switchToAutomaticTurns() }
@@ -416,7 +472,7 @@ struct RealtimeVoiceCallControlBar: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(state.changingTurnMode || state.isFinishing || state.manualTurn == .recording)
+                        .disabled(state.changingTurnMode || state.isFinishing || state.manualTurn != .idle)
                         .accessibilityIdentifier("practice.switchToTap")
                     }
                 } else if let onResumeInterrupted {

@@ -454,6 +454,10 @@ struct CoachRoleplayStudioView: View {
                 }
                 RealtimeModelDiscoveryPicker(providers: controller.providers, selectedProviderID: $controller.realtimeProviderID)
                 if let provider = controller.selectedRealtimeProvider {
+                    if let backend = LiveVoicePolicy.backend(for: provider) {
+                        LiveVoiceOptions(key: LiveVoicePreferences.key(subject: "practice", backend: backend), backend: backend)
+                            .id(backend)
+                    }
                     let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
                     deckCTAButton(font: .subheadline.weight(.bold), foreground: controller.theme.solidForeground, fill: controller.theme.solidFill, minHeight: 46) {
                         controller.startRealtimeCall(provider: provider)

@@ -43,6 +43,8 @@ struct ConversationVoiceView<Timeline: View>: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showBookPagePicker = false
     @State private var showPersonalMemory = false
+    @State private var immersive = false
+    @State private var showingReview = false
     @State private var proposedCallMemories: [String] = []
 
     init(chat: Conversation, omitMemory: Bool, voice: LiveVoiceRuntime = LiveVoiceRuntime(),
@@ -55,6 +57,11 @@ struct ConversationVoiceView<Timeline: View>: View {
     }
 
     private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+
+    private func preferenceKey(_ backend: RealtimeVoiceBackend) -> String {
+        let subject = FriendMemorySubject.subjects(in: chat).first?.friendKey ?? chat.id.uuidString
+        return LiveVoicePreferences.key(subject: subject, backend: backend)
+    }
 
     private var accounts: [ProviderConfig] {
         providers.filter(LiveVoicePolicy.supports)
@@ -128,6 +135,28 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .font(.system(.headline, design: .serif).weight(.bold))
                     }
                 }
+                if writer != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Toggle(isOn: $immersive) { Text("沉浸通话", tableName: "VoiceMemory") }
+                            Button {
+                                Task {
+                                    if voice.state.isRunning { await voice.finishWithTranscript() }
+                                    saveAndReleaseAudio()
+                                    if saveError == nil { showingReview = true }
+                                }
+                            } label: {
+                                if voice.state.isRunning { Text("挂断并总结", tableName: "VoiceMemory") }
+                                else { Text("通话总结", tableName: "VoiceMemory") }
+                            }
+                            .disabled(voice.state.isFinishing)
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .accessibilityLabel(Text("通话选项", tableName: "VoiceMemory"))
+                        }
+                        .accessibilityIdentifier("chatLive.options")
+                    }
+                }
                 if writer == nil || (!voice.state.isRunning && saveError != nil) {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("关闭") { dismiss() }
@@ -135,6 +164,13 @@ struct ConversationVoiceView<Timeline: View>: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showingReview) {
+            LiveVoiceReview(chat: chat, lines: voice.transcript.lines,
+                            connectedAt: voice.state.connectedAt, endedAt: voice.state.endedAt,
+                            elapsed: voice.state.elapsedCallSeconds, allowMemory: canProposeMemoryInCall,
+                            proposals: $proposedCallMemories, error: $memorySaveError,
+                            saveMemory: saveProposedCallMemory)
         }
         .sheet(isPresented: $connectingAccount) {
             FirstModelSetupSheet { target in
@@ -204,7 +240,7 @@ struct ConversationVoiceView<Timeline: View>: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             if (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue {
-                stopImmediately()
+                voice.pauseForInterruption()
             }
         }
         .onDisappear {
@@ -277,6 +313,10 @@ struct ConversationVoiceView<Timeline: View>: View {
                         }
 
                         Divider().overlay(DS.Surface.hairline)
+                        if let provider = selectedAccount, let backend = LiveVoicePolicy.backend(for: provider) {
+                            LiveVoiceOptions(key: preferenceKey(backend), backend: backend)
+                                .id(preferenceKey(backend))
+                        }
                         memorySharingReview
 
                         if !allowedMemories.isEmpty {
@@ -381,8 +421,12 @@ struct ConversationVoiceView<Timeline: View>: View {
 
     private var activeCallContent: some View {
         CallWorkspaceLayout {
-            timeline(voice)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if immersive {
+                LiveVoiceFocusView(voice: voice)
+            } else {
+                timeline(voice)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } controls: {
             VStack(spacing: DS.Spacing.xs) {
                 if voice.transcript.incompleteTranscript {
@@ -452,8 +496,11 @@ struct ConversationVoiceView<Timeline: View>: View {
                     voice: voice,
                     providerName: activeProviderName,
                     modelID: activeModelID,
-                    endButtonTitle: voice.state.isRunning ? String(localized: "挂断并返回对话") : String(localized: "返回对话"),
+                    endButtonTitle: voice.state.isRunning
+                        ? (immersive ? String(localized: "挂断", table: "VoiceMemory") : String(localized: "挂断并返回对话"))
+                        : String(localized: "返回对话"),
                     endButtonAccessibilityID: "chatLive.end",
+                    immersive: immersive,
                     onCaptureCamera: { showCameraPicker = true },
                     onPickPhoto: { showPhotoPicker = true },
                     onShareBookPage: hasShareablePDFBook ? { showBookPagePicker = true } : nil,
@@ -518,7 +565,7 @@ struct ConversationVoiceView<Timeline: View>: View {
             writer = sink
             voice.transcript.reset()
             proposedCallMemories = []
-            voice.checkpoint = { lines in try sink.save(lines) }
+            voice.checkpoint = { [transcript = voice.transcript] _ in try transcript.persistChanges(to: sink) }
             let boundIDs = boundVolumeIDs
             let chapterLimits = chat.readingChapterLimits
             let bookAuthorization: @MainActor @Sendable (String) -> Bool = { name in
@@ -569,6 +616,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                     tapToTalk: preferTapToTalk,
                     chatContext: prepared,
                     tools: tools,
+                    preferences: .load(preferenceKey(LiveVoicePolicy.backend(for: provider) ?? .openAI)),
                     ledgerConversationID: chat.id,
                     isCurrent: current
                 )
