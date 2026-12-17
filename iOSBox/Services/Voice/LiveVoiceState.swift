@@ -7,12 +7,13 @@ enum LiveVoicePhase: Equatable, Sendable {
     case idle
     case connecting(generation: UUID)
     case active(generation: UUID)
+    case paused(generation: UUID)
     case finishing(generation: UUID)
     case ended
 
     var isRunning: Bool {
         switch self {
-        case .connecting, .active, .finishing: true
+        case .connecting, .active, .paused, .finishing: true
         case .idle, .ended: false
         }
     }
@@ -29,7 +30,7 @@ enum LiveVoicePhase: Equatable, Sendable {
 
     var generation: UUID? {
         switch self {
-        case .connecting(let id), .active(let id), .finishing(let id): id
+        case .connecting(let id), .active(let id), .paused(let id), .finishing(let id): id
         case .idle, .ended: nil
         }
     }
@@ -63,9 +64,21 @@ final class LiveVoiceCallState {
     var phase: LiveVoicePhase = .idle
     var status = ""
     var lastFailure: String?
+    var sendingText = false
     var muted = false
     var connectedAt: Date?
     var endedAt: Date?
+    private var pausedAt: Date?
+    private var pauseDuration: TimeInterval = 0
+
+    func pauseClock(at time: Date = .now) {
+        if connectedAt != nil, pausedAt == nil { pausedAt = time }
+    }
+
+    func resumeClock(at time: Date = .now) {
+        if let pausedAt { pauseDuration += max(0, time.timeIntervalSince(pausedAt)) }
+        pausedAt = nil
+    }
 
     var usesTapTurns = false
     var changingTurnMode = false
@@ -84,21 +97,35 @@ final class LiveVoiceCallState {
     var isReadyForSpeech: Bool { phase.isReadyForSpeech }
     var isFinishing: Bool { phase.isFinishing }
 
-    var elapsedCallSeconds: TimeInterval {
+    var canStartManualTurn: Bool {
+        isReadyForSpeech && usesTapTurns && !sendingText && !changingTurnMode && !muted && manualTurn == .idle
+    }
+
+    func updateSpeakerRestriction(_ required: Bool) -> Bool {
+        speakerRequiresTapTurns = required
+        return required && isReadyForSpeech && !usesTapTurns && !changingTurnMode
+    }
+
+    var elapsedCallSeconds: TimeInterval { elapsed(at: .now) }
+
+    func elapsed(at time: Date) -> TimeInterval {
         guard let connectedAt else { return 0 }
-        return max(0, (endedAt ?? Date()).timeIntervalSince(connectedAt))
+        return max(0, (pausedAt ?? endedAt ?? time).timeIntervalSince(connectedAt) - pauseDuration)
     }
 
     func resetForStart(generation: UUID, tapToTalk: Bool) {
         phase = .connecting(generation: generation)
         connectedAt = nil
         endedAt = nil
+        pausedAt = nil
+        pauseDuration = 0
         finishedPracticeNormally = false
         lastBargeInLocalStopMs = nil
         lastFailure = nil
         usesTapTurns = tapToTalk
         changingTurnMode = false
         speakerRequiresTapTurns = false
+        sendingText = false
         muted = false
         manualTurn = .idle
         interruptedPlaybackCount = 0
@@ -131,6 +158,7 @@ final class LiveVoiceTranscriptStore {
     private(set) var incompleteTranscript = false
 
     @ObservationIgnored private var realtimeItems: [String: (order: Int, startedAt: Date)] = [:]
+    @ObservationIgnored private var dirtyIndex: Int?
     @ObservationIgnored private var transcriptBytes = 0
     @ObservationIgnored private var pendingTranscripts = Set<String>()
 
@@ -144,8 +172,19 @@ final class LiveVoiceTranscriptStore {
         lines.removeAll()
         incompleteTranscript = false
         realtimeItems.removeAll()
+        dirtyIndex = nil
         transcriptBytes = 0
         pendingTranscripts.removeAll()
+    }
+
+    func persistChanges(to writer: ConversationVoiceWriter) throws {
+        guard let dirtyIndex else { return }
+        try writer.save(lines, changedFrom: dirtyIndex)
+        self.dirtyIndex = nil
+    }
+
+    private func changed(at index: Int) {
+        dirtyIndex = min(dirtyIndex ?? index, index)
     }
 
     func markPending(_ itemID: String) {
@@ -154,6 +193,11 @@ final class LiveVoiceTranscriptStore {
 
     func clearPending(_ itemID: String) {
         pendingTranscripts.remove(itemID)
+    }
+
+    func abandonPending() {
+        if hasPendingTranscripts { markIncomplete() }
+        pendingTranscripts.removeAll()
     }
 
     func markIncomplete() {
@@ -190,6 +234,7 @@ final class LiveVoiceTranscriptStore {
         }
         transcriptBytes = newBytes
         if let index = existing {
+            changed(at: index)
             if replaceIfExisting {
                 lines[index].text = text
             } else {
@@ -198,6 +243,7 @@ final class LiveVoiceTranscriptStore {
             lines[index].isFinal = lines[index].isFinal || final
         } else {
             let index = lines.firstIndex { ($0.itemOrder ?? -1) > order } ?? lines.endIndex
+            changed(at: index)
             lines.insert(
                 LiveVoiceLine(role: role, text: text, itemOrder: order, startedAt: turn.startedAt, isFinal: final),
                 at: index
@@ -211,6 +257,7 @@ final class LiveVoiceTranscriptStore {
               let idx = lines.lastIndex(where: { $0.itemOrder == order }) else {
             return false
         }
+        changed(at: idx)
         lines[idx].isFinal = true
         pendingTranscripts.remove(item)
         return true
@@ -223,6 +270,7 @@ final class LiveVoiceTranscriptStore {
               let idx = lines.lastIndex(where: { $0.itemOrder == order }) else {
             return false
         }
+        changed(at: idx)
         lines[idx].interrupted = true
         return true
     }

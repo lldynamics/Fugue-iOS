@@ -68,7 +68,7 @@ final class LiveVoiceTransport {
         generationID id: UUID,
         state: LiveVoiceCallState,
         onFrame: @escaping @MainActor (_ json: [String: Any], _ socket: any LiveVoiceSocket) async throws -> Void,
-        onFailure: @escaping @MainActor (_ message: String, _ generationID: UUID) -> Void
+        onFailure: @escaping @MainActor (_ error: Error, _ generationID: UUID) -> Void
     ) async throws {
         try validateProvider?()
         try validateSocketConnection?()
@@ -109,7 +109,7 @@ final class LiveVoiceTransport {
                 }
             } catch {
                 if state?.phase.generation == id && self?.socket === ws && !Task.isCancelled {
-                    onFailure(error.localizedDescription, id)
+                    onFailure(error, id)
                 }
             }
         }

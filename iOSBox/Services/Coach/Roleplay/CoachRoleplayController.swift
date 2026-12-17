@@ -395,6 +395,7 @@ final class CoachRoleplayController {
                     practiceLanguage: lang,
                     practiceHistory: payload.history,
                     tapToTalk: payload.tapToTalk,
+                    preferences: .load(LiveVoicePreferences.key(subject: "practice", backend: LiveVoicePolicy.backend(for: provider) ?? .openAI)),
                     ledgerConversationID: convID,
                     isCurrent: voiceIsCurrent
                 )

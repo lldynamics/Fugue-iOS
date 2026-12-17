@@ -109,14 +109,20 @@ final class ConversationVoiceWriter {
         firstIndex = chat.nextMessageSortIndex()
     }
 
-    func save(_ lines: [LiveVoiceLine], ending: Bool = false) throws {
+    func save(_ lines: [LiveVoiceLine], ending: Bool = false, changedFrom: Int = 0) throws {
         guard chat.modelContext != nil, !chat.isDeleted else { throw AppCompliance.RequestChanged() }
-        let ready = lines.filter { !$0.text.isEmpty && ($0.isFinal || $0.interrupted || ending) }
+        // A late transcript can insert before the last checkpoint. Only reuse a
+        // prefix if its immediate predecessor is already linked in this branch.
+        var start = min(changedFrom, lines.count)
+        while start > 0 && owned[lines[start - 1].id] == nil { start -= 1 }
+        let ready = lines[start...].filter { !$0.text.isEmpty && ($0.isFinal || $0.interrupted || ending) }
         guard !ready.isEmpty else { return }
         let current = ConversationTree.currentAnchorID(in: chat)
         guard current == anchor || current.map({ owned[$0] != nil }) == true else { throw AppCompliance.RequestChanged() }
         if owned.isEmpty { ConversationTree.ensureExplicitParentLinks(in: chat) }
-        var parent = anchor
+        let predecessor = start > 0 ? owned[lines[start - 1].id] : nil
+        var parent = predecessor?.id ?? anchor
+        let baseIndex = predecessor.map { $0.sortIndex + 1 } ?? firstIndex
         for (index, line) in ready.enumerated() {
             let message: ChatMessage
             if let existing = owned[line.id] {
@@ -132,7 +138,7 @@ final class ConversationVoiceWriter {
                 if !chat.messages.contains(where: { $0.id == message.id }) { chat.messages.append(message) }
                 owned[line.id] = message
             }
-            if message.sortIndex != firstIndex + index { message.sortIndex = firstIndex + index }
+            if message.sortIndex != baseIndex + index { message.sortIndex = baseIndex + index }
             if message.parentMessageID != parent { message.parentMessageID = parent }
             parent = message.id
             let partial = line.interrupted || !line.isFinal

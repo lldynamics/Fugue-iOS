@@ -8,7 +8,8 @@ import FugueCore
 import FuguePersistence
 
 private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable {
-    private let incoming = AsyncStream<URLSessionWebSocketTask.Message>.makeStream()
+    private let incoming = AsyncThrowingStream<URLSessionWebSocketTask.Message, Error>.makeStream()
+    let holdCancellation = OSAllocatedUnfairLock(initialState: false)
     private let sent = OSAllocatedUnfairLock(initialState: [Data]())
 
     var events: [[String: Any]] {
@@ -22,9 +23,11 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
     func deliver(_ event: [String: Any]) throws {
         incoming.continuation.yield(.data(try JSONSerialization.data(withJSONObject: event)))
     }
+    func loseConnection() { incoming.continuation.finish(throwing: URLError(.networkConnectionLost)) }
+
     func receive() async throws -> URLSessionWebSocketTask.Message {
         var iterator = incoming.stream.makeAsyncIterator()
-        guard let message = await iterator.next() else { throw CancellationError() }
+        guard let message = try await iterator.next() else { throw CancellationError() }
         return message
     }
     func send(_ message: URLSessionWebSocketTask.Message) async throws {
@@ -32,6 +35,11 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
         let data = Data(text.utf8)
         let event = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         sent.withLock { $0.append(data) }
+        if event["type"] as? String == "response.cancel" {
+            while holdCancellation.withLock({ $0 }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
         if event["type"] as? String == "session.update" { try deliver(["type": "session.updated"]) }
     }
 }
@@ -272,6 +280,115 @@ private final class PracticeSocketFixture: LiveVoiceSocket, @unchecked Sendable 
             XCTAssertEqual(socket.types.filter { $0 == "session.update" }.count, 1)
         }
         host.dismiss(animated: false)
+    }
+
+    func testPausedTimeDoesNotCountTowardConversation() {
+        let state = LiveVoiceCallState()
+        let start = Date(timeIntervalSince1970: 500)
+        state.connectedAt = start
+        state.pauseClock(at: start.addingTimeInterval(8))
+        XCTAssertEqual(state.elapsed(at: start.addingTimeInterval(900)), 8)
+        state.resumeClock(at: start.addingTimeInterval(910))
+        XCTAssertEqual(state.elapsed(at: start.addingTimeInterval(915)), 13)
+    }
+
+    func testLocalDuckingAndCleanTurnAdaptation() {
+        var gate = PracticeMicrophoneGate()
+        let samples = [Int16](repeating: 2000, count: 1920).withUnsafeBytes { Data($0) }
+        XCTAssertNil(gate.process(samples, speakerAudible: true))
+        XCTAssertTrue(gate.shouldDuck)
+        gate.reset()
+        XCTAssertFalse(gate.shouldDuck)
+        let audio = VoiceProcessingAudioIO()
+        for _ in 0..<5 {
+            audio.beginItem()
+            audio.enqueue(samples)
+            audio.finishEnqueuing()
+            audio.setDucked(true)
+            var output = [Int16](repeating: 0, count: 1920)
+            output.withUnsafeMutableBytes { audio.render(into: $0.baseAddress!, count: $0.count) }
+            XCTAssertEqual(output.last, 500)
+        }
+        audio.beginItem()
+        XCTAssertEqual(audio.reserveMilliseconds, 160)
+        audio.setDucked(false)
+        audio.enqueue(samples)
+        audio.finishEnqueuing()
+        var output = [Int16](repeating: 0, count: 1920)
+        output.withUnsafeMutableBytes { audio.render(into: $0.baseAddress!, count: $0.count) }
+        XCTAssertEqual(output.last, 2000)
+    }
+
+    func testTextInsideMutedCallAndPause() async throws {
+        try await withVoice(tapToTalk: false) { voice, socket, _ in
+            voice.setMuted(true)
+            let sent = await voice.sendText("   Sent while muted  ")
+            XCTAssertTrue(sent)
+            XCTAssertEqual(Array(socket.types.suffix(2)), ["conversation.item.create", "response.create"])
+            XCTAssertTrue(voice.state.muted)
+            XCTAssertEqual(voice.transcript.lines.first?.text, "Sent while muted")
+            let generation = voice.state.phase.generation
+            voice.pauseForInterruption()
+            XCTAssertFalse(voice.state.isReadyForSpeech)
+            XCTAssertTrue(voice.state.isRunning)
+            XCTAssertNil(voice.transport.socket)
+            XCTAssertNotEqual(voice.state.phase.generation, generation)
+            let blocked = await voice.sendText("paused")
+            XCTAssertFalse(blocked)
+            XCTAssertEqual(voice.transcript.lines.count, 1)
+        }
+    }
+
+    func testSpeakerRestrictionClearsEvenWhileManualModeIsActive() {
+        let state = LiveVoiceCallState()
+        state.phase = .active(generation: UUID())
+        XCTAssertTrue(state.updateSpeakerRestriction(true))
+        state.usesTapTurns = true
+        XCTAssertFalse(state.updateSpeakerRestriction(false))
+        XCTAssertFalse(state.speakerRequiresTapTurns)
+        XCTAssertTrue(state.usesTapTurns)
+    }
+
+    func testFirstSyllableDuringManualCancellationIsBufferedButNotSentUntilSubmit() async throws {
+        try await withVoice(tapToTalk: true) { voice, socket, mic in
+            try socket.deliver(["type": "response.created", "response": ["id": "opening"]])
+            try await eventually { voice.state.manualTurn == .idle }
+            socket.holdCancellation.withLock { $0 = true }
+            defer { socket.holdCancellation.withLock { $0 = false } }
+            let start = Task { await voice.beginManualTurn() }
+            try await eventually { socket.types.contains("response.cancel") }
+            let onset = Data(repeating: 42, count: 6000)
+            mic.yield(onset)
+            try await eventually { voice.turns.hasBufferedAudio }
+            XCTAssertEqual(voice.state.manualTurn, .preparing)
+            XCTAssertFalse(socket.types.contains("input_audio_buffer.append"))
+            socket.holdCancellation.withLock { $0 = false }
+            await start.value
+            await voice.submitManualTurn()
+            XCTAssertEqual(socket.events.compactMap { $0["audio"] as? String }, [onset.base64EncodedString()])
+        }
+    }
+
+    func testMutedTapAndReplyDeadline() async throws {
+        try await withVoice(tapToTalk: true) { voice, socket, mic in
+            try socket.deliver(["type": "response.created", "response": ["id": "opening"]])
+            try await eventually { voice.state.manualTurn == .idle }
+            voice.setMuted(true)
+            await voice.beginManualTurn()
+            XCTAssertEqual(voice.state.manualTurn, .idle)
+            XCTAssertFalse(socket.types.contains("response.cancel"))
+            voice.setMuted(false)
+            await voice.beginManualTurn()
+            mic.yield(Data(repeating: 1, count: 12000))
+            try await eventually { voice.turns.hasBufferedAudio }
+            voice.turns.replyTimeout = .milliseconds(60)
+            await voice.submitManualTurn()
+            XCTAssertEqual(voice.state.manualTurn, .waiting)
+            try await eventually { voice.state.canStartManualTurn }
+            await voice.beginManualTurn()
+            XCTAssertEqual(voice.state.manualTurn, .recording)
+            XCTAssertEqual(socket.types.filter { $0 == "input_audio_buffer.commit" }.count, 1)
+        }
     }
 
     func testEndingManualPracticeDiscardsUnsubmittedAudio() async throws {
@@ -927,7 +1044,7 @@ extension LanguagePracticeTests {
             AppCompliance.setAcceptedAIDisclosure(oldConsent)
         }
 
-        let sockets = [PracticeSocketFixture(), PracticeSocketFixture(), PracticeSocketFixture()]
+        let sockets = (0..<5).map { _ in PracticeSocketFixture() }
         var socketCount = 0
         let mic = AsyncStream<Data>.makeStream()
         let voice = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in
@@ -943,6 +1060,8 @@ extension LanguagePracticeTests {
         XCTAssertEqual(socketCount, 1, voice.state.lastFailure ?? "The initial socket was not created.")
         try sockets[0].deliver(["setupComplete": [:] as [String: Any]])
         try await eventually { voice.state.isReadyForSpeech }
+        try sockets[0].deliver(["voiceActivity": ["voiceActivityType": "ACTIVITY_START"]])
+        try sockets[0].deliver(["voiceActivity": ["voiceActivityType": "ACTIVITY_END"]])
         try sockets[0].deliver(["serverContent": [
             "inputTranscription": ["text": "First turn.", "finished": true],
             "outputTranscription": ["text": "First reply."],
@@ -984,5 +1103,23 @@ extension LanguagePracticeTests {
         let turns = try XCTUnwrap(history["turns"] as? [[String: Any]])
         let texts = turns.compactMap { ($0["parts"] as? [[String: String]])?.first?["text"] }
         XCTAssertEqual(texts, ["Start when ready.", "First turn.", "First reply.", "Second turn.", "Second reply."])
+        voice.setMuted(true)
+        voice.pauseForInterruption()
+        voice.resumePausedCall()
+        try await eventually { socketCount == 4 }
+        try sockets[3].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { voice.state.isReadyForSpeech }
+        XCTAssertTrue(voice.state.muted)
+        XCTAssertEqual(voice.transcript.lines.count, 4)
+        XCTAssertFalse(sockets[3].events.contains { $0["realtimeInput"] != nil })
+        let restored = try XCTUnwrap(sockets[3].events.compactMap { $0["clientContent"] as? [String: Any] }.first)
+        XCTAssertEqual((restored["turns"] as? [[String: Any]])?.count, 5)
+        sockets[3].loseConnection()
+        try await eventually { socketCount == 5 }
+        try sockets[4].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { voice.state.isReadyForSpeech }
+        XCTAssertTrue(voice.state.muted)
+        XCTAssertEqual(voice.transcript.lines.count, 4)
+        XCTAssertFalse(sockets[4].events.contains { $0["realtimeInput"] != nil })
     }
 }

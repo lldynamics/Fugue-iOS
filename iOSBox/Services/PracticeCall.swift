@@ -14,6 +14,12 @@ import FugueCore
     private let previousDuration: TimeInterval
     private var connectedAt: Date?
     private var stoppedAt: Date?
+    private var pausedAt: Date?
+    private var pausedDuration: TimeInterval = 0
+
+    func pause(at time: Date = .now) {
+        if connectedAt != nil, pausedAt == nil { pausedAt = time }
+    }
     private var written = Set<UUID>()
     private var requests: [String: RequestRecord] = [:]
     private var meterRows: [UUID: PracticeMeterRecord] = [:]
@@ -69,7 +75,11 @@ import FugueCore
         return String(decoding: data, as: UTF8.self)
     }
 
-    func connected(at time: Date = .now) { if connectedAt == nil { connectedAt = time } }
+    func connected(at time: Date = .now) {
+        if let pausedAt { pausedDuration += max(0, time.timeIntervalSince(pausedAt)) }
+        pausedAt = nil
+        if connectedAt == nil { connectedAt = time }
+    }
 
     func checkpoint(_ lines: [LiveVoiceLine], incomplete: Bool, tapToTalk: Bool?, interrupted: Set<UUID>, pending: Bool = false, now: Date = .now) throws {
         guard !chat.isDeleted, var lesson = chat.assistanceSettings.voicePractice, lesson.isResumable == true else { throw AppCompliance.RequestChanged() }
@@ -89,7 +99,7 @@ import FugueCore
             }
             if line.role == .user { lesson.learnerTurnIDs.append(line.id) }
         }
-        if let connectedAt { lesson.callSeconds = previousDuration + max(0, (stoppedAt ?? now).timeIntervalSince(connectedAt)) }
+        if let connectedAt { lesson.callSeconds = previousDuration + max(0, (pausedAt ?? stoppedAt ?? now).timeIntervalSince(connectedAt) - pausedDuration) }
         if let tapToTalk { lesson.profile.tapToTalk = tapToTalk }
         if !interrupted.isEmpty { lesson.interruptedTutorIDs = (lesson.interruptedTutorIDs ?? []).union(interrupted) }
         if incomplete { lesson.incompleteTranscript = true }

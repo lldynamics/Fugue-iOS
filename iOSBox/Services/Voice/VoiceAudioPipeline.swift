@@ -119,6 +119,7 @@ final class VoiceAudioPipeline {
     private let captureMuted: VoiceCaptureMute
     private var masterStream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
 
+    var onSystemInterruption: (@MainActor () -> Void)?
     var onPlaybackGraphWillRebuild: (@MainActor () -> Void)?
     private var engine: AVAudioEngine?
     private var output: VoiceProcessingAudioIO?
@@ -153,7 +154,7 @@ final class VoiceAudioPipeline {
 
     var speakerRecentlyRendered: Bool { output?.speakerRecentlyRendered == true }
 
-    var firstOutputTime: UInt64? { duplex?.firstOutputTime }
+    var firstOutputTime: UInt64? { output?.firstOutputTime }
     var gapCount: Int? { duplex?.gapCount }
     var longestGapFrames: Int? { duplex?.longestGapFrames }
 
@@ -432,11 +433,13 @@ final class VoiceAudioPipeline {
             NotificationObserverToken(
                 name: AVAudioSession.interruptionNotification,
                 queue: .main
-            ) { note in
+            ) { [weak self] note in
                 let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
+                    guard let self, self.audioSessionToken != nil else { return }
                     if raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began {
-                        onFatalError(String(localized: "通话被系统音频中断。"))
+                        if let onSystemInterruption = self.onSystemInterruption { onSystemInterruption() }
+                        else { onFatalError(String(localized: "通话被系统音频中断。")) }
                     }
                 }
             },
@@ -533,6 +536,7 @@ final class VoiceAudioPipeline {
         }
     }
 
+    func setDucked(_ ducked: Bool) { output?.setDucked(ducked) }
     func beginPlaybackItem() { output?.beginItem() }
     func finishEnqueuingPlayback() { output?.finishEnqueuing() }
     func enqueuePCM24kMonoInt16(_ data: Data) -> Int { output?.enqueue(data) ?? 0 }

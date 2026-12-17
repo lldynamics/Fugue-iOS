@@ -5,6 +5,32 @@ import Testing
 
 @Suite("Realtime Voice Multimodal & Tool Protocol")
 struct RealtimeVoiceAdapterTests {
+    @Test("Pace, provider voices and typed turns use the live session protocol")
+    func personalizedVoice() throws {
+        var config = RealtimeSessionConfiguration(model: "gpt-realtime")
+        config.voiceName = "marin"
+        config.speed = 0.85
+        config.pace = .patient
+        let open = OpenAIRealtimeVoiceAdapter()
+        let session = try #require(open.connectFrames(for: config).first?["session"] as? [String: Any])
+        let audio = try #require(session["audio"] as? [String: [String: Any]])
+        #expect(audio["output"]?["voice"] as? String == "marin")
+        #expect(audio["output"]?["speed"] as? Double == 0.85)
+        #expect((audio["input"]?["turn_detection"] as? [String: Any])?["eagerness"] as? String == "low")
+        #expect(open.textInputFrames("hi").compactMap { $0["type"] as? String } == ["conversation.item.create", "response.create"])
+        #expect(open.textInputFrames("  ").isEmpty)
+        config.voiceName = "Kore"
+        config.pace = .quick
+        let gemini = GeminiLiveVoiceAdapter()
+        let setup = try #require(gemini.connectFrames(for: config).first?["setup"] as? [String: Any])
+        let generation = try #require(setup["generationConfig"] as? [String: Any])
+        let speech = generation["speechConfig"] as? [String: [String: [String: String]]]
+        #expect(speech?["voiceConfig"]?["prebuiltVoiceConfig"]?["voiceName"] == "Kore")
+        let input = setup["realtimeInputConfig"] as? [String: [String: Any]]
+        #expect(input?["automaticActivityDetection"]?["silenceDurationMs"] as? Int == 600)
+        #expect((gemini.textInputFrames("hi").first?["realtimeInput"] as? [String: String])?["text"] == "hi")
+    }
+
     private let sampleTool = LLMToolDefinition(
         name: "search_documents",
         description: "Search bound local documents",

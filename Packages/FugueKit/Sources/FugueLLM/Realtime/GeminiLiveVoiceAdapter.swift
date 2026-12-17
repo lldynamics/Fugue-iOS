@@ -44,6 +44,13 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             "outputAudioTranscription": [:] as [String: Any]
         ]
 
+        if let voice = config.voiceName {
+            setup["generationConfig"] = [
+                "responseModalities": ["AUDIO"],
+                "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]
+            ] as [String: Any]
+        }
+
         if let instructions = config.instructions?.trimmingCharacters(in: .whitespacesAndNewlines),
            !instructions.isEmpty {
             setup["systemInstruction"] = [
@@ -60,7 +67,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
                 "automaticActivityDetection": [
                     "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
                     "endOfSpeechSensitivity": "END_SENSITIVITY_LOW",
-                    "silenceDurationMs": RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: config.isCoaching)
+                    "silenceDurationMs": config.pace.silence(coaching: config.isCoaching)
                 ]
             ]
         }

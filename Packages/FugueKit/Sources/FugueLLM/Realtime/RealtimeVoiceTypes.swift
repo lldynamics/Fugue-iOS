@@ -116,9 +116,28 @@ public struct RealtimeHistoryTurn: Equatable, Sendable {
     }
 }
 
+public enum RealtimePace: String, CaseIterable, Sendable {
+    case quick, natural, patient
+
+    var eagerness: String {
+        switch self { case .quick: "high"; case .natural: "medium"; case .patient: "low" }
+    }
+
+    func silence(coaching: Bool) -> Int {
+        switch self {
+        case .quick: coaching ? 800 : 600
+        case .natural: RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: coaching)
+        case .patient: coaching ? 2_000 : 1_800
+        }
+    }
+}
+
 public struct RealtimeSessionConfiguration: Equatable, Sendable {
     static func silenceDurationMilliseconds(coaching: Bool) -> Int { coaching ? 1_200 : 1_000 }
 
+    public var pace: RealtimePace = .natural
+    public var voiceName: String?
+    public var speed: Double = 1
     public var model: String
     public var instructions: String?
     public var history: [RealtimeHistoryTurn]
@@ -270,6 +289,21 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
 }
 
 public extension RealtimeVoiceProtocolAdapter {
+    func textInputFrames(_ text: String) -> [[String: Any]] {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        switch backend {
+        case .openAI:
+            return [
+                ["type": "conversation.item.create", "item": [
+                    "type": "message", "role": "user", "content": [["type": "input_text", "text": text]]
+                ] as [String: Any]],
+                ["type": "response.create"]
+            ]
+        case .gemini:
+            return [["realtimeInput": ["text": text]]]
+        }
+    }
+
     var suppressesInterimUserTranscriptsInCoaching: Bool { false }
 
     func flushAutomaticTurnFrames() -> [[String: Any]] {
@@ -279,7 +313,9 @@ public extension RealtimeVoiceProtocolAdapter {
     }
 
     func flushAutomaticTurnFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
-        flushAutomaticTurnFrames()
+        guard config.pace == .patient else { return flushAutomaticTurnFrames() }
+        let ms = config.pace.silence(coaching: config.isCoaching) + 200
+        return [audioAppendFrame(pcmBytes: Data(count: inputSampleRate * 2 * ms / 1_000))]
     }
 
     func switchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {

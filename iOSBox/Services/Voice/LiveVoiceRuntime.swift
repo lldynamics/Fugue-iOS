@@ -37,6 +37,8 @@ final class LiveVoiceRuntime {
     private var activeAdapter: (any RealtimeVoiceProtocolAdapter)?
     private var activeBackend: RealtimeVoiceBackend = .openAI
     private var modeSetupDeadline: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
+    private var reconnectAttempts = 0
     private var initialHistory: [RealtimeHistoryTurn] = []
     private var activeConfig = RealtimeSessionConfiguration(model: "")
 
@@ -133,6 +135,7 @@ final class LiveVoiceRuntime {
         tapToTalk: Bool = false,
         chatContext: ConversationVoiceContext? = nil,
         tools: [LLMToolDefinition] = [],
+        preferences: LiveVoicePreferences = .init(),
         practiceCall: PracticeCall? = nil,
         ledgerConversationID: UUID? = nil,
         isCurrent: () -> Bool = { true }
@@ -151,6 +154,7 @@ final class LiveVoiceRuntime {
             isCoaching: practiceInstructions != nil
         )
 
+        reconnectAttempts = 0
         state.resetForStart(generation: id, tapToTalk: tapToTalk)
         meters.reset()
         transcript.reset()
@@ -216,7 +220,7 @@ final class LiveVoiceRuntime {
                 seededHistory = practiceHistory
             }
 
-            let config = RealtimeSessionConfiguration(
+            var config = RealtimeSessionConfiguration(
                 model: trimmedModel,
                 instructions: chatContext?.instructions ?? practiceInstructions,
                 history: seededHistory,
@@ -228,6 +232,7 @@ final class LiveVoiceRuntime {
                 needsInitialGreeting: needsGreeting,
                 tools: tools
             )
+            preferences.apply(to: &config, backend: backend)
             activeBackend = backend
             initialHistory = config.history
             activeConfig = config
@@ -264,9 +269,9 @@ final class LiveVoiceRuntime {
                 guard let self else { return }
                 try await self.processIncomingFrame(json, socket: socket, generationID: id)
             },
-            onFailure: { [weak self] message, failedGen in
+            onFailure: { [weak self] error, failedGen in
                 guard let self, self.state.phase.generation == failedGen else { return }
-                self.fail(message)
+                self.transportFailed(error)
             }
         )
     }
@@ -343,8 +348,8 @@ final class LiveVoiceRuntime {
                 transcript.markPending(itemID)
             }
             let truncate = interruptPlayback()
+            state.lastBargeInLocalStopMs = Double(DispatchTime.now().uptimeNanoseconds - detectedAt) / 1_000_000
             if let truncate, let socket {
-                state.lastBargeInLocalStopMs = Double(DispatchTime.now().uptimeNanoseconds - detectedAt) / 1_000_000
                 try await transport.send(truncate, to: socket)
                 try checkpoint?(transcript.lines)
             }
@@ -433,8 +438,7 @@ final class LiveVoiceRuntime {
         case .responseCreated(let responseID):
             activeResponse = responseID
             if requireRunning, state.usesTapTurns, state.manualTurn == .waiting {
-                state.manualTurn = .idle
-                state.status = String(localized: "点「我来说」开始下一句。")
+                turns.receivedReply(state: state)
             }
 
         case .audioDelta(let itemID, let responseID, let contentIndex, let pcmData):
@@ -492,7 +496,10 @@ final class LiveVoiceRuntime {
                 }
             }
 
-        case .transcriptFinalized(let itemID, _):
+        case .transcriptFinalized(let itemID, let role):
+            if role == .user, turns.automaticUtterance == itemID {
+                turns.automaticUtterance = nil
+            }
             if transcript.finalize(item: itemID) {
                 turns.waitingForCommit = false
                 try savePracticeCheckpoint()
@@ -528,6 +535,7 @@ final class LiveVoiceRuntime {
             activeResponse = nil
             turns.waitingForCommit = false
             meters.outputAudioLevel = 0
+            if !state.isFinishing { turns.receivedReply(state: state) }
             usageRecorder.finishGeminiTurn(status: status)
 
         case .setupCompleted, .speechStarted, .toolCall:
@@ -540,6 +548,10 @@ final class LiveVoiceRuntime {
         guard let adapter = activeAdapter else { return }
         let pipeline = VoiceAudioPipeline(pcmInput: pcmInput, captureMuted: turns.captureMuted)
         audioPipeline = pipeline
+        pipeline.onSystemInterruption = { [weak self] in
+            guard let self, self.state.phase.generation == id else { return }
+            self.pauseForInterruption()
+        }
         // The old graph is about to drop queued audio and restart its frame clock.
         // Measure the heard prefix before teardown and detach the old playback item.
         pipeline.onPlaybackGraphWillRebuild = { [weak self] in
@@ -568,10 +580,11 @@ final class LiveVoiceRuntime {
             onRouteChanged: { [weak self] route in
                 guard let self, self.state.phase.generation == id else { return }
                 self.activeConfig.builtInSpeakerActive = route.builtInSpeakerActive
-                if self.coaching && !self.state.usesTapTurns && self.pcmInput == nil {
-                    self.state.speakerRequiresTapTurns = route.builtInSpeakerActive && !route.echoCancelled
-                    if self.state.speakerRequiresTapTurns && self.state.isReadyForSpeech {
-                        Task { await self.switchToTapTurns() }
+                if self.coaching && self.pcmInput == nil,
+                   self.state.updateSpeakerRestriction(route.builtInSpeakerActive && !route.echoCancelled) {
+                    Task { @MainActor in
+                        guard self.state.phase.generation == id, self.state.speakerRequiresTapTurns else { return }
+                        await self.switchToTapTurns()
                     }
                 }
             },
@@ -593,13 +606,16 @@ final class LiveVoiceRuntime {
             transport: transport,
             adapterProvider: { [weak self] in self?.activeAdapter },
             observeMicrophoneProvider: { [weak self] in self?.observeMicrophone },
-            onFail: { [weak self] message in self?.fail(message) }
+            onFail: { [weak self] error in self?.transportFailed(error) }
         )
     }
 
     private func audioBecameReady(_ socket: any LiveVoiceSocket) async throws {
         guard case .connecting(let id) = state.phase, !state.isFinishing else { return }
+        recoveryTask?.cancel()
+        recoveryTask = nil
         state.phase = .active(generation: id)
+        state.resumeClock()
         if state.connectedAt == nil { state.connectedAt = Date() }
         if let practiceCall {
             practiceCall.connected()
@@ -622,7 +638,7 @@ final class LiveVoiceRuntime {
         if needsGreeting, let adapter = activeAdapter {
             needsGreeting = false
             activeConfig.needsInitialGreeting = false
-            if state.usesTapTurns { state.manualTurn = .waiting }
+            if state.usesTapTurns { turns.expectReply(state: state) }
             try await transport.sendValidatedFrames(
                 adapter.greetingFrames(for: RealtimeSessionConfiguration(
                     model: activeConfig.model,
@@ -654,7 +670,7 @@ final class LiveVoiceRuntime {
             rotateSocket: { [weak self] tapMode, genID in
                 try await self?.rotateSocketForTurnMode(tapToTalk: tapMode, generationID: genID)
             },
-            onFail: { [weak self] message in self?.fail(message) }
+            onFail: { [weak self] error in self?.transportFailed(error) }
         )
     }
 
@@ -669,7 +685,7 @@ final class LiveVoiceRuntime {
             rotateSocket: { [weak self] tapMode, genID in
                 try await self?.rotateSocketForTurnMode(tapToTalk: tapMode, generationID: genID)
             },
-            onFail: { [weak self] message in self?.fail(message) }
+            onFail: { [weak self] error in self?.transportFailed(error) }
         )
         if !state.usesTapTurns {
             activeConfig.usesTapTurns = false
@@ -681,6 +697,16 @@ final class LiveVoiceRuntime {
         _ = interruptPlayback()
         transport.close()
 
+        let updatedConfig = continuationConfig(tapToTalk: tapToTalk)
+        activeConfig = updatedConfig
+
+        let newAdapter = RealtimeVoiceAdapterFactory.makeAdapter(for: activeBackend)
+        activeAdapter = newAdapter
+        try await openSocketAndStartReceiver(adapter: newAdapter, provider: provider, config: updatedConfig, generationID: id)
+        awaitModeConfirmation(id)
+    }
+
+    private func continuationConfig(tapToTalk: Bool) -> RealtimeSessionConfiguration {
         let currentTurns = transcript.lines
             .filter { $0.isFinal && !$0.text.isEmpty && !$0.interrupted }
             .map { RealtimeHistoryTurn(role: $0.role, text: $0.text) }
@@ -696,11 +722,10 @@ final class LiveVoiceRuntime {
         updatedConfig.history = recent.reversed()
         updatedConfig.usesTapTurns = tapToTalk
         updatedConfig.needsInitialGreeting = false
-        activeConfig = updatedConfig
+        return updatedConfig
+    }
 
-        let newAdapter = RealtimeVoiceAdapterFactory.makeAdapter(for: activeBackend)
-        activeAdapter = newAdapter
-        try await openSocketAndStartReceiver(adapter: newAdapter, provider: provider, config: updatedConfig, generationID: id)
+    private func awaitModeConfirmation(_ id: UUID) {
         // The setup-complete event releases capture after postSetupFrames have sent history.
         guard state.changingTurnMode, let socket = transport.socket else { return }
         modeSetupDeadline?.cancel()
@@ -709,6 +734,80 @@ final class LiveVoiceRuntime {
             guard let self, self.transport.isCurrentSocket(socket), self.state.phase.generation == id,
                   self.state.changingTurnMode, !self.state.isFinishing else { return }
             self.fail(String(localized: "语音服务未确认发言方式。"))
+        }
+    }
+
+    private func transportFailed(_ error: Error) {
+        let network = error as NSError
+        guard network.domain == NSURLErrorDomain,
+              [NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet,
+               NSURLErrorCannotConnectToHost].contains(network.code),
+              state.connectedAt != nil, !state.isFinishing, reconnectAttempts < 2 else {
+            fail(error.localizedDescription)
+            return
+        }
+        reconnectAttempts += 1
+        pauseForInterruption()
+        resumePausedCall(delay: .seconds(reconnectAttempts))
+    }
+
+    // Rotate the generation before closing the old socket. Its late callbacks must
+    // never end the replacement call, or submit a previous utterance twice.
+    func pauseForInterruption() {
+        guard state.isRunning, !state.isFinishing else { return }
+        if case .paused = state.phase { return }
+        state.pauseClock()
+        practiceCall?.pause()
+        state.phase = .paused(generation: UUID())
+        state.sendingText = false
+        recoveryTask?.cancel()
+        modeSetupDeadline?.cancel()
+        checkpointTimer?.cancel()
+        turns.cancel()
+        if turns.waitingForCommit || turns.hasBufferedAudio { transcript.markIncomplete() }
+        transcript.abandonPending()
+        turns.waitingForCommit = false
+        turns.automaticUtterance = nil
+        turns.discardRecordedAudio(state: state)
+        state.manualTurn = .idle
+        state.changingTurnMode = false
+        activeResponse = nil
+        needsGreeting = false
+        interruptPlayback(resumePlayer: false)
+        audioPipeline?.stop()
+        audioPipeline = nil
+        transport.close()
+        multimodal.reset(state: state)
+        meters.reset()
+        if practiceCall == nil { usageRecorder.finalizeActiveRecords() }
+        state.status = String(localized: "通话被系统音频中断。")
+        do {
+            try checkpoint?(transcript.lines)
+            try savePracticeCheckpoint()
+        } catch { fail(error.localizedDescription) }
+    }
+
+    func resumePausedCall(delay: Duration = .zero) {
+        guard case .paused(let id) = state.phase else { return }
+        state.phase = .connecting(generation: id)
+        state.status = String(localized: "正在重新连接…", table: "VoiceMemory")
+        recoveryTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.state.phase == .connecting(generation: id) else { return }
+            guard UIApplication.shared.applicationState == .active || self.pcmInput != nil,
+                  let provider = self.activeProviderRef else { self.stop(); return }
+            do {
+                try self.transport.validateOutbound()
+                let config = self.continuationConfig(tapToTalk: self.state.usesTapTurns)
+                self.activeConfig = config
+                let adapter = RealtimeVoiceAdapterFactory.makeAdapter(for: self.activeBackend)
+                self.activeAdapter = adapter
+                try await self.openSocketAndStartReceiver(adapter: adapter, provider: provider, config: config, generationID: id)
+                try await Task.sleep(for: .seconds(10))
+                if self.state.phase == .connecting(generation: id) { self.transportFailed(URLError(.timedOut)) }
+            } catch {
+                if !Task.isCancelled, self.state.phase.generation == id { self.transportFailed(error) }
+            }
         }
     }
 
@@ -727,7 +826,7 @@ final class LiveVoiceRuntime {
             saveCheckpoint: { [weak self] in
                 try self?.savePracticeCheckpoint()
             },
-            onFail: { [weak self] message in self?.fail(message) }
+            onFail: { [weak self] error in self?.transportFailed(error) }
         )
     }
 
@@ -748,7 +847,7 @@ final class LiveVoiceRuntime {
             saveCheckpoint: { [weak self] in
                 try self?.savePracticeCheckpoint()
             },
-            onFail: { [weak self] message in self?.fail(message) }
+            onFail: { [weak self] error in self?.transportFailed(error) }
         )
     }
 
@@ -791,6 +890,45 @@ final class LiveVoiceRuntime {
         stop()
     }
 
+    @discardableResult
+    func sendText(_ raw: String) async -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard turns.automaticUtterance == nil else {
+            state.status = String(localized: "请等当前发言结束后再发送文字。", table: "VoiceMemory")
+            return false
+        }
+        guard !text.isEmpty, text.count <= 4000,
+              state.isReadyForSpeech, !state.changingTurnMode, !state.sendingText,
+              state.manualTurn == .idle,
+              let adapter = activeAdapter, let socket = transport.socket,
+              let id = state.phase.generation else { return false }
+        state.sendingText = true
+        defer { if state.phase.generation == id { state.sendingText = false } }
+        func current() -> Bool {
+            state.phase.generation == id && state.isReadyForSpeech && transport.isCurrentSocket(socket)
+        }
+        do {
+            try transport.validateOutbound()
+            let truncate = interruptPlayback()
+            if let activeResponse { try await cancelResponse(activeResponse, on: socket) }
+            if let truncate, current() { try await transport.send(truncate, to: socket) }
+            let key = UUID().uuidString
+            guard current() else { return false }
+            try transcript.rememberItem(key)
+            if state.usesTapTurns { turns.expectReply(state: state) }
+            turns.learnerTurnEndedAt = DispatchTime.now().uptimeNanoseconds
+            try await transport.sendValidatedFrames(adapter.textInputFrames(text), to: socket, shouldContinue: current)
+            guard current() else { return false }
+            try transcript.transcribe(item: key, role: .user, text: text, replaceIfExisting: false, final: true)
+            try checkpoint?(transcript.lines)
+            try savePracticeCheckpoint()
+            return true
+        } catch {
+            if current() { transportFailed(error) }
+            return false
+        }
+    }
+
     /// Encodes a captured camera photo or book page into a compact metadata-stripped JPEG and streams it into the live call.
     func sendImage(_ image: UIImage, caption: String? = nil, triggerResponse: Bool = true) async {
         await multimodal.sendImage(
@@ -822,6 +960,8 @@ final class LiveVoiceRuntime {
     }
 
     func stop() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
         if tracksTranscriptInterruption {
             _ = interruptPlayback(markTranscriptInterrupted: true, resumePlayer: false)
         }

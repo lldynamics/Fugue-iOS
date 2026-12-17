@@ -10,6 +10,32 @@ import os
 final class LiveVoiceTurnController {
     let captureMuted = VoiceCaptureMute()
 
+    private var replyDeadline: Task<Void, Never>?
+    var replyTimeout: Duration = .seconds(20)
+
+    func expectReply(state: LiveVoiceCallState) {
+        replyDeadline?.cancel()
+        let generation = state.phase.generation
+        let timeout = replyTimeout
+        state.manualTurn = .waiting
+        replyDeadline = Task { @MainActor [weak self, weak state] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self, let state, state.phase.generation == generation,
+                  state.isReadyForSpeech, state.manualTurn == .waiting else { return }
+            state.manualTurn = .idle
+            state.status = String(localized: "等待回应超时，可以重新发言。", table: "VoiceMemory")
+            self.replyDeadline = nil
+        }
+    }
+
+    func receivedReply(state: LiveVoiceCallState) {
+        guard state.manualTurn == .waiting else { return }
+        replyDeadline?.cancel()
+        replyDeadline = nil
+        state.manualTurn = .idle
+        state.status = String(localized: "点「我来说」开始下一句。")
+    }
+
     private var sender: Task<Void, Never>?
     private(set) var turnAudio = Data()
     var automaticUtterance: String?
@@ -32,6 +58,8 @@ final class LiveVoiceTurnController {
     }
 
     func cancel() {
+        replyDeadline?.cancel()
+        replyDeadline = nil
         sender?.cancel()
         sender = nil
     }
@@ -53,7 +81,7 @@ final class LiveVoiceTurnController {
         transport: LiveVoiceTransport,
         adapterProvider: @escaping @MainActor () -> (any RealtimeVoiceProtocolAdapter)?,
         observeMicrophoneProvider: @escaping @MainActor () -> ((Data) -> Void)?,
-        onFail: @escaping @MainActor (String) -> Void
+        onFail: @escaping @MainActor (Error) -> Void
     ) {
         sender?.cancel()
         sender = Task { @MainActor [weak self, weak state, weak meters] in
@@ -70,6 +98,7 @@ final class LiveVoiceTurnController {
                     if wasMuted != state.muted || captureRate != pipeline.emittedCaptureSampleRate {
                         automaticPacket.removeAll(keepingCapacity: true)
                         microphoneGate.reset()
+                        pipeline.setDucked(false)
                         wasMuted = state.muted
                         captureRate = pipeline.emittedCaptureSampleRate
                     }
@@ -84,7 +113,8 @@ final class LiveVoiceTurnController {
                     observeMicrophoneProvider()?(effectiveBytes)
                     try transport.validateOutbound()
 
-                    if state.changingTurnMode || (isCoaching && !state.isReadyForSpeech) {
+                    if state.sendingText || state.changingTurnMode || !state.isReadyForSpeech {
+                        pipeline.setDucked(false)
                         automaticPacket.removeAll(keepingCapacity: true)
                         microphoneGate.reset()
                         continue
@@ -96,7 +126,8 @@ final class LiveVoiceTurnController {
                     if state.usesTapTurns {
                         automaticPacket.removeAll(keepingCapacity: true)
                         microphoneGate.reset()
-                        guard state.manualTurn == .recording,
+                        pipeline.setDucked(false)
+                        guard state.manualTurn == .recording || state.manualTurn == .preparing,
                               !state.isFinishing,
                               !state.muted,
                               self.turnAudio.count < maxTurnBytes else {
@@ -124,7 +155,9 @@ final class LiveVoiceTurnController {
                     }
                     if pipeline.capturesDeviceMicrophone && !state.muted {
                         let speakerAudible = pipeline.builtInSpeakerActive && pipeline.speakerRecentlyRendered
-                        guard let gated = microphoneGate.process(packet, speakerAudible: speakerAudible, sampleRate: captureRate) else { continue }
+                        let filtered = microphoneGate.process(packet, speakerAudible: speakerAudible, sampleRate: captureRate)
+                        pipeline.setDucked(microphoneGate.shouldDuck)
+                        guard let gated = filtered else { continue }
                         packet = gated
                     }
                     let dataToSend = Self.resampledIfNeeded(packet, sourceRate: captureRate, targetRate: targetRate)
@@ -134,7 +167,7 @@ final class LiveVoiceTurnController {
                     try await transport.send(currentAdapter.audioAppendFrame(pcmBytes: dataToSend), to: currentSocket)
                 }
             } catch {
-                failIfCurrent(error, generationID: id, state: state, ignoreCancellation: true, onFail: onFail)
+                if state.phase.generation == id, !Task.isCancelled { onFail(error) }
             }
         }
     }
@@ -152,12 +185,12 @@ final class LiveVoiceTurnController {
         adapter: (any RealtimeVoiceProtocolAdapter)?,
         updateAdapter: @MainActor (any RealtimeVoiceProtocolAdapter) -> Void,
         rotateSocket: @MainActor (_ tapToTalk: Bool, _ generationID: UUID) async throws -> Void,
-        onFail: @MainActor (String) -> Void
+        onFail: @MainActor (Error) -> Void
     ) async {
         guard isSessionManagedTurns,
               state.isReadyForSpeech,
               !state.usesTapTurns,
-              !state.changingTurnMode,
+              !state.changingTurnMode, !state.sendingText,
               !state.isFinishing,
               let socket = transport.socket,
               var currentAdapter = adapter,
@@ -184,7 +217,7 @@ final class LiveVoiceTurnController {
                 try await sendFrames(frames, to: socket, transport: transport)
                 guard try await waitWhile(ticks: 50, generationID: id, state: state, { state.changingTurnMode }) else { return }
                 if state.phase.generation == id && state.changingTurnMode {
-                    onFail(String(localized: "语音服务未确认发言方式。"))
+                    onFail(ModelTaskError.invalid(String(localized: "语音服务未确认发言方式。")))
                 }
             } else {
                 try await rotateSocket(true, id)
@@ -201,13 +234,13 @@ final class LiveVoiceTurnController {
         transport: LiveVoiceTransport,
         adapter: (any RealtimeVoiceProtocolAdapter)?,
         rotateSocket: @MainActor (_ tapToTalk: Bool, _ generationID: UUID) async throws -> Void,
-        onFail: @MainActor (String) -> Void
+        onFail: @MainActor (Error) -> Void
     ) async {
         guard isSessionManagedTurns,
               state.isReadyForSpeech,
               state.usesTapTurns,
               !state.speakerRequiresTapTurns,
-              !state.changingTurnMode,
+              !state.changingTurnMode, !state.sendingText,
               !state.isFinishing,
               state.manualTurn == .idle,
               let socket = transport.socket,
@@ -242,17 +275,14 @@ final class LiveVoiceTurnController {
         interruptPlayback: @MainActor () -> [String: Any]?,
         cancelActiveResponse: @MainActor () async throws -> Void,
         saveCheckpoint: @MainActor () throws -> Void,
-        onFail: @MainActor (String) -> Void
+        onFail: @MainActor (Error) -> Void
     ) async {
-        guard state.usesTapTurns,
-              !state.changingTurnMode,
-              state.isReadyForSpeech,
-              !state.isFinishing,
-              state.manualTurn == .idle,
+        guard state.canStartManualTurn,
               let socket = transport.socket,
               let id = state.phase.generation else {
             return
         }
+        turnAudio.removeAll(keepingCapacity: true)
         state.manualTurn = .preparing
         let truncate = interruptPlayback()
         do {
@@ -261,7 +291,6 @@ final class LiveVoiceTurnController {
             if let truncate { try await transport.send(truncate, to: socket) }
             if let adapter { try await sendFrames(adapter.manualTurnBeginFrames(), to: socket, transport: transport) }
             guard state.phase.generation == id, !state.isFinishing else { return }
-            turnAudio.removeAll(keepingCapacity: true)
             state.manualTurn = .recording
             try saveCheckpoint()
             state.status = String(localized: "正在听你说")
@@ -276,7 +305,7 @@ final class LiveVoiceTurnController {
         transport: LiveVoiceTransport,
         adapter: (any RealtimeVoiceProtocolAdapter)?,
         saveCheckpoint: @MainActor () throws -> Void,
-        onFail: @MainActor (String) -> Void
+        onFail: @MainActor (Error) -> Void
     ) async {
         guard state.manualTurn == .recording,
               let socket = transport.socket,
@@ -290,11 +319,11 @@ final class LiveVoiceTurnController {
         guard audio.count >= minBytes else {
             state.manualTurn = .idle
             do { try saveCheckpoint() }
-            catch { onFail(error.localizedDescription); return }
+            catch { onFail(error); return }
             state.status = String(localized: "这句太短，请再说一次。")
             return
         }
-        state.manualTurn = .waiting
+        expectReply(state: state)
         learnerTurnEndedAt = DispatchTime.now().uptimeNanoseconds
         state.status = isInChat ? String(localized: "正在等待回应…") : String(localized: "正在等待陪练回应…")
         do {
@@ -331,7 +360,7 @@ final class LiveVoiceTurnController {
         return true
     }
 
-    private func failIfCurrent(_ error: Error, generationID id: UUID, state: LiveVoiceCallState, ignoreCancellation: Bool = false, onFail: @MainActor (String) -> Void) {
-        if state.phase.generation == id, !ignoreCancellation || !Task.isCancelled { onFail(error.localizedDescription) }
+    private func failIfCurrent(_ error: Error, generationID id: UUID, state: LiveVoiceCallState, onFail: @MainActor (Error) -> Void) {
+        if state.phase.generation == id { onFail(error) }
     }
 }

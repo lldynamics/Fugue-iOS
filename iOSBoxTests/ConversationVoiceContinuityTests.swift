@@ -16,6 +16,46 @@ final class ConversationVoiceContinuityTests: XCTestCase {
                        baseURL: "https://api.openai.com/v1").makeTarget(for: ModelSpec(id: "voice-fixture"))
     }
 
+    func testIncrementalCheckpointReordersLateSpeechAndExcludesCutOffReplyFromRecap() throws {
+        let db = try database()
+        let model = target()
+        let chat = Conversation(primaryTarget: model)
+        db.mainContext.insert(chat)
+        try db.mainContext.save()
+        let writer = ConversationVoiceWriter(chat: chat, target: model, context: db.mainContext)
+        let store = LiveVoiceTranscriptStore()
+        try store.rememberItem("late")
+        try store.transcribe(item: "reply", role: .assistant, text: "Answer", replaceIfExisting: true, final: true)
+        try store.persistChanges(to: writer)
+        try store.transcribe(item: "late", role: .user, text: "Question", replaceIfExisting: true, final: true)
+        try store.persistChanges(to: writer)
+        try store.transcribe(item: "next", role: .user, text: "Thanks", replaceIfExisting: true, final: true)
+        try store.persistChanges(to: writer)
+        XCTAssertEqual(ConversationTree.activeMessages(in: chat).map(\.content), ["Question", "Answer", "Thanks"])
+        store.markInterrupted(item: "reply")
+        try store.persistChanges(to: writer)
+        XCTAssertEqual(LiveVoiceRecap(store.lines).confirmed.map(\.text), ["Question", "Thanks"])
+        XCTAssertEqual(chat.messages.count, 3)
+        XCTAssertTrue(ConversationTree.activeMessages(in: chat)[1].assistanceMetadata.isExcludedFromContext)
+    }
+
+    func testRecapActionsRequireConfirmedUserWords() {
+        let recap = LiveVoiceRecap([
+            .init(role: .assistant, text: "我要看书。", isFinal: true),
+            .init(role: .user, text: "我要练习口语。", isFinal: false),
+            .init(role: .user, text: "我要去跑步。", interrupted: true, isFinal: true),
+            .init(role: .user, text: "我会复习这段对话。", isFinal: true),
+            .init(role: .user, text: "I'll practise after class.", isFinal: true)
+        ])
+        XCTAssertEqual(recap.possibleActions, ["我会复习这段对话", "I'll practise after class."])
+    }
+
+    func testVoicePreferencesSeparateFriendsAndProviders() {
+        let first = LiveVoicePreferences.key(subject: "persona:first", backend: .gemini)
+        XCTAssertNotEqual(first, LiveVoicePreferences.key(subject: "persona:second", backend: .gemini))
+        XCTAssertNotEqual(first, LiveVoicePreferences.key(subject: "persona:first", backend: .openAI))
+    }
+
     func testSavedCallPreviewAndResumedContextSkipInterruptedTurns() throws {
         let db = try database()
         let context = db.mainContext

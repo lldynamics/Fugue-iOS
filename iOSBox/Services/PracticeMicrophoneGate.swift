@@ -9,8 +9,12 @@ struct PracticeMicrophoneGate {
     private var lookback: [Data] = []
     private var lookbackFrames = 0
 
+    // Suppress playback first, without committing a cancellation on a short noise.
+    private(set) var shouldDuck = false
+
     mutating func reset() {
         evidenceFrames = 0
+        shouldDuck = false
         holdFrames = 0
         lookback.removeAll(keepingCapacity: true)
         lookbackFrames = 0
@@ -61,6 +65,7 @@ struct PracticeMicrophoneGate {
                 }
             }
         }
+        shouldDuck = holdFrames > 0 || evidenceFrames >= sampleRate * 80 / 1_000
         return output.isEmpty ? nil : output
     }
 

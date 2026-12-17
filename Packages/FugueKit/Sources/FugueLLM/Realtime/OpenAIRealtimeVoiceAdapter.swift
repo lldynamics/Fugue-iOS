@@ -43,11 +43,11 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         var vad: [String: Any] = ["create_response": true, "interrupt_response": true]
         if usesSemanticDetection(config.model) {
             vad["type"] = "semantic_vad"
-            vad["eagerness"] = "medium"
+            vad["eagerness"] = config.pace.eagerness
         } else {
             vad["type"] = "server_vad"
             vad["threshold"] = config.builtInSpeakerActive ? 0.625 : 0.5
-            vad["silence_duration_ms"] = RealtimeSessionConfiguration.silenceDurationMilliseconds(coaching: config.isCoaching)
+            vad["silence_duration_ms"] = config.pace.silence(coaching: config.isCoaching)
         }
         return [
             "turn_detection": config.usesTapTurns ? NSNull() as Any : vad,
@@ -56,9 +56,13 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     }
 
     public func flushAutomaticTurnFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
-        guard Self.usesSemanticDetection(config.model) else { return flushAutomaticTurnFrames() }
-        // Medium eagerness can wait four seconds. Capture is suspended during an explicit flush.
-        let silence = Data(repeating: 0, count: inputSampleRate * 2 * 4_200 / 1_000)
+        let duration: Int
+        if Self.usesSemanticDetection(config.model) {
+            switch config.pace { case .quick: duration = 2_200; case .natural: duration = 4_200; case .patient: duration = 8_200 }
+        } else {
+            duration = config.pace.silence(coaching: config.isCoaching) + 200
+        }
+        let silence = Data(count: inputSampleRate * 2 * duration / 1_000)
         return [audioAppendFrame(pcmBytes: silence)]
     }
 
@@ -83,6 +87,10 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             "output_modalities": ["audio"],
             "audio": ["input": input]
         ]
+        var output: [String: Any] = [:]
+        if let voice = config.voiceName { output["voice"] = voice }
+        if config.speed != 1 { output["speed"] = min(1.5, max(0.5, config.speed)) }
+        if !output.isEmpty { setup["audio"] = ["input": input, "output": output] }
         if let instructions = config.instructions {
             setup["instructions"] = instructions
         }

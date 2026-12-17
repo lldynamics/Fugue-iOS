@@ -43,6 +43,22 @@ final class VoiceCaptureMute: Sendable {
 final class VoiceProcessingAudioIO: @unchecked Sendable {
     private struct Playback {
         var reserveBytes: Int
+        var cleanTurns = 0
+        var ducked = false
+        var volume = 1.0
+
+        mutating func adjustReserve(minimum: Int) {
+            guard hasRendered else { return }
+            guard complete, queued == 0, gaps == 0, gapFrames == 0 else {
+                cleanTurns = 0
+                return
+            }
+            cleanTurns = min(cleanTurns + 1, 6)
+            // Keep the normal reserve for three clean turns after a gap.
+            let reduction = cleanTurns >= 5 ? 80 : (cleanTurns >= 4 ? 40 : 0)
+            let floor = max(2, minimum - reduction * VoiceProcessingAudioIO.bytesPerMillisecond)
+            reserveBytes = max(floor, reserveBytes - 40 * VoiceProcessingAudioIO.bytesPerMillisecond)
+        }
         var readOffset = 0
         var writeOffset = 0
         var queued = 0
@@ -56,10 +72,6 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         var firstOutputTime: UInt64?
         var lastOutputTime: UInt64 = 0
 
-        func nextReserve(minimum: Int) -> Int {
-            guard complete, queued == 0, hasRendered, gaps == 0, gapFrames == 0 else { return reserveBytes }
-            return max(minimum, reserveBytes - 40 * VoiceProcessingAudioIO.bytesPerMillisecond)
-        }
     }
 
     // 24 kHz mono Int16 playback. Grow once per audible underrun, decay after a clean reply.
@@ -218,6 +230,9 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         }
     }
 
+    func setDucked(_ ducked: Bool) { output.withLock { $0.ducked = ducked } }
+    var reserveMilliseconds: Int { output.withLock { $0.reserveBytes / Self.bytesPerMillisecond } }
+
     func finishEnqueuing() { output.withLock { $0.complete = true } }
 
     /// A completed short reply plays immediately. Longer streams first build a reserve against network stalls.
@@ -235,6 +250,14 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             state.gapFrames = 0
             let written = min(count, state.queued)
             playbackBuffer.read(into: destination, at: state.readOffset, count: written)
+            if state.ducked || state.volume < 1 {
+                let samples = destination.assumingMemoryBound(to: Int16.self)
+                let target = state.ducked ? 0.25 : 1.0
+                for index in 0..<(written / 2) {
+                    state.volume += min(0.004, max(-0.004, target - state.volume))
+                    samples[index] = Int16(Double(samples[index]) * state.volume)
+                }
+            }
             state.readOffset = (state.readOffset + written) % playbackBuffer.capacity
             state.queued -= written
             state.rendered += Int64(written / 2)
@@ -255,7 +278,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
 
     func beginItem() {
         output.withLock { state in
-            state.reserveBytes = state.nextReserve(minimum: minimumReserve)
+            state.adjustReserve(minimum: minimumReserve)
             state.hasRendered = false
             state.gapFrames = 0
             state.longestGapFrames = 0
@@ -267,7 +290,8 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     func discardPlayback() {
         output.withLock { state in
             // Discarding queued audio does not remove the echo of the last rendered samples.
-            state = Playback(reserveBytes: state.nextReserve(minimum: minimumReserve), lastOutputTime: state.lastOutputTime)
+            state.adjustReserve(minimum: minimumReserve)
+            state = Playback(reserveBytes: state.reserveBytes, cleanTurns: state.cleanTurns, lastOutputTime: state.lastOutputTime)
         }
     }
 
