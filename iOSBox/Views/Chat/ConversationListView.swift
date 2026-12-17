@@ -16,6 +16,10 @@ struct ConversationListView: View {
         selectSection: ((Int) -> Void)? = nil
     ) {
         self.selectSection = selectSection
+        if let raw = UserDefaults.standard.string(forKey: "home.launch"), let tab = PhoneWorkspaceTab(rawValue: raw),
+           tab != .friends || AppPreferences.shared.showsFriendsWorkspace {
+            _phoneTab = State(initialValue: tab)
+        }
         self._pendingConversationToOpen = pendingConversationToOpen
         self._pendingMessageRoute = pendingMessageRoute
     }
@@ -34,6 +38,18 @@ struct ConversationListView: View {
     @State var splitSelection: Conversation?
     @State var splitSearchRoute: ConversationMessageRoute?
     @State var columnVisibility: NavigationSplitViewVisibility = .all
+    @State var isReadingFocused = false
+
+    // Focus only overrides presentation. Keep the user's normal sidebar choice in scene storage.
+    private var presentedColumns: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { isReadingFocused ? .detailOnly : columnVisibility }, set: { value in
+            if isReadingFocused {
+                guard value != .detailOnly else { return }
+                isReadingFocused = false
+            }
+            columnVisibility = value
+        })
+    }
     @State var historySearch = HistorySearchSession()
     @State var searchRevision = 0
 
@@ -69,6 +85,7 @@ struct ConversationListView: View {
     @State var deletionError: String?
     @State var deletionUndo: ConversationDeletionUndo?
     @State var studySetupChat: Conversation?
+    @State var showDailyReview = false
     @State var showBookmarksHub = false
     @State var showQuickKeySetup = false
     @State var readyModelCount = 0
@@ -233,7 +250,7 @@ struct ConversationListView: View {
 
     private var padSplitWorkspace: some View {
         GeometryReader { proxy in
-            NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredPadColumn) {
+            NavigationSplitView(columnVisibility: presentedColumns, preferredCompactColumn: $preferredPadColumn) {
                 padSidebarColumn
                     .navigationSplitViewColumnWidth(min: 256, ideal: 296, max: 350)
             } detail: {
@@ -252,6 +269,7 @@ struct ConversationListView: View {
                 sceneSettingsDestinationRaw = newDest.storageKey
             }
             .onChange(of: activePadSpace) { _, newSpace in
+                isReadingFocused = false
                 preferredPadColumn = .detail
                 syncWorkspaceWindowRegistration(markActive: false)
                 guard containerWidth > 0 else { return }
@@ -307,6 +325,7 @@ struct ConversationListView: View {
         }
         .background(DS.Surface.canvas.ignoresSafeArea())
         .onChange(of: activeReadingVolumeID) { _, bookID in
+            isReadingFocused = false
             guard !usesPhoneWorkspace, containerWidth > 0, activePadSpace == .chat else { return }
             columnVisibility = preferredColumnVisibility(
                 for: containerWidth,
@@ -315,6 +334,7 @@ struct ConversationListView: View {
             )
         }
         .onChange(of: splitSelection) { _, selected in
+            isReadingFocused = false
             guard !usesPhoneWorkspace, didRestoreSceneConversation else { return }
             if let selected, selected.modelContext != nil, !selected.isDeleted {
                 sceneConversationIDRaw = selected.id.uuidString
@@ -327,6 +347,7 @@ struct ConversationListView: View {
             syncWorkspaceWindowRegistration(markActive: false)
         }
         .onChange(of: splitSearchRoute?.conversation.id) { _, _ in
+            isReadingFocused = false
             syncWorkspaceWindowRegistration(markActive: false)
         }
         .onChange(of: workspaceNavigation?.windowSceneRevision) { _, _ in
@@ -358,7 +379,8 @@ struct ConversationListView: View {
         .onReceive(NotificationCenter.default.publisher(for: .fugueToggleSidebar)) { _ in
             guard canHandlePadCommand else { return }
             DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
-                if columnVisibility == .detailOnly {
+                if isReadingFocused || columnVisibility == .detailOnly {
+                    isReadingFocused = false
                     preferredPadColumn = .sidebar
                     columnVisibility = .all
                 } else {
@@ -368,6 +390,7 @@ struct ConversationListView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .fugueFocusGlobalSearch)) { _ in
             guard canHandlePadCommand else { return }
+            isReadingFocused = false
             preferredPadColumn = .sidebar
             columnVisibility = .all
             historySearchPresented = true
@@ -476,6 +499,9 @@ struct ConversationListView: View {
             )
             .tint(theme.tintColor)
         }
+        .sheet(isPresented: $showDailyReview) {
+            NavigationStack { DailyReview().toolbar { Button("完成") { showDailyReview = false } } }
+        }
         .sheet(isPresented: $showBookmarksHub) {
             BookmarksHubSheet(
                 onJumpToRoute: openSearchRoute,
@@ -495,22 +521,12 @@ struct ConversationListView: View {
             if route.onPhone { openPhoneChat(route.chat, entry: .writing) }
             else { openConversation(route.chat) }
         }) { hit in
-            BookSearchHitReaderSheet(hit: hit) { citation, existing in
-                let chat = existing ?? newDraft()
-                let draft = ChatDraftStore.shared.state(for: chat.id)
-                if existing == nil {
-                    do {
-                        try draft.addReadingCitation(citation)
-                        modelContext.insert(chat)
-                        try modelContext.save()
-                    } catch {
-                        if chat.modelContext != nil { modelContext.delete(chat) }
-                        try? ChatDraftStore.shared.remove(chat.id)
-                        throw error
-                    }
-                } else { try draft.addReadingCitation(citation) }
-                pendingSearchHitRoute = (chat, usesPhoneWorkspace)
-                selectedBookSearchHit = nil
+            NavigationStack {
+                BookSearchHitReader(hit: hit) { citation, existing in
+                    let chat = try prepareBookQuote(hit, citation: citation, existing: existing)
+                    pendingSearchHitRoute = (chat, usesPhoneWorkspace)
+                    selectedBookSearchHit = nil
+                }
             }
         }
         .overlay(alignment: .bottom) {

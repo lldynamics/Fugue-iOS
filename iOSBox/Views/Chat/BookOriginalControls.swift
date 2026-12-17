@@ -2,6 +2,7 @@ import SwiftUI
 import FuguePersistence
 
 struct BookReaderHeaderBar: View {
+    @Environment(\.padSpaceNavigationControl) private var navigation
     let bookTitle: String
     let hasOriginalPDF: Bool
     let hasPage: Bool
@@ -75,77 +76,26 @@ struct BookReaderHeaderBar: View {
                 .accessibilityIdentifier("reading.togglePDFMode")
             }
             if let readingLayoutControl { readingLayoutControl }
-            if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
-                Button(action: onPopOutToWindow) {
-                    Image(systemName: "uiwindow.split.2x1")
+            if readingLayoutControl != nil && navigation?.readingFocus.wrappedValue == true {
+                Menu {
+                    Button { showTypographyPopover = true } label: { Label("排版设置", systemImage: "paragraphsign") }
+                    Button { showNotes = true } label: { Label("阅读笔记", systemImage: "note.text") }
+                    if let onPopOutToWindow, UIApplication.shared.supportsMultipleScenes {
+                        Button(action: onPopOutToWindow) { Label("弹出到独立窗口", systemImage: "uiwindow.split.2x1") }
+                    }
+                } label: {
+                    Label("更多操作", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
                         .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .accessibilityLabel("弹出到独立窗口")
-                .accessibilityIdentifier("reading.popOutWindow")
+                .accessibilityIdentifier("reading.focus.tools")
+                .popover(isPresented: $showTypographyPopover, arrowEdge: .top) { typographySettings }
+            } else {
+                standardReaderTools
             }
-            Button {
-                showTypographyPopover = true
-            } label: {
-                Image(systemName: "paragraphsign")
-                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hoverEffect(.highlight)
-            .accessibilityLabel("排版设置")
-            .accessibilityIdentifier("reading.typography")
-            .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
-                BookReaderTypographyPopover(
-                    readerFontDelta: $readerFontDelta,
-                    readerLineSpacing: $readerLineSpacing,
-                    readerNarrowColumn: $readerNarrowColumn
-                )
-            }
-            Button { showNotes = true } label: {
-                Label("阅读笔记", systemImage: "note.text")
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: 48, minHeight: 48)
-                    .contentShape(Rectangle())
-            }
-            .hoverEffect(.highlight)
-            .accessibilityIdentifier("reading.notes")
-            if !chapters.isEmpty {
-                if chapters.count > 8 {
-                    Button {
-                        chapterSearchQuery = ""
-                        showChaptersPopover = true
-                    } label: {
-                        Label("章节", systemImage: "list.bullet")
-                            .frame(minHeight: DS.TouchTarget.minimum)
-                            .contentShape(Rectangle())
-                    }
-                    .hoverEffect(.highlight)
-                    .accessibilityIdentifier("reading.chapters")
-                    .popover(isPresented: $showChaptersPopover, arrowEdge: .top) {
-                        BookReaderChaptersPopover(
-                            chapters: chapters,
-                            currentIdx: currentChapterIndex ?? 0,
-                            chapterSearchQuery: $chapterSearchQuery,
-                            isPresented: $showChaptersPopover,
-                            onSelectChapter: onSelectChapter
-                        )
-                    }
-                } else {
-                    Menu {
-                        Picker("章节", selection: Binding(get: { currentChapterIndex ?? 0 }, set: onSelectChapter)) {
-                            ForEach(chapters.indices, id: \.self) { i in Text(verbatim: chapters[i].title).tag(i) }
-                        }
-                    } label: { Label("章节", systemImage: "list.bullet") }
-                    .hoverEffect(.highlight)
-                    .accessibilityIdentifier("reading.chapters")
-                }
-            }
+            chapterControl
         }
         .font(.subheadline.weight(.medium)).padding(.horizontal, DS.Spacing.xl).frame(minHeight: 48)
-
         if let currentChapterTitle {
             Text(verbatim: "\(bookTitle) · \(currentChapterTitle)")
                 .font(.footnote.weight(.medium))
@@ -157,6 +107,82 @@ struct BookReaderHeaderBar: View {
                 .accessibilityValue(currentParagraph.map { Text("第 \($0 + 1) 段") } ?? Text(verbatim: ""))
         }
         Divider()
+    }
+
+    private var typographySettings: some View {
+        BookReaderTypographyPopover(readerFontDelta: $readerFontDelta,
+                                    readerLineSpacing: $readerLineSpacing,
+                                    readerNarrowColumn: $readerNarrowColumn)
+    }
+
+    @ViewBuilder private var standardReaderTools: some View {
+        if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
+            Button(action: onPopOutToWindow) {
+                Image(systemName: "uiwindow.split.2x1")
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityLabel("弹出到独立窗口")
+            .accessibilityIdentifier("reading.popOutWindow")
+        }
+        Button {
+            showTypographyPopover = true
+        } label: {
+            Image(systemName: "paragraphsign")
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("排版设置")
+        .accessibilityIdentifier("reading.typography")
+        .popover(isPresented: $showTypographyPopover, arrowEdge: .top) {
+            typographySettings
+        }
+        Button { showNotes = true } label: {
+            Label("阅读笔记", systemImage: "note.text")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 48, minHeight: 48)
+                .contentShape(Rectangle())
+        }
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier("reading.notes")
+    }
+
+    @ViewBuilder private var chapterControl: some View {
+        if !chapters.isEmpty {
+            if chapters.count > 8 {
+                Button {
+                    chapterSearchQuery = ""
+                    showChaptersPopover = true
+                } label: {
+                    Label("章节", systemImage: "list.bullet")
+                        .frame(minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
+                }
+                .hoverEffect(.highlight)
+                .accessibilityIdentifier("reading.chapters")
+                .popover(isPresented: $showChaptersPopover, arrowEdge: .top) {
+                    BookReaderChaptersPopover(
+                        chapters: chapters,
+                        currentIdx: currentChapterIndex ?? 0,
+                        chapterSearchQuery: $chapterSearchQuery,
+                        isPresented: $showChaptersPopover,
+                        onSelectChapter: onSelectChapter
+                    )
+                }
+            } else {
+                Menu {
+                    Picker("章节", selection: Binding(get: { currentChapterIndex ?? 0 }, set: onSelectChapter)) {
+                        ForEach(chapters.indices, id: \.self) { i in Text(verbatim: chapters[i].title).tag(i) }
+                    }
+                } label: { Label("章节", systemImage: "list.bullet") }
+                .hoverEffect(.highlight)
+                .accessibilityIdentifier("reading.chapters")
+            }
+        }
     }
 }
 

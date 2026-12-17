@@ -135,6 +135,20 @@ extension ChatDetailView {
                         timelineReadingPosition.messageID = first.id
                     }
                 }
+                .task(id: horizontalSizeClass) {
+                    // Folding can replace the active display after the first width change.
+                    // Restore the same message after the lazy stack has measured its new rows.
+                    guard UIDevice.current.userInterfaceIdiom == .phone, !isPinnedToBottom,
+                          !isUserScrolling, pendingScrollMessageID == nil,
+                          let id = timelineReadingPosition.messageID,
+                          let anchor = snapshot.scrollAnchor(for: id) else { return }
+                    for delay in [80, 200] {
+                        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                        guard !isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil,
+                              timelineReadingPosition.messageID == id else { return }
+                        proxy.scrollTo(anchor, anchor: .top)
+                    }
+                }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { old, new in
                     guard old > 0, new > 0, abs(old - new) > 1,
                           !isPinnedToBottom, !isUserScrolling,
@@ -490,9 +504,10 @@ extension ChatDetailView {
 
     var emptyWelcomeView: some View {
         let friend = conversation.activeBookFriend
-        return VStack(spacing: DS.Spacing.lg) {
+        let compact = usesPhoneWorkspace && inputFocused && friend == nil && !conversation.isGroupMode
+        return VStack(spacing: compact ? DS.Spacing.sm : DS.Spacing.lg) {
             if friend == nil && !conversation.isGroupMode && Conversation.isDefaultTitle(conversation.title) {
-                FugueSealMark(character: "夜", size: 56, theme: theme)
+                FugueSealMark(character: "夜", size: compact ? 40 : 56, theme: theme)
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
@@ -512,15 +527,17 @@ extension ChatDetailView {
                 )
                 .font(.system(.title3, design: preferences.literarySerifBody ? .serif : .default).weight(.bold))
 
-                Text(
-                    friend.map { String(localized: "和《\($0.bookTitle)》中的\($0.name)聊聊天。") } ?? (conversation.isGroupMode
-                        ? String(localized: "像真人群聊一样抛出一句话，不同模型扮演的角色会互相接话、挑刺反驳或向你反问；你也可以随时输入 @ 点名或插话打断。")
-                        : String(localized: "支持随时在底部切换不同服务商的模型接力回答，也可发送图片与 PDF 文档。"))
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                if !compact {
+                    Text(
+                        friend.map { String(localized: "和《\($0.bookTitle)》中的\($0.name)聊聊天。") } ?? (conversation.isGroupMode
+                            ? String(localized: "像真人群聊一样抛出一句话，不同模型扮演的角色会互相接话、挑刺反驳或向你反问；你也可以随时输入 @ 点名或插话打断。")
+                            : String(localized: "支持随时在底部切换不同服务商的模型接力回答，也可发送图片与 PDF 文档。"))
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                }
             }
 
             if conversation.isGroupMode && !conversation.groupMembers.isEmpty {
@@ -535,24 +552,50 @@ extension ChatDetailView {
                     quickSuggestionButton(String(localized: "我想做一个面向独立开发者的订阅记账工具，大家觉得有戏吗？"))
                     quickSuggestionButton(String(localized: "手里有两个 Offer：大厂边缘部门涨薪 30% vs 明星创业公司早期期权，怎么选？"))
                     quickSuggestionButton(String(localized: "@所有人 帮我从各自角度挑一下这套新方案最容易翻车的风险点"))
-                } else if preferences.simpleDailyMode {
-                    quickSuggestionButton(String(localized: "帮我把这段零散会议记录整理成结论与待办行动项（含明确日期）"))
-                    quickSuggestionButton(String(localized: "帮我针对这条工作消息起草正式、温和、简短 3 版纯文本回复"))
-                    quickSuggestionButton(String(localized: "把本周工作碎片记录提炼成重点突出、带量化结果的周报"))
-                    quickSuggestionButton(String(localized: "用大白话帮我审一下这份合同/账单里的费用、违约和避坑条款"))
                 } else {
-                    quickSuggestionButton(String(localized: "帮我对比一下 Swift Actor 和传统锁的性能与适用场景"))
-                    quickSuggestionButton(String(localized: "用通俗生动的语言解释 Transformer 的自注意力机制"))
-                    quickSuggestionButton(String(localized: "帮我写一段高质量的 Python 异步并发请求模板"))
+                    let examples = welcomeExamples
+                    ForEach(examples.prefix(compact ? 2 : examples.count), id: \.self) { example in
+                        quickSuggestionButton(example)
+                    }
+                    if compact {
+                        Button {
+                            inputFocused = false
+                        } label: {
+                            Label("更多示例", systemImage: "chevron.down")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(theme.readableText)
+                                .frame(minHeight: DS.TouchTarget.minimum)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("chat.welcome.more")
+                    }
                 }
             }
             .padding(.top, DS.Spacing.xxs)
         }
     }
 
+    private var welcomeExamples: [String] {
+        if preferences.simpleDailyMode {
+            return [
+                String(localized: "帮我把这段零散会议记录整理成结论与待办行动项（含明确日期）"),
+                String(localized: "帮我针对这条工作消息起草正式、温和、简短 3 版纯文本回复"),
+                String(localized: "把本周工作碎片记录提炼成重点突出、带量化结果的周报"),
+                String(localized: "用大白话帮我审一下这份合同/账单里的费用、违约和避坑条款")
+            ]
+        }
+        return [
+            String(localized: "帮我把这段学习笔记整理成三个要点"),
+            String(localized: "用通俗的话解释这段文字"),
+            String(localized: "帮我润色这段文字，保留原意"),
+            String(localized: "帮我制定一周学习计划")
+        ]
+    }
+
     func quickSuggestionButton(_ prompt: String) -> some View {
         Button {
-            draft.text = prompt
+            guard draft.isLoaded, !draft.isDeleted else { return }
+            draft.text = draft.text.isEmpty ? prompt : draft.text + "\n" + prompt
             draft.flushForTransition()
             inputFocused = true
         } label: {
@@ -568,6 +611,8 @@ extension ChatDetailView {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
             .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)

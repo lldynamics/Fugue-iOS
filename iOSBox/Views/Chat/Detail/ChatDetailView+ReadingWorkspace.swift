@@ -73,6 +73,10 @@ extension ChatDetailView {
                 .onChange(of: wide, initial: true) { _, value in
                     hasInlineBook = value
                     if value { showsShelfReader = false }
+                    else { padSpaceNavigationControl?.readingFocus.wrappedValue = false }
+                }
+                .onChange(of: readingSplitLayout) { _, layout in
+                    if layout != .split { padSpaceNavigationControl?.readingFocus.wrappedValue = false }
                 }
             }
             .onDisappear { hasInlineBook = false }
@@ -113,7 +117,21 @@ extension ChatDetailView {
                     knowledgeMenu(compact: dynamicTypeSize.isAccessibilitySize || (conversation.activeBookFriend != nil && !wide))
                 }
                 Spacer(minLength: 0)
-                if wide && readingSplitLayout == .chatOnly {
+                if wide && readingSplitLayout == .split, let focus = padSpaceNavigationControl?.readingFocus {
+                    Button {
+                        DS.Motion.withAccessibleAnimation(.snappy(duration: 0.22)) {
+                            focus.wrappedValue.toggle()
+                        }
+                    } label: {
+                        Label(focus.wrappedValue ? String(localized: "退出专注伴读") : String(localized: "专注伴读"),
+                              systemImage: focus.wrappedValue ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("reading.focus")
+                    .hoverEffect(.highlight)
+                } else if wide && readingSplitLayout == .chatOnly {
                     readingLayoutPicker(compact: dynamicTypeSize.isAccessibilitySize || width < 1020)
                 } else if !wide {
                     Button {

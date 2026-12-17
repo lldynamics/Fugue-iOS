@@ -54,6 +54,7 @@ struct PadDirectorySearchBar: UIViewRepresentable {
 }
 
 struct PadSpaceNavigationControl {
+    let readingFocus: Binding<Bool>
     let activeSpace: WorkspaceNavigation.PadSpace
     let availableSpaces: [WorkspaceNavigation.PadSpace]
     let showsSpaceSwitcher: Bool
@@ -119,16 +120,18 @@ struct PadCompactSpaceToolbarContent: ToolbarContent {
 
 extension ConversationListView {
     private var showsCompactPadSpaceSwitcher: Bool {
-        !usesPhoneWorkspace && (columnVisibility == .detailOnly || (containerWidth > 0 && containerWidth < 900))
+        !usesPhoneWorkspace && (isReadingFocused || columnVisibility == .detailOnly || (containerWidth > 0 && containerWidth < 900))
     }
 
     private var padSpaceNavigationControl: PadSpaceNavigationControl {
         PadSpaceNavigationControl(
+            readingFocus: $isReadingFocused,
             activeSpace: activePadSpace,
             availableSpaces: availablePadSpaces,
             showsSpaceSwitcher: showsCompactPadSpaceSwitcher,
             isCompactWidth: horizontalSizeClass == .compact,
             onShowSidebar: {
+                isReadingFocused = false
                 preferredPadColumn = .sidebar
                 columnVisibility = .all
             },
@@ -221,15 +224,10 @@ extension ConversationListView {
                         onOpenConversation: openConversation,
                         onOpenSavedMessage: openSearchRoute,
                         onOpenBookmarks: { showBookmarksHub = true },
-                        onOpenSearch: {
-                            selectPadSpace(.chat)
-                            columnVisibility = .all
-                            historySearchPresented = true
-                        },
+                        prepareBookQuote: prepareBookQuote,
                         onOpenSettings: { selectPadSpace(.settings) },
                         onOpenUsage: { selectPadSpace(.usage) },
-                        usesDedicatedPadBookshelf: true,
-                        showsSearchShortcut: columnVisibility == .detailOnly
+                        usesDedicatedPadBookshelf: true
                     )
                     .toolbar { PadCompactSpaceToolbarContent() }
                 }
@@ -256,7 +254,7 @@ extension ConversationListView {
                 isLandingDraft: conv.modelContext == nil,
                 onOpenConversation: openConversation,
                 onToggleDrawer: toggleDrawer,
-                expandedReadingWidth: !usesPhoneWorkspace && horizontalSizeClass == .regular && columnVisibility == .detailOnly
+                expandedReadingWidth: !usesPhoneWorkspace && horizontalSizeClass == .regular && (isReadingFocused || columnVisibility == .detailOnly)
                     ? containerWidth : nil,
                 phoneEntry: phoneComposeEntry
             )

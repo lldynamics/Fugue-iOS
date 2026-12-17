@@ -141,11 +141,7 @@ extension ConversationListView {
                 onOpenBookmarks: {
                     showBookmarksHub = true
                 },
-                onOpenSearch: {
-                    phoneTab = .conversation
-                    phonePath = [.archive]
-                    historySearchPresented = true
-                },
+                prepareBookQuote: prepareBookQuote,
                 onOpenSettings: {
                     if let workspaceNavigation { workspaceNavigation.openSettings() }
                     else { selectSection?(2) }
