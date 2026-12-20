@@ -116,6 +116,8 @@
 ./scripts/local_regression.sh
 ```
 
+使用 `./scripts/local_regression.sh --build-only` 可以在没有共享模拟器工具的 Mac 上运行 Swift 包测试、脚本检查、通用模拟器编译和翻译目录核对。此模式不启动设备，也不运行应用单元测试或 UI 测试。
+
 完整本机回归使用 `RUN_UI_TESTS=1 ./scripts/local_regression.sh`。脚本依次在 iPhone、iPad 运行 UI 测试，设备限定的用例按测试中的条件跳过。任一设备失败，脚本仍会检查另一台并最终返回失败。运行前须安装 `~/.codex/bin/simulator-session.py`，从共享会话外启动脚本，编译和静态检查不占设备。脚本默认用独立的 `com.iosbox.app.regression` 测试包，按 `iphone`、`ipad` 分别取得托管锁，核验设备和 UDID 后串行运行测试。定向复测可使用同一构建并执行 `./scripts/managed_test.sh iPhone iOSBoxTests/测试类`。缺少共享入口时停止设备测试。手动指定 `IPHONE_DESTINATION` 或 `IPAD_DESTINATION` 时使用 `platform=iOS Simulator,id=<UDID>`，必须和分配结果一致。配置失效时先修复共享映射。GitHub Actions 保持关闭。
 
 iPhone 上的 `DraftAttachmentAccessibilityTests` 需要屏幕键盘。五种语言都会检查大字号下的键盘与附件位置，两种英语还会实际点按最后一个字母。若日志显示 `Expected the software keyboard`，先核对截图和窗口坐标。系统可能会列出屏幕外的键盘，此时无法验证键盘遮挡。保留失败结果，待共享会话释放设备后，可用同一构建运行 `./scripts/managed_test.sh iPhone iOSBoxUITests/DraftAttachmentAccessibilityTests` 复查。
