@@ -36,8 +36,6 @@ struct PadFriendsDetailPane: View {
                 } else {
                     emptyDetailState
                 }
-            case .group:
-                emptyDetailState
             case nil:
                 if trimmedQuery.isEmpty || hasMatchingLinkedChats {
                     emptyDetailState

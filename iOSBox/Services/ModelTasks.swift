@@ -156,19 +156,39 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
         }
     }
     struct Result: Codable, Equatable, Sendable {
+        enum Outcome: String, Codable, Equatable, Sendable {
+            case passed
+            case mismatch
+            case timeout
+            case rateLimit
+            case error
+        }
+
         let passed: Bool?
         let date: Date
         let detail: String
         var confirmedAt: Date?
+        var outcome: Outcome? = nil
 
-        var isInconclusive: Bool { detail != "通过" && detail != "返回值未通过校验" }
+        var resolvedOutcome: Outcome {
+            if let outcome { return outcome }
+            switch detail {
+            case "通过": return .passed
+            case "返回值未通过校验": return .mismatch
+            case "timeout": return .timeout
+            case "rateLimit": return .rateLimit
+            default: return .error
+            }
+        }
+
+        var isInconclusive: Bool { resolvedOutcome != .passed && resolvedOutcome != .mismatch }
 
         var summary: String {
             guard isInconclusive else { return passed == true ? String(localized: "通过") : String(localized: "返回值未通过校验") }
             let latest: String
-            switch detail {
-            case "timeout": latest = String(localized: "本次超时")
-            case "rateLimit": latest = String(localized: "本次被限流")
+            switch resolvedOutcome {
+            case .timeout: latest = String(localized: "本次超时")
+            case .rateLimit: latest = String(localized: "本次被限流")
             default: latest = String(localized: "本次请求失败")
             }
             guard let passed, let confirmedAt else { return String(localized: "能力待确认") + " · " + latest }
@@ -231,7 +251,7 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
         guard let data = UserDefaults.standard.data(forKey: key(model)),
               var result = try? JSONDecoder().decode(Result.self, from: data) else { return nil }
         // Earlier versions persisted a transport error as a negative capability test.
-        if result.detail == "请求失败，能力未知" { return Result(passed: nil, date: result.date, detail: "error") }
+        if result.detail == "请求失败，能力未知" { return Result(passed: nil, date: result.date, detail: "error", outcome: .error) }
         if !result.isInconclusive && result.confirmedAt == nil { result.confirmedAt = result.date }
         return result
     }
@@ -269,7 +289,7 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
             let pass = value.trimmingCharacters(in: .whitespacesAndNewlines) == code
             let now = Date()
             try Task.checkCancellation()
-            UserDefaults.standard.set(try JSONEncoder().encode(Result(passed: pass, date: now, detail: pass ? "通过" : "返回值未通过校验", confirmedAt: now)), forKey: storageKey)
+            UserDefaults.standard.set(try JSONEncoder().encode(Result(passed: pass, date: now, detail: pass ? "通过" : "返回值未通过校验", confirmedAt: now, outcome: pass ? .passed : .mismatch)), forKey: storageKey)
         } catch {
             let skipPersistingResult: Bool = {
                 if Task.isCancelled || error is CancellationError || error is AppCompliance.ConsentRequired {
@@ -284,14 +304,19 @@ enum CapabilityProbe: String, CaseIterable, Identifiable {
             }()
             if !skipPersistingResult {
                 let previous = result(model)
+                let outcome: Result.Outcome
                 let detail: String
                 switch error {
-                case let error as URLError where error.code == .timedOut: detail = "timeout"
-                case LLMError.httpError(408, _), LLMError.httpError(504, _): detail = "timeout"
-                case LLMError.httpError(429, _): detail = "rateLimit"
-                default: detail = "error"
+                case let error as URLError where error.code == .timedOut:
+                    outcome = .timeout; detail = "timeout"
+                case LLMError.httpError(408, _), LLMError.httpError(504, _):
+                    outcome = .timeout; detail = "timeout"
+                case LLMError.httpError(429, _):
+                    outcome = .rateLimit; detail = "rateLimit"
+                default:
+                    outcome = .error; detail = "error"
                 }
-                let attempt = Result(passed: previous?.passed, date: Date(), detail: detail, confirmedAt: previous?.confirmedAt)
+                let attempt = Result(passed: previous?.passed, date: Date(), detail: detail, confirmedAt: previous?.confirmedAt, outcome: outcome)
                 if let encoded = try? JSONEncoder().encode(attempt) {
                     UserDefaults.standard.set(encoded, forKey: storageKey)
                 }

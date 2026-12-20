@@ -13,8 +13,8 @@ struct PhoneLibrarySavedSection: View {
             Button(action: onOpenSaved) {
                 HStack {
                     VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                        Text("已保存资料", tableName: "SavedLibrary").font(.headline)
-                        Text("查找摘录、批注和收藏，回到出处或引用。", tableName: "SavedLibrary")
+                        Text("已保存资料").font(.headline)
+                        Text("查找摘录、批注和收藏，回到出处或引用。")
                             .font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
                     }
                     Spacer(minLength: 0)

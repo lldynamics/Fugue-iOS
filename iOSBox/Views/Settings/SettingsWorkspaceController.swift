@@ -293,7 +293,7 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                 if let result = alert.memoryReview {
                     Alert(
                         title: Text(alert.title), message: Text(alert.message),
-                        primaryButton: .default(Text("查看记忆设置", tableName: "BackupRecoveryMemory")) {
+                        primaryButton: .default(Text("查看记忆设置")) {
                             controller.recoveryMemoryReview = result
                         },
                         secondaryButton: .cancel(Text("完成"))

@@ -3,18 +3,24 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 pool="$HOME/.codex/bin/simulator-session.py"
-if [[ ! -x "$pool" ]]; then
-    echo "Shared simulator session tool is required: $pool" >&2
-    exit 1
+portable_mode=0
+if [[ -x "$pool" ]]; then
+    if [[ -z "${CODEX_SIM_SESSION_FD:-}" ]]; then
+        # Keep one foreground lock through both test destinations, including teardown.
+        exec "$pool" -- /bin/bash "$PWD/scripts/local_regression.sh" "$@"
+    fi
+    "$pool" --check-held primary
+else
+    portable_mode=1
+    echo "Shared simulator session tool not found ($pool); using portable simulator selection." >&2
 fi
-if [[ -z "${CODEX_SIM_SESSION_FD:-}" ]]; then
-    # Keep one foreground lock through both test destinations, including teardown.
-    exec "$pool" -- /bin/bash "$PWD/scripts/local_regression.sh" "$@"
-fi
-"$pool" --check-held primary
 
 simulator_destination() {
-    python3 -B scripts/simulator_destination.py "$1" "$2"
+    if [[ "$portable_mode" == 1 ]]; then
+        python3 -B scripts/simulator_destination.py --portable "$1" "$2"
+    else
+        python3 -B scripts/simulator_destination.py "$1" "$2"
+    fi
 }
 
 derived_data="${DERIVED_DATA_PATH:-$PWD/build/local-regression}"

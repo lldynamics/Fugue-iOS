@@ -18,7 +18,7 @@
 
 ### 请求失败或模型列表为空
 
-先核对接口地址、协议、模型 ID 和服务商后台的 API 权限与额度。可在「设置」打开该服务商，刷新模型列表或手动添加模型。公网接口使用 HTTPS。连接局域网服务时，请确认设备和服务端可互通，并在系统设置中允许夜奔访问局域网。
+先核对接口地址、协议、模型 ID 和服务商后台的 API 权限与额度。可在「设置」打开该服务商，刷新模型列表或手动添加模型。公网接口必须使用 HTTPS。本地或私有局域网（含 `.local`）的模型服务（如 Ollama / LM Studio）允许明文 HTTP，界面会显示明文传输风险提示；WebDAV、远程 MCP 与 SearXNG 仍仅支持 HTTPS 或本机回环地址。连接局域网服务时，请确认设备和服务端可互通，并在系统设置中允许夜奔访问局域网。
 
 费用疑问可在「设置 → 用量与费用账本」核对实际服务商和请求次数。账本中显示的费用是估算，服务商账单是最终金额。
 
@@ -60,7 +60,7 @@ To connect with an API key, follow these steps.
 
 ### Fix a failed request or an empty model list
 
-Check the endpoint, protocol, and model ID, then verify API permissions and quota with your provider. Open the provider in Settings to refresh its model list or add a model manually. Use HTTPS for public endpoints. For a local server, check that your device can reach it and that Fugue has Local Network permission in system Settings.
+Check the endpoint, protocol, and model ID, then verify API permissions and quota with your provider. Open the provider in Settings to refresh its model list or add a model manually. Public endpoints must use HTTPS. Plain HTTP is allowed only for loopback or private LAN / `.local` model servers (such as Ollama or LM Studio) with an explicit unencrypted-transport warning; WebDAV, remote MCP, and SearXNG require HTTPS or loopback only. For a local server, check that your device can reach it and that Fugue has Local Network permission in system Settings.
 
 If you have a billing question, check the provider and request count in Settings → Usage & Cost Ledger. Fugue shows estimates. The provider’s bill determines the amount you pay.
 

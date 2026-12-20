@@ -3,7 +3,7 @@ from contextlib import redirect_stderr
 from io import StringIO
 import unittest
 
-from simulator_destination import destination
+from simulator_destination import destination, portable_destination
 
 
 class SimulatorDestinationTests(unittest.TestCase):
@@ -44,3 +44,43 @@ class SimulatorDestinationTests(unittest.TestCase):
         for request in ("", "platform=iOS Simulator,id=a"):
             with self.subTest(request=request), self.assertRaises(ValueError):
                 destination("iPhone", request, self.inventory)
+
+    def test_portable_destination_honors_explicit_request(self):
+        self.assertEqual(
+            portable_destination("iPhone", "platform=iOS Simulator,name=Custom", {"devices": {}}),
+            "platform=iOS Simulator,name=Custom",
+        )
+
+    def test_portable_destination_picks_highest_ios18_plus_and_prefers_booted(self):
+        inventory = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [
+                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro",
+                         name="Old", udid="old", state="Booted", isAvailable=True),
+                ],
+                "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+                         name="Mid", udid="mid", state="Booted", isAvailable=True),
+                ],
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-1": [
+                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+                         name="NewShutdown", udid="new-s", state="Shutdown", isAvailable=True),
+                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+                         name="NewBooted", udid="new-b", state="Booted", isAvailable=True),
+                ],
+            }
+        }
+        with redirect_stderr(StringIO()):
+            self.assertEqual(portable_destination("iPhone", "", inventory), "platform=iOS Simulator,id=new-b")
+
+    def test_portable_destination_rejects_when_no_ios18_plus_available(self):
+        inventory = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [
+                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-15",
+                         name="Old", udid="old", state="Shutdown", isAvailable=True),
+                ]
+            }
+        }
+        with self.assertRaises(ValueError):
+            portable_destination("iPhone", "", inventory)

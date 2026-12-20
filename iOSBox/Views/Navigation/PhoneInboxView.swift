@@ -376,7 +376,7 @@ struct PhoneInboxView<Preview: View>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if isLatest {
-                        Text("继续最近对话", tableName: "ConversationHome")
+                        Text("继续最近对话")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(theme.readableText)
                     } else {

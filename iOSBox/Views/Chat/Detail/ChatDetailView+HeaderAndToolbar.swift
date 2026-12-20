@@ -123,7 +123,7 @@ extension ChatDetailView {
                     } else {
                         VStack(spacing: 2) {
                             Text(verbatim: conversation.title).font(.headline).lineLimit(1)
-                            Text(String(localized: "历史圆桌 · 只读", table: "HistoricalRoundtable"))
+                            Text(String(localized: "历史圆桌 · 只读"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

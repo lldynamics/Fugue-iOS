@@ -79,6 +79,20 @@ enum CoachTutorPrompts {
         return (sysPrompt, userLines.joined(separator: "\n"))
     }
 
+    private static var learnerLanguageName: String {
+        let code = (Locale.preferredLanguages.first ?? "zh-Hans").lowercased()
+        if code.hasPrefix("zh-hant") || code.hasPrefix("zh-tw") || code.hasPrefix("zh-hk") {
+            return "繁体中文"
+        }
+        if code.hasPrefix("zh") {
+            return "简体中文"
+        }
+        if code.hasPrefix("ja") {
+            return "日本語"
+        }
+        return "English"
+    }
+
     static func shadowingCoachingPrompts(
         drill: EnglishShadowingDrill,
         spokenTranscript: String,
@@ -86,8 +100,9 @@ enum CoachTutorPrompts {
         fuzzyWords: [String],
         accent: EnglishAccentPreference
     ) -> (system: String, user: String) {
+        let lang = learnerLanguageName
         let sysPrompt = """
-        根据标准句与转写文本，用简体中文指出有差异的词，并给出可选的复读、拆词或重音练习。转写可能存在识别误差。没有音频，无法判断学习者实际的口型、音素、音准和节奏。最多 3 条短建议，共 140 字以内。
+        根据标准句与转写文本，用\(lang)指出有差异的词，并给出可选的复读、拆词或重音练习。转写可能存在识别误差。没有音频，无法判断学习者实际的口型、音素、音准和节奏。最多 3 条短建议，共 140 字以内。
         """
         let userPrompt = """
         目标口音：\(accent.title)
@@ -136,11 +151,12 @@ enum CoachTutorPrompts {
         lesson: EnglishDailyLesson,
         memory: EnglishLearnerMemory
     ) -> (system: String, user: String) {
+        let lang = learnerLanguageName
         let sysPrompt = """
         你是学习者的私人英语教练。请区分课程展示、跟读与学习者在实战中独立使用的表达。缺少练习记录时，只总结接触的内容并建议下一次练习。请根据今天微课的文本匹配度与实战对话表现，输出 JSON（不含代码块标记）：
         {
-          "tutorSummary": "用温暖具体的简体中文写一段今日学习日志点评（60-120字），肯定亮点并指出1个明天可留意的小细节",
-          "updatedTutorNotes": "结合旧学情备注与今日表现，更新供AI外教下次备课参考的精炼学情画像（简体中文，不超过160字）"
+          "tutorSummary": "用温暖具体的\(lang)写一段今日学习日志点评（60-120字），肯定亮点并指出1个明天可留意的小细节",
+          "updatedTutorNotes": "结合旧学情备注与今日表现，更新供AI外教下次备课参考的精炼学情画像（\(lang)，不超过160字）"
         }
         """
 

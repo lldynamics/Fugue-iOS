@@ -69,17 +69,17 @@ struct ContinueLearningHub: View {
                             path.append(.english(nil))
                         } label: {
                             Label {
-                                Text("启用英语练习", tableName: "ContinueLearning")
+                                Text("启用英语练习")
                             } icon: { Image(systemName: "waveform.and.mic") }
                         }
                         .accessibilityIdentifier("study.hub.enableEnglish")
                         DisabledCoachJournalLink()
                     }
                 } header: {
-                    Text("实用英语", tableName: "ContinueLearning")
+                    Text("实用英语")
                 }
             }
-            .navigationTitle(Text("继续学习", tableName: "ContinueLearning"))
+            .navigationTitle(Text("继续学习"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成", action: onClose) }
@@ -123,7 +123,7 @@ struct ContinueLearningHub: View {
                     else { goalDraft = preferences.newChat(providers: providers) }
                 } label: {
                     VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                        Label { Text("开始学习", tableName: "ContinueLearning") } icon: { Image(systemName: "book.pages") }
+                        Label { Text("开始学习") } icon: { Image(systemName: "book.pages") }
                         Text("设定一个学习目标").font(.caption).foregroundStyle(.secondary)
                     }
                 }

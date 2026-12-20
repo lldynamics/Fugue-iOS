@@ -8,13 +8,11 @@ struct PadFriendsWorkspaceView: View {
     enum Selection: Hashable {
         case persona(UUID)
         case bookFriend(BookFriendHistory.ID)
-        case group(UUID)
 
         var storageKey: String {
             switch self {
             case .persona(let id): return "persona:\(id.uuidString)"
             case .bookFriend(let id): return "bookFriend:\(id.book.uuidString):\(id.name)"
-            case .group(let id): return "group:\(id.uuidString)"
             }
         }
 
@@ -22,11 +20,6 @@ struct PadFriendsWorkspaceView: View {
             if storageKey.hasPrefix("persona:"),
                let id = UUID(uuidString: String(storageKey.dropFirst("persona:".count))) {
                 self = .persona(id)
-                return
-            }
-            if storageKey.hasPrefix("group:"),
-               let id = UUID(uuidString: String(storageKey.dropFirst("group:".count))) {
-                self = .group(id)
                 return
             }
             if storageKey.hasPrefix("bookFriend:") {
@@ -144,7 +137,7 @@ struct PadFriendsWorkspaceView: View {
             return filteredProfiles.first(where: { $0.id == id })?.name ?? String(localized: "好友")
         case .bookFriend(let id):
             return filteredBookFriends.first(where: { $0.id == id })?.friend.name ?? String(localized: "好友")
-        case .group, nil:
+        case nil:
             return String(localized: "好友")
         }
     }

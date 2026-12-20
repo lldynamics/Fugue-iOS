@@ -324,7 +324,7 @@ struct ChatContextInspectorContent: View {
                     )
                 }
             } header: {
-                Text("当前模型", tableName: "AdvancedSettings")
+                Text("当前模型")
             }
 
             if !conversation.isGroupMode {

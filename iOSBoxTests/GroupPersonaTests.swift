@@ -4,21 +4,6 @@ import XCTest
 @testable import iOSBox
 import FugueCore
 
-private actor FeedFixture {
-    private var replies: [String]
-    private var requests: [URLRequest] = []
-    init(_ replies: [String]) { self.replies = replies }
-    var sent: [URLRequest] { requests }
-    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        requests.append(request)
-        guard !replies.isEmpty else { throw URLError(.resourceUnavailable) }
-        let body = replies.removeFirst()
-        let url = try XCTUnwrap(request.url)
-        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil))
-        return (Data(body.utf8), response)
-    }
-}
-
 @MainActor
 final class GroupPersonaTests: XCTestCase {
     private let address = "https://blog.example.org/people/feed.xml"
@@ -116,61 +101,6 @@ final class GroupPersonaTests: XCTestCase {
         XCTAssertNil(PersonaMaterials.referenceBlock([], topic: "春雨"))
     }
 
-    func testMixedFeedDatesSortStablyWithoutLosingUndatedEntries() async throws {
-        let source = [("u1", ""), ("old", "2025-01-10T00:00:00Z"),
-                      ("tieA", "2025-01-12T00:00:00Z"), ("u2", "not-a-date"),
-                      ("new", "2025-02-01T00:00:00Z"), ("tieB", "2025-01-12T00:00:00Z")]
-        let entries = source.map { id, date in
-            "<entry><title>\(id)</title><link href='/\(id)'/><published>\(date)</published></entry>"
-        }.joined()
-        let fixture = FeedFixture(["<feed>\(entries)</feed>"])
-        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
-        let result = try await reader.blogEntries(at: XCTUnwrap(URL(string: address)))
-        XCTAssertEqual(result.items.map(\.title), ["new", "tieA", "tieB", "old", "u1", "u2"])
-    }
-
-    func testFeedSelectionRevealsAllParsedItemsLocallyButNeverExceedsParserCap() async throws {
-        let cap = SubscriptionFeedParser.maximumParsedItems
-        let rows = (0..<(cap + 5)).map {
-            "<item><title>\($0)</title><link>https://blog.example.org/post/\($0)</link></item>"
-        }.joined()
-        let fixture = FeedFixture(["<rss><channel>\(rows)</channel></rss>"])
-        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
-        let result = try await reader.blogEntries(at: XCTUnwrap(URL(string: address)))
-        XCTAssertEqual(result.items.count, cap)
-        var picker = PersonaFeedSelection(items: result.items)
-        XCTAssertEqual(picker.visibleItems.count, 20)
-        XCTAssertTrue(picker.hasMore)
-        for _ in 0..<cap { picker.showMore() }
-        XCTAssertFalse(picker.hasMore)
-        XCTAssertEqual(picker.visibleItems.map(\.title), (0..<cap).map { String($0) })
-        let sent = await fixture.sent
-        XCTAssertEqual(sent.count, 1)
-        let freshPicker = PersonaFeedSelection(items: Array(result.items.prefix(3)))
-        XCTAssertEqual(freshPicker.visibleItems.count, 3)
-        XCTAssertFalse(freshPicker.hasMore)
-    }
-
-    func testRSSDiscoveryAndAtomRelativeLinksKeepOriginalAttribution() async throws {
-        let home = "<html><head><link href='../feed.xml' type='application/atom+xml' rel='alternate'></head></html>"
-        let atom = """
-        <feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://blog.example.org/posts/"><entry>
-        <id>tag:author,1</id><title>花开</title><link rel="alternate" href="one"/>
-        <summary type="html">&lt;p&gt;摘录&lt;/p&gt;</summary><published>2026-04-02T10:30:00Z</published></entry></feed>
-        """
-        let fixture = FeedFixture([home, atom])
-        let reader = PersonaFeedReader(fetch: { try await fixture.fetch($0) })
-        let blog = try await reader.blogEntries(at: XCTUnwrap(URL(string: "https://blog.example.org/author/home")))
-        XCTAssertEqual(blog.url.absoluteString, "https://blog.example.org/feed.xml")
-        let entry = try XCTUnwrap(blog.items.first)
-        XCTAssertEqual(entry.url.absoluteString, "https://blog.example.org/posts/one")
-        XCTAssertEqual(entry.excerpt, "摘录")
-        XCTAssertNotNil(entry.published)
-        let requests = await fixture.sent
-        XCTAssertTrue(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
-        XCTAssertThrowsError(try SubscriptionFeedParser.parse(Data("<html/>".utf8), url: entry.url))
-    }
-
     func testLegacyFeedIsInertAndOldMessagesAndMaterialsSurviveRestore() throws {
         let store = try container(), context = store.mainContext
         let legacy: [String: Any] = ["id": UUID().uuidString, "kind": "blog", "address": address,
@@ -222,40 +152,5 @@ final class GroupPersonaTests: XCTestCase {
         let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String]
         XCTAssertFalse(permitted?.contains { $0.hasSuffix(".persona-refresh") } == true)
         XCTAssertFalse((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])?.contains("fetch") == true)
-    }
-
-    func testManualArticleDiscoveryRequiresSameOrigin() async throws {
-        let base = try XCTUnwrap(URL(string: "https://blog.example.org/author/home"))
-
-        // Cross-origin <link> is skipped in favor of a same-origin feed link.
-        let mixedHTML = """
-        <html><head>
-        <link rel="alternate" type="application/rss+xml" href="https://tracker.evil.example/rss.xml">
-        <link rel="alternate" type="application/atom+xml" href="/atom.xml">
-        </head></html>
-        """
-        XCTAssertEqual(
-            SubscriptionFeedParser.discover(in: mixedHTML, at: base)?.absoluteString,
-            "https://blog.example.org/atom.xml"
-        )
-
-        // Page advertising ONLY a cross-origin feed must fail without fetching the third-party host.
-        let crossOriginOnly = """
-        <html><head>
-        <link rel="alternate" type="application/rss+xml" href="https://tracker.evil.example/rss.xml">
-        </head></html>
-        """
-        XCTAssertNil(SubscriptionFeedParser.discover(in: crossOriginOnly, at: base))
-        let crossFixture = FeedFixture([crossOriginOnly])
-        let crossReader = PersonaFeedReader(fetch: { try await crossFixture.fetch($0) })
-        do {
-            _ = try await crossReader.blogEntries(at: base)
-            XCTFail("Expected invalidFeed for cross-origin-only discovery")
-        } catch let err as PersonaError {
-            XCTAssertEqual(err, .invalidFeed)
-        }
-        let crossSent = await crossFixture.sent
-        XCTAssertEqual(crossSent.count, 1)
-        XCTAssertEqual(crossSent.first?.url?.host, "blog.example.org")
     }
 }

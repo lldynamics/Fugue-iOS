@@ -179,7 +179,7 @@ struct PadSettingsSplitView: View {
                         navRowVerbatim(item.destination, title: item.title, symbol: item.symbol)
                     }
                 } header: {
-                    Text("费用与预算", tableName: "AdvancedSettings").foregroundStyle(DS.Surface.inkSecondary)
+                    Text("费用与预算").foregroundStyle(DS.Surface.inkSecondary)
                 }
             }
 

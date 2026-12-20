@@ -53,37 +53,12 @@ final class UIAndFeatureUpgradesTests: XCTestCase {
         XCTAssertEqual(prefs.recentModelIDs.count, 8)
         XCTAssertEqual(prefs.recentModelIDs.first, targets[4].id)
 
-        let member = GroupMember(
-            name: "架构师",
-            title: "技术评审",
-            avatarEmoji: "🏗️",
-            accentHex: "#3F6EF6",
-            rolePrompt: "评估系统边界与扩展性",
-            target: targets[0],
-            temperature: 0.6
-        )
-        let customTemplate = GroupRoomTemplate.custom(
-            roomTitle: "架构评审室",
-            roomEmoji: "🏛️",
-            sharedTopicPrompt: "聚焦高可用与数据一致性",
-            speakingMode: .smartRelay,
-            speechStyle: .deepDebate,
-            members: [member]
-        )
-        XCTAssertTrue(customTemplate.isCustom)
-        prefs.addCustomGroupTemplate(customTemplate)
-
         // Re-load from same UserDefaults suite to verify persistence
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.fontScale, 1.08, accuracy: 0.001)
         XCTAssertEqual(reloaded.accentTheme, .graphite)
         XCTAssertTrue(reloaded.codeDefaultLineNumbers)
         XCTAssertFalse(reloaded.autoCollapseReasoning)
-        XCTAssertEqual(reloaded.customGroupTemplates.count, 1)
-        XCTAssertEqual(reloaded.customGroupTemplates.first?.roomTitle, "架构评审室")
-
-        reloaded.removeCustomGroupTemplate(id: customTemplate.id)
-        XCTAssertTrue(reloaded.customGroupTemplates.isEmpty)
     }
 
     func testModelSpecBackwardCompatAndLongestPrefixCatalogMatching() throws {

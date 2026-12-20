@@ -85,17 +85,17 @@ struct ComposerSuggestionContext: Equatable, Sendable {
         let texts: [String]
         // Keep the offline fallback useful by choosing a pair based on the conversation's topic.
         if ["连不上", "无法连接", "超时", "报错", "代理", "timeout", "error", "proxy", "failed"].contains(where: { text.contains($0) }) {
-            texts = [String(localized: "先帮我区分最可能的两个原因。", table: "ComposerSuggestions"),
-                     String(localized: "给我一个不改现有设置的检查步骤。", table: "ComposerSuggestions")]
+            texts = [String(localized: "先帮我区分最可能的两个原因。"),
+                     String(localized: "给我一个不改现有设置的检查步骤。")]
         } else if ["学习", "练习", "听不懂", "例题", "语法", "exercise", "lesson", "practice"].contains(where: { text.contains($0) }) {
-            texts = [String(localized: "能换个简单一点的说法吗？", table: "ComposerSuggestions"),
-                     String(localized: "给我一道类似的练习，先别给答案。", table: "ComposerSuggestions")]
+            texts = [String(localized: "能换个简单一点的说法吗？"),
+                     String(localized: "给我一道类似的练习，先别给答案。")]
         } else if ["原文", "资料", "文章", "网页", "链接", "source", "article", "https://"].contains(where: { text.contains($0) }) {
-            texts = [String(localized: "把最重要的两点列出来。", table: "ComposerSuggestions"),
-                     String(localized: "哪个说法能在原文里找到依据？", table: "ComposerSuggestions")]
+            texts = [String(localized: "把最重要的两点列出来。"),
+                     String(localized: "哪个说法能在原文里找到依据？")]
         } else {
-            texts = [String(localized: "能举个具体的例子吗？", table: "ComposerSuggestions"),
-                     String(localized: "下一步我该做什么？", table: "ComposerSuggestions")]
+            texts = [String(localized: "能举个具体的例子吗？"),
+                     String(localized: "下一步我该做什么？")]
         }
         return texts.map { ComposerSuggestion(text: $0) }
     }
@@ -219,9 +219,9 @@ struct ComposerSuggestionsView<Leading: View>: View {
     }
 
     private var buttonTitle: String {
-        if task != nil { return String(localized: "取消建议", table: "ComposerSuggestions") }
-        if request != nil { return String(localized: "收起建议", table: "ComposerSuggestions") }
-        return String(localized: "建议下一句", table: "ComposerSuggestions")
+        if task != nil { return String(localized: "取消建议") }
+        if request != nil { return String(localized: "收起建议") }
+        return String(localized: "建议下一句")
     }
 
     private func isCurrent(_ candidate: ComposerSuggestionRequest) -> Bool {

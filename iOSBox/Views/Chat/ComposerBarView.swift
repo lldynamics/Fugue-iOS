@@ -149,14 +149,6 @@ struct ComposerBarView: View {
                 }
             }
 
-            if let mentionOnlyHint {
-                Label(mentionOnlyHint, systemImage: "at")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-            }
-
             if let visionWarning {
                 Label(visionWarning, systemImage: "eye.trianglebadge.exclamationmark")
                     .font(.caption2)

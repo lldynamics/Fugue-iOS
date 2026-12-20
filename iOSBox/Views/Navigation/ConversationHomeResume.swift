@@ -117,7 +117,7 @@ struct ConversationHomeResumeButton: View {
                                 .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                         }
                     } else {
-                        Text("继续最近对话", tableName: "ConversationHome").font(.headline)
+                        Text("继续最近对话").font(.headline)
                         HStack(spacing: DS.Spacing.xs) {
                             Text(verbatim: conversation.title).font(.subheadline).lineLimit(2)
                             if conversation.isGroupMode {

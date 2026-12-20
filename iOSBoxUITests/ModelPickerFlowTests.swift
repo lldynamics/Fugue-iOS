@@ -38,10 +38,9 @@ final class ModelPickerFlowTests: XCTestCase {
                                "-iosbox.pref.simpleDailyMode", "NO", "-iosbox.pref.moduleGroupChatEnabled", "YES", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons["inbox.resume"].tap() }
-        let mode = app.buttons["单聊"].firstMatch
-        XCTAssertTrue(mode.waitForExistence(timeout: 8), app.debugDescription)
-        mode.tap()
-        XCTAssertTrue(app.buttons["请求选项"].waitForExistence(timeout: 5))
+        let options = app.buttons["请求选项"].firstMatch
+        XCTAssertTrue(options.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["单聊"].exists)
         XCTAssertFalse(app.buttons["圆桌群聊"].exists)
         XCTAssertFalse(app.buttons["多模型对比"].exists)
     }

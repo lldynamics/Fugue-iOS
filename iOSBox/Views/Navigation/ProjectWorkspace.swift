@@ -144,7 +144,7 @@ private struct ProjectDetail: View {
                 if !project.bookIDs.isEmpty {
                     DisclosureGroup("参考资料") {
                         ForEach(project.bookIDs, id: \.self) { id in
-                            Text(verbatim: books.first(where: { $0.id == id })?.title ?? String(localized: "原始资料不在这台设备", table: "SavedLibrary"))
+                            Text(verbatim: books.first(where: { $0.id == id })?.title ?? String(localized: "原始资料不在这台设备"))
                         }
                     }
                 }

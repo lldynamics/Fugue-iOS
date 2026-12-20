@@ -39,23 +39,19 @@ struct ChatStartModeMenu: View {
 
     var body: some View {
         if !preferences.simpleDailyMode {
-            Menu {
-                Button(action: onOpenOptions) { Label("请求选项", systemImage: "slider.horizontal.3") }
-            } label: {
-                HStack(spacing: DS.Spacing.xs) {
-                    Text("单聊")
-                    Image(systemName: "chevron.down").font(.caption2).accessibilityHidden(true)
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, DS.Spacing.md)
-                .padding(.vertical, 7)
-                .background(DS.Surface.card, in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Surface.strongBorder, lineWidth: 1).allowsHitTesting(false))
-                .frame(minHeight: DS.TouchTarget.minimum)
-                .contentShape(Rectangle())
+            Button(action: onOpenOptions) {
+                Label("请求选项", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, DS.Spacing.md)
+                    .padding(.vertical, 7)
+                    .background(DS.Surface.card, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Surface.strongBorder, lineWidth: 1).allowsHitTesting(false))
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("chatComposer.requestOptions")
         }
     }
 }
@@ -109,20 +105,7 @@ extension ComposerBarView {
 
     var showMentionPopover: Bool {
         guard activeMentionQuery != nil else { return false }
-        if conversation.isGroupMode {
-            return !conversation.activeGroupMembers.isEmpty
-        }
         return !availableTargets.isEmpty
-    }
-
-    var mentionOnlyHint: String? {
-        guard conversation.isGroupMode,
-              conversation.assistanceSettings.groupSpeakingMode == .mentionOnly,
-              draft.hasText,
-              !draft.text.contains("@") else {
-            return nil
-        }
-        return String(localized: "当前为「仅 @ 点名」模式，输入 @ 选择要回答的群成员")
     }
 
     func refreshMonthlyBudgetNotice() {

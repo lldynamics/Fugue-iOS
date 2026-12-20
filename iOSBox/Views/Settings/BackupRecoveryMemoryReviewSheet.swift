@@ -15,10 +15,10 @@ struct BackupRecoveryResult: Identifiable {
     var message: String {
         var lines = [summary.description]
         if summary.conversations > 0 {
-            lines.append(String(localized: "本次新恢复的对话默认不使用个人记忆；如需使用，请逐个开启。", table: "BackupRecoveryMemory"))
+            lines.append(String(localized: "本次新恢复的对话默认不使用个人记忆；如需使用，请逐个开启。"))
         }
         if summary.memories > 0 || summary.memoryCollections > 0 {
-            lines.append(String(localized: "恢复记忆不会立即发送给模型，也不会替你改变已有对话的记忆设置。", table: "BackupRecoveryMemory"))
+            lines.append(String(localized: "恢复记忆不会立即发送给模型，也不会替你改变已有对话的记忆设置。"))
         }
         return lines.joined(separator: "\n\n")
     }
@@ -36,7 +36,7 @@ struct BackupRecoveryMemoryReviewSheet: View {
                 Section {
                     NavigationLink("管理个人长期记忆") { PersonalMemoryView() }
                 } footer: {
-                    Text("恢复记忆不会立即发送给模型，也不会替你改变已有对话的记忆设置。", tableName: "BackupRecoveryMemory")
+                    Text("恢复记忆不会立即发送给模型，也不会替你改变已有对话的记忆设置。")
                 }
                 let restored = conversations.filter { result.newChatIDs.contains($0.id) && !$0.isDeleted }
                 if !restored.isEmpty {
@@ -52,9 +52,9 @@ struct BackupRecoveryMemoryReviewSheet: View {
                                     Text(verbatim: chat.title)
                                     Group {
                                         if chat.assistanceSettings.usePersonalMemory {
-                                            Text("个人记忆已开启", tableName: "BackupRecoveryMemory")
+                                            Text("个人记忆已开启")
                                         } else {
-                                            Text("个人记忆已关闭", tableName: "BackupRecoveryMemory")
+                                            Text("个人记忆已关闭")
                                         }
                                     }
                                     .font(.caption)
@@ -64,13 +64,13 @@ struct BackupRecoveryMemoryReviewSheet: View {
                             .accessibilityIdentifier("backup.memoryReview.chat." + chat.id.uuidString)
                         }
                     } header: {
-                        Text("本次新恢复的对话", tableName: "BackupRecoveryMemory")
+                        Text("本次新恢复的对话")
                     } footer: {
-                        Text("本次新恢复的对话默认不使用个人记忆；如需使用，请逐个开启。", tableName: "BackupRecoveryMemory")
+                        Text("本次新恢复的对话默认不使用个人记忆；如需使用，请逐个开启。")
                     }
                 }
             }
-            .navigationTitle(Text("查看记忆设置", tableName: "BackupRecoveryMemory"))
+            .navigationTitle(Text("查看记忆设置"))
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

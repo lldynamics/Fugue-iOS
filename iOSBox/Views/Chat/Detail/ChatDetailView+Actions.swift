@@ -10,14 +10,14 @@ extension ChatDetailView {
         case .book(let citation):
             let id = citation.volumeID
             guard (try? modelContext.fetch(FetchDescriptor<BookVolume>(predicate: #Predicate { $0.id == id })).first) != nil else {
-                presentHistoryError(String(localized: "原始资料不在这台设备", table: "SavedLibrary"))
+                presentHistoryError(String(localized: "原始资料不在这台设备"))
                 return
             }
             openCitation(citation)
         case .message(let chatID, let messageID):
             guard let source = try? modelContext.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == chatID })).first,
                   !source.isDeleted, source.messages.contains(where: { $0.id == messageID }) else {
-                presentHistoryError(String(localized: "原始资料不在这台设备", table: "SavedLibrary"))
+                presentHistoryError(String(localized: "原始资料不在这台设备"))
                 return
             }
             guard let workspaceNavigation else {
@@ -554,9 +554,6 @@ extension ChatDetailView {
     var sendBlockedMessage: String {
         switch sendBlockedReason {
         case .noAvailableModel:
-            if conversation.isGroupMode && conversation.assistanceSettings.groupSpeakingMode == .mentionOnly {
-                return String(localized: "用 @ 点名至少一位可用的群成员。你输入的内容已保留。")
-            }
             return conversation.assistanceSettings.automaticRouting
                 ? String(localized: "请启用服务商和模型，并检查会话参数中的路由目标与识图能力。你输入的内容已保留。")
                 : String(localized: "请先在「设置」页面启用服务商并添加模型。你输入的内容已保留。")

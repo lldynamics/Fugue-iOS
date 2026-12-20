@@ -73,7 +73,7 @@ enum SearchError: LocalizedError {
         case .missingKey: return String(localized: "请先在「设置 → 联网搜索」配置 Tavily API Key。")
         case .invalidQuery: return String(localized: "请输入 1–400 字搜索词，或不超过 4,096 字符的 HTTPS 网址。")
         case .noPageText: return String(localized: "Tavily 没有返回这个网址的正文。链接可能跳转、需要登录或无法读取；可改用 Safari 分享正文或 PDF。")
-        case .pageAddressChanged: return String(localized: "服务商返回的地址和你选的链接不同，夜奔没有采用这段正文。请在 Safari 打开原链接，确认是你要的页面后，复制地址栏中的最终链接重试，或分享正文或 PDF。", table: "WebPageRead")
+        case .pageAddressChanged: return String(localized: "服务商返回的地址和你选的链接不同，夜奔没有采用这段正文。请在 Safari 打开原链接，确认是你要的页面后，复制地址栏中的最终链接重试，或分享正文或 PDF。")
         case .unsupportedPageReader: return String(localized: "当前搜索服务不支持按网址读取。请切换到 Tavily，或分享网页正文或 PDF。")
         case .invalidResponse: return String(localized: "搜索服务返回了无法读取的数据。")
         case .tooLarge: return String(localized: "搜索结果超过大小限制。")
@@ -194,7 +194,7 @@ enum TavilySearchClient {
         }
         let raw = entry.raw_content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw SearchError.noPageText }
-        let excerpt = String(raw.prefix(12_000)) + (raw.count > 12_000 ? "\n…（正文已截断）" : "")
+        let excerpt = String(raw.prefix(12_000)) + (raw.count > 12_000 ? "\n" + String(localized: "…（正文已截断）") : "")
         return SearchEvidence(query: key, searchedAt: now,
                               sources: [.init(id: 1, title: entry.url.host ?? "", url: entry.url, snippet: excerpt)],
                               credits: response.usage?.credits.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })

@@ -118,7 +118,7 @@ struct SettingsDirectory {
             Item(destination: .lab(mode), title: mode.title, keywords: "模型工具 实验室 lab workshop", symbol: mode.symbol)
         }
         return [
-            Item(destination: .modelBenchmark, title: String(localized: "模型测速", table: "AdvancedSettings"), keywords: "模型 测速 基准 性能 benchmark speed", symbol: "bolt.horizontal.circle"),
+            Item(destination: .modelBenchmark, title: String(localized: "模型测速"), keywords: "模型 测速 基准 性能 benchmark speed", symbol: "bolt.horizontal.circle"),
             Item(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily exa brave searxng web search grounding", symbol: "globe"),
             Item(destination: .mcpServers, title: String(localized: "MCP 外部工具服务"), keywords: "mcp tool remote plugin server 工具 插件", symbol: "puzzlepiece.extension"),
             Item(destination: .personalMemory, title: String(localized: "个人长期记忆"), keywords: "记忆 memory", symbol: "brain.head.profile"),

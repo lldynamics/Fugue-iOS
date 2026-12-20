@@ -156,12 +156,12 @@ struct LearningMaterialSheet: View {
                         englishActions
                     } else {
                         Button { preferences.moduleEnglishCoachEnabled = true } label: {
-                            Label { Text("启用英语练习", tableName: "ContinueLearning") } icon: { Image(systemName: "waveform.and.mic") }
+                            Label { Text("启用英语练习") } icon: { Image(systemName: "waveform.and.mic") }
                         }
                         .accessibilityIdentifier("study.material.enableEnglish")
                     }
                 } header: {
-                    Text("实用英语", tableName: "ContinueLearning")
+                    Text("实用英语")
                 } footer: {
                     if preferences.showsEnglishCoach {
                         Text("选一句不超过 200 个字符的英文。加入复习后，之后的英语陪练可能使用这句话。")

@@ -192,7 +192,7 @@ struct MaterialPickerSheet: View {
                     ForEach(results, id: \.self) { item in candidate(item) }
                     if !working && results.isEmpty { Text("没有相关资料").foregroundStyle(DS.Surface.inkSecondary) }
                 } header: {
-                    if showingRecent { Text("已保存资料", tableName: "SavedLibrary") }
+                    if showingRecent { Text("已保存资料") }
                     else { Text(query.isEmpty ? "根据当前话题推荐" : "匹配的资料") }
                 } footer: {
                     Text("仅在本机匹配其他对话、收藏和书摘，项目内只查本项目。选中后预览节选，点应用加入草稿，最多 8 条。")

@@ -77,7 +77,6 @@ final class AppPreferences {
         static let automaticPersonalMemory = "iosbox.pref.automaticPersonalMemory"
         static let preferOnDeviceUtilityTasks = "iosbox.pref.preferOnDeviceUtilityTasks"
         static let recentModelIDs = "iosbox.pref.recentModelIDs"
-        static let customGroupTemplates = "iosbox.pref.customGroupTemplates"
         static let audioTranscriptionProviderID = "iosbox.pref.audioTranscriptionProviderID"
         static let audioTranscriptionModel = "iosbox.pref.audioTranscriptionModel"
         static let audioTranscriptionLanguage = "iosbox.pref.audioTranscriptionLanguage"
@@ -309,14 +308,6 @@ final class AppPreferences {
 
     var recentModelIDs: [String] { didSet { defaults.set(recentModelIDs, forKey: Keys.recentModelIDs) } }
 
-    var customGroupTemplates: [GroupRoomTemplate] {
-        didSet {
-            if let data = try? JSONEncoder().encode(customGroupTemplates) {
-                defaults.set(data, forKey: Keys.customGroupTemplates)
-            }
-        }
-    }
-
     var audioTranscriptionProviderID: UUID? { didSet { defaults.set(audioTranscriptionProviderID?.uuidString, forKey: Keys.audioTranscriptionProviderID) } }
     var audioTranscriptionModel: String { didSet { persistTrimmed(audioTranscriptionModel, fallback: "whisper-1", key: Keys.audioTranscriptionModel) } }
     var audioTranscriptionLanguage: String { didSet { persistTrimmed(audioTranscriptionLanguage, key: Keys.audioTranscriptionLanguage) } }
@@ -375,12 +366,6 @@ final class AppPreferences {
         self.hapticFeedbackEnabled = bool(Keys.hapticFeedbackEnabled, default: true)
         self.autoCollapseReasoning = bool(Keys.autoCollapseReasoning, default: true)
         self.recentModelIDs = defaults.stringArray(forKey: Keys.recentModelIDs) ?? []
-        if let data = defaults.data(forKey: Keys.customGroupTemplates),
-           let decoded = try? JSONDecoder().decode([GroupRoomTemplate].self, from: data) {
-            self.customGroupTemplates = decoded
-        } else {
-            self.customGroupTemplates = []
-        }
         self.simpleDailyMode = bool(Keys.simpleDailyMode)
         self.hardwareKeyboardReturnToSend = bool(Keys.hardwareKeyboardReturnToSend)
         let storedBudget = defaults.double(forKey: Keys.monthlyBudgetLimit)
@@ -434,14 +419,6 @@ final class AppPreferences {
         if updated != recentModelIDs {
             recentModelIDs = updated
         }
-    }
-
-    func addCustomGroupTemplate(_ template: GroupRoomTemplate) {
-        customGroupTemplates.insert(template, at: 0)
-    }
-
-    func removeCustomGroupTemplate(id: String) {
-        customGroupTemplates.removeAll { $0.id == id }
     }
 
     func triggerLightHaptic() {

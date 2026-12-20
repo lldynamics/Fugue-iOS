@@ -36,9 +36,9 @@ struct StudyHomeButton: View {
                 Image(systemName: "book.pages").foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     if hasProgress {
-                        Text("继续学习", tableName: "ContinueLearning").font(.headline)
+                        Text("继续学习").font(.headline)
                     } else {
-                        Text("开始学习", tableName: "ContinueLearning").font(.subheadline.weight(.medium))
+                        Text("开始学习").font(.subheadline.weight(.medium))
                     }
                     if let checkpoint = conversation?.assistanceSettings.studyCheckpoint, checkpoint.activity == .active {
                         Text(verbatim: checkpoint.goal).font(.subheadline).lineLimit(2)

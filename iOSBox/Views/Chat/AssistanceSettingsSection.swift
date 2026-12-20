@@ -99,7 +99,7 @@ enum ChatMemorySettingEdit {
 
 private extension View {
     func memoryReviewSaveAlert(isPresented: Binding<Bool>) -> some View {
-        alert(Text("无法保存记忆设置，请重试。", tableName: "BackupRecoveryMemory"), isPresented: isPresented) {
+        alert(Text("无法保存记忆设置，请重试。"), isPresented: isPresented) {
             Button("好", role: .cancel) {}
         }
     }

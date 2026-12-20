@@ -54,7 +54,7 @@ struct ProviderListView: View {
                     }
                 }
                 if !directory.usageAndBudgetItems.isEmpty {
-                    Section { settingLinks(directory.usageAndBudgetItems) } header: { Text("费用与预算", tableName: "AdvancedSettings") }
+                    Section { settingLinks(directory.usageAndBudgetItems) } header: { Text("费用与预算") }
                 }
                 if !directory.advancedItems.isEmpty || directory.trimmedSearch.isEmpty {
                     Section("高级功能") {

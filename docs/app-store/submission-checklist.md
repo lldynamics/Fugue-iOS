@@ -53,9 +53,9 @@ API Key: <dedicated App Review key from your secret store>
 
 | 用途 | 调用的系统框架与算法 | 是否属于 Apple OS 内置加密 |
 |---|---|---|
-| 模型 API / 网页 / WebDAV 传输 | `Foundation.URLSession` 标准 HTTPS / TLS | 是（系统内置） |
+| 模型 API / 网页 / WebDAV 传输 | `Foundation.URLSession` 标准 HTTPS / TLS、`Network.framework` TLS（实时语音/直连校验） | 是（系统内置） |
 | API Key 与敏感请求头本机存储 | `Security` 框架（iOS Keychain，`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`） | 是（系统内置） |
-| 用户导出加密备份 & WebDAV 同步文件 | Apple `CryptoKit`（`AES.GCM` 256-bit、`SHA256`）+ 系统 `CommonCrypto`（`CCKeyDerivationPBKDF` / `PBKDF2-HMAC-SHA256`） | 是（系统内置） |
+| 用户导出加密备份 & WebDAV 同步文件 | Apple `CryptoKit`（`AES.GCM` 256-bit、`SHA256`、`HMAC<SHA256>`，含 `MCPServerStore` 工具签名与连接设置校验）+ 系统 `CommonCrypto`（`CCKeyDerivationPBKDF` / `PBKDF2-HMAC-SHA256`） | 是（系统内置） |
 
 ### `Info.plist` 声明与 App Store Connect 问卷填报对照
 
