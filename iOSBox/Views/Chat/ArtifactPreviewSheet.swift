@@ -8,21 +8,25 @@ struct ArtifactPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showSource = false
     @State private var exporter = ArtifactExportController()
-    @State private var renderedHTML: String = ""
+    @State private var renderedHTML: String?
     @State private var highlightedSource: AttributedString?
 
     var body: some View {
         let normalizedLang = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         NavigationStack {
             ZStack {
-                SandboxedArtifactWebView(
-                    html: renderedHTML,
-                    allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language),
-                    exportHandle: exporter.webViewHandle
-                )
-                .opacity(showSource ? 0 : 1)
-                .allowsHitTesting(!showSource)
-                .accessibilityHidden(showSource)
+                // The first WebKit navigation must load the document. An empty
+                // placeholder can consume the pending navigation before it arrives.
+                if let renderedHTML {
+                    SandboxedArtifactWebView(
+                        html: renderedHTML,
+                        allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: language),
+                        exportHandle: exporter.webViewHandle
+                    )
+                    .opacity(showSource ? 0 : 1)
+                    .allowsHitTesting(!showSource)
+                    .accessibilityHidden(showSource)
+                }
 
                 if showSource {
                     ScrollView([.horizontal, .vertical]) {
@@ -35,6 +39,10 @@ struct ArtifactPreviewSheet: View {
                     .background(DS.Surface.card)
                 } else if exporter.webViewHandle.loadFailed {
                     ArtifactSandboxFallbackView()
+                } else if !exporter.webViewHandle.isReady {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
                 }
             }
             .artifactExportPresentation(exporter)

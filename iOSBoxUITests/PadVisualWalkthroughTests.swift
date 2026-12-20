@@ -21,9 +21,46 @@ final class PadVisualWalkthroughTests: XCTestCase {
         let history = app.collectionViews["chat.history.list"]
         let row = history.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ OR label CONTAINS %@", prefix, prefix)).firstMatch
         for _ in 0..<4 where !row.isHittable { history.swipeUp() }
-        if row.waitForExistence(timeout: 5) {
-            row.tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        row.tap()
+    }
+
+    private func snapshotAndCloseSVGPreview() async {
+        try? await Task.sleep(for: .milliseconds(2500))
+        // The sidebar can leave too little space to dock even in landscape.
+        // Close the presentation actually shown before navigating to another chat.
+        let dockedClose = app.buttons["artifact.docked.close"]
+        let sheet = app.navigationBars["SVG"]
+        let docked = dockedClose.exists
+        let close = docked ? dockedClose : sheet.buttons["关闭"]
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+        // A visible toolbar can sit above an empty web view. Check the loaded
+        // 560 × 300 diagram from the walkthrough fixture in either presentation.
+        // WebKit exposes the image's alt text as Other on some iOS versions.
+        let diagram = app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "SVG Preview")).firstMatch
+        let loaded = diagram.waitForExistence(timeout: 6)
+        snap(docked ? "04_docked_artifact_canvas_split" : "04_svg_preview_sheet")
+        XCTAssertTrue(loaded, "The SVG image must load inside the preview")
+        if loaded {
+            let frame = diagram.frame
+            XCTAssertGreaterThan(frame.width, 100)
+            XCTAssertEqual(frame.height, frame.width * 300 / 560, accuracy: 2)
+            XCTAssertTrue(app.frame.contains(frame))
         }
+        if docked {
+            let collapsible = app.buttons["artifact.source.collapsed"].firstMatch
+            XCTAssertTrue(collapsible.exists)
+            if collapsible.isHittable {
+                collapsible.tap()
+                XCTAssertTrue(app.buttons["artifact.source.expanded"].firstMatch.exists)
+            }
+        } else {
+            XCTAssertTrue(sheet.buttons["预览"].isSelected)
+            XCTAssertTrue(sheet.buttons["源码"].isHittable)
+        }
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 6))
     }
 
     func testCaptureAllPadScreensForVisualAudit() async throws {
@@ -87,22 +124,9 @@ final class PadVisualWalkthroughTests: XCTestCase {
         }
 
         let previewBtn = app.buttons.matching(NSPredicate(format: "label == %@", "预览")).firstMatch
-        if previewBtn.waitForExistence(timeout: 4) {
-            previewBtn.tap()
-            try? await Task.sleep(for: .milliseconds(2500))
-            snap("04_docked_artifact_canvas_split")
-            let collapsible = app.buttons["artifact.source.collapsed"].firstMatch
-            let closeCanvas = app.buttons["artifact.docked.close"]
-            if closeCanvas.exists {
-                XCTAssertTrue(collapsible.exists)
-                if collapsible.isHittable {
-                    collapsible.tap()
-                    XCTAssertTrue(app.buttons["artifact.source.expanded"].firstMatch.exists)
-                }
-                closeCanvas.tap()
-            }
-            try? await Task.sleep(for: .milliseconds(350))
-        }
+        XCTAssertTrue(previewBtn.waitForExistence(timeout: 4))
+        previewBtn.tap()
+        await snapshotAndCloseSVGPreview()
 
         XCTAssertFalse(app.buttons["attachment.editRegion"].exists)
 
@@ -228,7 +252,6 @@ final class PadVisualWalkthroughTests: XCTestCase {
         let previewBtn = app.buttons.matching(NSPredicate(format: "label == %@", "预览")).firstMatch
         XCTAssertTrue(previewBtn.waitForExistence(timeout: 5))
         previewBtn.tap()
-        try? await Task.sleep(for: .milliseconds(2500))
-        snap("04_docked_artifact_canvas_split")
+        await snapshotAndCloseSVGPreview()
     }
 }
