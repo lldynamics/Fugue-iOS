@@ -49,7 +49,8 @@ enum BackupFileDecoder {
             let payload = try FugueV2Packager.readStreamingArchiveFile(
                 at: url,
                 password: nil,
-                casStore: staging?.store ?? .shared
+                casStore: staging?.store ?? .shared,
+                retainChapters: staging == nil
             )
             return .full(payload.archive)
         }
@@ -58,9 +59,8 @@ enum BackupFileDecoder {
             throw BackupError.unrecognizedFormat
         }
         try BackupArchiveValidator.validateFileSize(fileSize)
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let data = try handle.read(upToCount: BackupArchiveValidator.maximumFileBytes + 1) ?? Data()
+        try Task.checkCancellation()
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         return try decode(data)
     }
 

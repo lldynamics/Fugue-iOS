@@ -121,9 +121,8 @@ final class ZIPFoundationContainerReader: FugueV2ArchiveContainerReader {
 
     func readEntry(path: String) throws -> Data? {
         guard let entry = try entry(at: path) else { return nil }
-        var collected = Data()
-        collected.reserveCapacity(Int(min(entry.uncompressedSize, 4 * 1024 * 1024)))
-        try extract(entry) { collected.append($0) }
-        return collected
+        return try BackupByteBuffer.collect(count: Int(entry.uncompressedSize)) { append in
+            try extract(entry, consume: append)
+        }
     }
 }

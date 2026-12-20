@@ -706,7 +706,8 @@ enum FugueV2WebDAVSyncEngine {
             try FileManager.default.removeItem(at: pending.store.fileURL(forDigest: digest))
         }
 
-        try FugueV2Packager.loadBookChapters(in: &payload.archive, from: casStore)
+        // Check the aggregate byte limit and readability now. Import resolves one volume at a time.
+        try FugueV2Packager.loadBookChapters(in: &payload.archive, from: casStore, retainText: false)
         return FugueV2SyncPullResult(
             payload: payload,
             manifest: fetched.manifest,

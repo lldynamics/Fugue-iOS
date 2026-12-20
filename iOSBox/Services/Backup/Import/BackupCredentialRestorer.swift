@@ -85,10 +85,15 @@ enum BackupCredentialRestorer {
             return false
         }
 
+        let deletions: [SyncTombstoneKey: Date]
+        if case .enforce(let store) = tombstonePolicy {
+            deletions = try store.readableMap()
+        } else {
+            deletions = [:]
+        }
         for bundle in payload.providerSecrets {
             let id = bundle.providerID
-            if case .enforce(let tombstoneStore) = tombstonePolicy,
-               tombstoneStore.latestDeletion(kind: .provider, id: id) != nil { continue }
+            if deletions[.init(kind: .provider, id: id)] != nil { continue }
             let archivedProvider = archived[id]
             let localProvider = local[id]
             let match = credentialMatch(bundle, source: archivedProvider, local: localProvider)

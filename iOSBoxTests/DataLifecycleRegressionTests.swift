@@ -173,6 +173,66 @@ final class DataLifecycleRegressionTests: XCTestCase {
         XCTAssertEqual(saved, updated)
     }
 
+    func testOrganizationEditsPreserveUnreadableStorage() {
+        let chat = Conversation(title: "Original")
+        for blob in [Data([0xff]), Data(#"{"groupMembers":[123]}"#.utf8), Data(#"{"backupState":true}"#.utf8)] {
+            chat.assistanceSettingsData = blob
+            chat.setPinned(!chat.isPinned)
+            XCTAssertEqual(chat.assistanceSettingsData, blob)
+        }
+        let message = ChatMessage(role: .user, content: "Test", sortIndex: 0)
+        let invalid = Data([0xff])
+        message.assistanceMetadataData = invalid
+        message.assistanceMetadata.isBookmarked = true
+        XCTAssertEqual(message.assistanceMetadataData, invalid)
+        message.attachmentsData = invalid
+        message.attachments = []
+        XCTAssertEqual(message.attachmentsData, invalid)
+    }
+
+    func testOCRSyncKeepsStableBookAcrossReplayAndSkipsDeletedMissingManuscript() throws {
+        let source = try container()
+        let peer = try container()
+        let original = Data("%PDF-1.7 fixture".utf8)
+        let stable = UUID(contentOf: original)
+        let first = BookChapter(title: "Page 1", text: "first")
+        let next = BookChapter(title: "Page 2", text: "next")
+        let prepared = try PreparedBook(BookManuscript(title: "PDF", chapters: [first]), sourcePDFID: stable)
+        let book = try BookLibrary.store(prepared, in: source.mainContext)
+        let start = book.importedAt
+        let store = SyncTombstoneStore(fileURL: nil)
+        let knowledge = PresetKnowledgeStore(fileURL: nil)
+        func archive(_ book: BookVolume.Snapshot) -> BackupArchive {
+            BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: Date(), appVersion: "",
+                          providers: [], presets: [], conversations: [], books: [book])
+        }
+        func sync(_ value: BackupArchive) throws {
+            _ = try BackupService.apply(.full(value), to: peer.mainContext, knowledgeStore: knowledge,
+                                        tombstonePolicy: .enforce(store))
+        }
+        let before = archive(try book.snapshot())
+        try sync(before)
+        let added = try PreparedBook(BookManuscript(title: "PDF", chapters: [next]))
+        let change = try BackgroundPDFOCRQueue.mergeIntoStoredBook(bookID: stable, additions: added.chapterManifest, container: source)
+        XCTAssertTrue(change.changed)
+        let refreshed = ModelContext(source)
+        let fresh = try XCTUnwrap(BookLibrary.find(stable, in: refreshed))
+        XCTAssertGreaterThan(fresh.importedAt, start)
+        let after = archive(try fresh.snapshot())
+        try sync(after)
+        try sync(before)
+        try sync(after)
+        let check = ModelContext(peer)
+        XCTAssertEqual(try check.fetchCount(FetchDescriptor<BookVolume>()), 1)
+        XCTAssertEqual(try BookLibrary.find(stable, in: check)?.loadChapters(), [first, next])
+        try store.recordDeletion(kind: .book, id: stable, at: fresh.importedAt.addingTimeInterval(3))
+        var deleted = after
+        deleted.books?[0].chapters = []
+        deleted.books?[0].chapterManifest = nil
+        try sync(deleted)
+        XCTAssertEqual(try ModelContext(peer).fetchCount(FetchDescriptor<BookVolume>()), 0)
+    }
+
     func testOCRPageEnrichmentRoundTripsForCurrentAndLegacyBackups() throws {
         let source = try container()
         let control = try container()

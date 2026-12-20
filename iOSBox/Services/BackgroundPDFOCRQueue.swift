@@ -6,7 +6,7 @@ import SwiftData
 import FugueCore
 import FuguePersistence
 
-private final class PDFOCRCancellationToken: @unchecked Sendable {
+final class PDFOCRCancellationToken: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: false)
     var isCancelled: Bool { state.withLock { $0 } }
     func cancel() { state.withLock { $0 = true } }
@@ -406,7 +406,7 @@ final class BackgroundPDFOCRQueue {
         cancel(bookID: bookID)
     }
 
-    fileprivate nonisolated static func mergeIntoStoredBook(bookID: UUID, additions: [BookChapterMeta],
+    nonisolated static func mergeIntoStoredBook(bookID: UUID, additions: [BookChapterMeta],
                 container: ModelContainer, cancellation: PDFOCRCancellationToken? = nil) throws -> (manifest: [BookChapterMeta], changed: Bool) {
         try Task.checkCancellation()
         let context = ModelContext(container)
@@ -437,6 +437,8 @@ final class BackgroundPDFOCRQueue {
         guard cancellation?.isCancelled != true else { throw CancellationError() }
         guard merged != existing else { return (existing, false) }
         book.chapterManifest = merged
+        // Legacy archives serialize dates to whole seconds.
+        book.importedAt = max(Date(), book.importedAt.addingTimeInterval(1))
         try context.save()
         return (merged, true)
     }

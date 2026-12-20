@@ -18,6 +18,38 @@ final class LocalEncryptedBackupBlobTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+    func testMappedBufferChecksLengthsAndOutlivesTheScratchFile() throws {
+        let count = BackupByteBuffer.memoryLimit + 1
+        let bytes = try BackupByteBuffer.collect(count: count) { append in
+            let part = Data(repeating: 19, count: 256 * 1024)
+            for _ in 0..<16 { try append(part) }
+            try append(Data([82]))
+        }
+        XCTAssertEqual(bytes.count, count)
+        XCTAssertEqual(bytes.first, 19)
+        XCTAssertEqual(bytes.last, 82)
+        XCTAssertThrowsError(try BackupByteBuffer.collect(count: count) { try $0(Data([1])) })
+        XCTAssertThrowsError(try BackupByteBuffer.collect(count: 1) { try $0(Data([1, 2])) })
+    }
+
+    func testLargeV1RoundTripAndPaddedChunkRejection() throws {
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now,
+                                    appVersion: String(repeating: "中", count: 1_500_000),
+                                    providers: [], presets: [], conversations: [])
+        let payload = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        let data = try EncryptedBackupEnvelopeCrypto.encryptPayload(payload, password: "roundtrip-test")
+        let (metadata, combined) = try EncryptedBackupEnvelopeCrypto.decodeEnvelope(data)
+        XCTAssertTrue(metadata.combinedCiphertextBase64.isEmpty)
+        XCTAssertGreaterThan(combined.count, BackupByteBuffer.memoryLimit)
+        let result = try EncryptedBackupEnvelopeCrypto.decryptPayload(data: data, password: "roundtrip-test")
+        XCTAssertEqual(result.archive.appVersion.utf8.count, archive.appVersion.utf8.count)
+        var malformed = data
+        malformed[malformed.startIndex + #"{"combinedCiphertextBase64":""#.utf8.count + 256 * 1024 - 1] = 61
+        XCTAssertThrowsError(try EncryptedBackupEnvelopeCrypto.decodeEnvelope(malformed))
+        let legacy = Data(#"{"iterations":600000,"magic":"IOSBOX_ENCRYPTED_BACKUP_V1","saltBase64":"AA==","combinedCiphertextBase64":"\/w=="}"#.utf8)
+        XCTAssertEqual(try EncryptedBackupEnvelopeCrypto.decodeEnvelope(legacy).1, Data([255]))
+    }
+
     func testScratchRequiresRoomForBothFilesAndSkipsSmallAttachments() {
         let threshold = 4 * 1024 * 1024 + 12 + 16
         XCTAssertFalse(FugueV2LocalBackupBlob.usesScratchFile(byteCount: threshold, availableBytes: Int.max))

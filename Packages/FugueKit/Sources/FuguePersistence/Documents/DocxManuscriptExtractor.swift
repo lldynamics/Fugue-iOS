@@ -47,6 +47,7 @@ public enum DocxManuscriptExtractor {
         var inTextRun = false
         var headingLevel = 0
         var paragraphBuf = ""
+        var parents: [(text: String, heading: Int, inRun: Bool, cellDepth: Int)] = []
         var rowCellsStack: [[String]] = []
         var cellBufStack: [String] = []
         var elementCount = 0
@@ -83,6 +84,8 @@ public enum DocxManuscriptExtractor {
                 case "tc":
                     if tableDepth > 0 { cellBufStack.append("") }
                 case "p":
+                    if inParagraph { parents.append((paragraphBuf, headingLevel, inTextRun, cellBufStack.count)) }
+                    inTextRun = false
                     inParagraph = true
                     headingLevel = 0
                     paragraphBuf = ""
@@ -109,6 +112,18 @@ public enum DocxManuscriptExtractor {
                 case "t": inTextRun = false
                 case "p":
                     let rawPara = paragraphBuf.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let parent = parents.popLast()
+                    if let parent, parent.cellDepth == cellBufStack.count {
+                        paragraphBuf = parent.text
+                        headingLevel = parent.heading
+                        inTextRun = parent.inRun
+                        if !rawPara.isEmpty {
+                            if !paragraphBuf.isEmpty { appendText("\n") }
+                            paragraphBuf += rawPara // Already charged to textBytes in onChars.
+                            appendText("\n")
+                        }
+                        return
+                    }
                     if !rawPara.isEmpty {
                         if !cellBufStack.isEmpty {
                             let collapsed = OOXMLBoundedXMLParser.collapseWhitespace(rawPara)
@@ -123,9 +138,10 @@ public enum DocxManuscriptExtractor {
                             appendLine(rawPara)
                         }
                     }
-                    inParagraph = false
-                    inTextRun = false
-                    paragraphBuf = ""
+                    inParagraph = parent != nil
+                    inTextRun = parent?.inRun ?? false
+                    headingLevel = parent?.heading ?? 0
+                    paragraphBuf = parent?.text ?? ""
                 case "tc":
                     if let finishedCell = cellBufStack.popLast() {
                         let cleanCell = finishedCell.trimmingCharacters(in: .whitespacesAndNewlines)

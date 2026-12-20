@@ -191,17 +191,16 @@ public enum FugueV2Crypto {
 
     public static func decompressLZFSE(_ data: Data, maxBytes: Int = FugueV2Constants.maximumArchiveBytes) throws -> Data {
         do {
-            var result = Data()
+            guard maxBytes >= 0 else { throw FugueV2CryptoError.decompressionFailed }
+            let buffer = BackupByteBuffer(limit: maxBytes)
             let filter = try OutputFilter(.decompress, using: .lzfse) { chunk in
-                guard let chunk else { return }
-                guard chunk.count <= maxBytes - result.count else {
-                    throw FugueV2CryptoError.decompressionFailed
-                }
-                result.append(chunk)
+                if let chunk { try buffer.append(chunk) }
             }
             try filter.write(data)
             try filter.finalize()
-            return result
+            return try buffer.finish()
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw FugueV2CryptoError.decompressionFailed
         }
@@ -222,6 +221,8 @@ public enum FugueV2Crypto {
             let box = try AES.GCM.SealedBox(combined: combinedCiphertext)
             let compressed = try AES.GCM.open(box, using: key, authenticating: aad)
             return try decompressLZFSE(compressed, maxBytes: maxBytes)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch let err as FugueV2CryptoError {
             throw err
         } catch {

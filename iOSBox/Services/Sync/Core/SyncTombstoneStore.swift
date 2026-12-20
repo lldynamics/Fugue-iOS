@@ -211,7 +211,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
 
     private func persistRestorationsLocked(_ values: [SyncTombstoneKey: Date], now: Date) throws {
         var restored = values
-        pruneRestorationsLocked(&restored, now: now)
+        pruneLocked(&restored, now: now)
         if let fileURL {
             let file = fileURL.appendingPathExtension("restorations")
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -223,7 +223,7 @@ final class SyncTombstoneStore: @unchecked Sendable {
     func activeRestorations(now: Date = Date()) throws -> [SyncRestoration] {
         try lock.withLock {
             var restored = try readRestorationsLocked()
-            pruneRestorationsLocked(&restored, now: now)
+            pruneLocked(&restored, now: now)
             let deleted = try readableMapLocked(now: now)
             return Self.sortedList(from: restored).compactMap { item in
                 guard item.deletedAt > (deleted[item.key] ?? .distantPast) else { return nil }
@@ -248,23 +248,6 @@ final class SyncTombstoneStore: @unchecked Sendable {
             }
             if changed { try persistRestorationsLocked(restored, now: now) }
             if removed { try persistLocked(deleted) }
-        }
-    }
-
-    private func pruneRestorationsLocked(_ map: inout [SyncTombstoneKey: Date], now: Date) {
-        let cutoff = now.addingTimeInterval(-Self.retentionInterval)
-        map = map.filter { $0.key.kind.retainsDeletion(at: $0.value, cutoff: cutoff) }
-        if map.count > Self.maximumEntries {
-            let expiring = map.filter { !$0.key.kind.retainsDeletionIndefinitely }
-            let keepExpiring = max(0, Self.maximumEntries - (map.count - expiring.count))
-            for expired in Self.sortedList(from: expiring).dropFirst(keepExpiring) {
-                map.removeValue(forKey: expired.key)
-            }
-        }
-        if map.count > Self.maximumEntries {
-            for oldest in Self.sortedList(from: map).dropFirst(Self.maximumEntries) {
-                map.removeValue(forKey: oldest.key)
-            }
         }
     }
 

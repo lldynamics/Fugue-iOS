@@ -17,6 +17,12 @@ final class OfficeAndPlainTextTests: XCTestCase {
         return try XCTUnwrap(archive.data)
     }
 
+    func testNestedWordParagraphKeepsSurroundingTextAndBudget() throws {
+        let xml = Data("<document><p><t>before</t><txbxContent><p><t>inner</t></p></txbxContent><t>after</t></p></document>".utf8)
+        XCTAssertEqual(try DocxManuscriptExtractor.parseWordXML(xml), "before\ninner\nafter")
+        XCTAssertThrowsError(try DocxManuscriptExtractor.parseWordXML(xml, maxOutputBytes: 16))
+    }
+
     func testOfficeExtractionUsesOnlyVisibleContent() throws {
         let word = try makeZip([("word/document.xml", """
             <document><p><t>Visible</t><del><t>Removed</t><delText>Deleted</delText></del>

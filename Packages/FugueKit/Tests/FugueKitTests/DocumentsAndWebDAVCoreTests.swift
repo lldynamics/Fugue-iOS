@@ -6,6 +6,26 @@ import ZIPFoundation
 
 @Suite("FuguePersistence Documents, EPUB, and WebDAV Core Tests")
 struct DocumentsAndWebDAVCoreTests {
+    @Test("Large LZFSE output crosses the spill threshold without losing its size guard")
+    func fileBackedDecompression() throws {
+        let source = Data(repeating: 0x42, count: BackupByteBuffer.memoryLimit + 1)
+        let encoded = try FugueV2Crypto.compressLZFSE(source)
+        let decoded = try FugueV2Crypto.decompressLZFSE(encoded, maxBytes: source.count)
+        #expect(decoded == source)
+        #expect(throws: FugueV2CryptoError.self) {
+            try FugueV2Crypto.decompressLZFSE(encoded, maxBytes: source.count - 1)
+        }
+    }
+
+    @Test("Text box paragraphs retain surrounding text, order and heading context")
+    func textBoxParagraph() throws {
+        let xml = Data("""
+        <document><p><pPr><pStyle val="Heading2"/></pPr><t>Before</t>
+        <txbxContent><p><t>Inside</t></p></txbxContent><t>After</t></p></document>
+        """.utf8)
+        #expect(try DocxManuscriptExtractor.parseWordXML(xml) == "## Before Inside After")
+    }
+
     private func makeZip(_ entries: [(String, String)]) throws -> Data {
         let archive = try Archive(data: Data(), accessMode: .create)
         for (path, content) in entries {

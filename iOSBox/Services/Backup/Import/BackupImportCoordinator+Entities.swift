@@ -42,8 +42,8 @@ extension BackupImportCoordinator {
         }
 
         for book in archive.books ?? [] {
-            let prepared = try book.validatedManuscript(casStore: importBlobStore)
             if isBlockedByTombstone(.book, book.id, book.importedAt) { continue }
+            let prepared = try book.validatedManuscript(casStore: importBlobStore)
             if book.originalPDFDigest != nil || book.originalPDFData != nil {
                 let bytes = book.originalPDFData ?? book.originalPDFDigest.flatMap {
                     importBlobStore.loadData(forDigest: $0, maximumBytes: BookImporter.maximumFileBytes)
@@ -64,7 +64,9 @@ extension BackupImportCoordinator {
             if let local = try BookLibrary.find(book.id, in: txContext) {
                 sidecars.deletedBookIDs.removeAll { $0 == local.id }
                 sidecars.deletedSyncEntities.remove(.init(kind: .book, id: local.id))
-                if prepared.id == local.id, book.importedAt > local.importedAt {
+                // validatedManuscript permits a different fingerprint only for ordered PDF pages.
+                // Keep the stable citation ID during sync, including replay of stale snapshots.
+                if enforcingTombstones || prepared.id == local.id, book.importedAt > local.importedAt {
                     local.title = book.title
                     local.chapterManifest = prepared.chapterManifest
                     local.manuscriptByteCount = prepared.data.count
@@ -74,7 +76,7 @@ extension BackupImportCoordinator {
                     summary.books += 1
                     recordManualRestore(.book, id: local.id, enforcingTombstones: enforcingTombstones, into: &sidecars)
                     bookIDToInsert = nil
-                } else if prepared.id != local.id, prepared.chapterManifest != local.chapterManifest,
+                } else if !enforcingTombstones, prepared.id != local.id, prepared.chapterManifest != local.chapterManifest,
                    try BookLibrary.find(prepared.id, in: txContext) == nil {
                     bookIDToInsert = prepared.id
                 } else { bookIDToInsert = nil }

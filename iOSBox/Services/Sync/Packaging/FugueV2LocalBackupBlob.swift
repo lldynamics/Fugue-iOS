@@ -94,6 +94,19 @@ enum FugueV2LocalBackupBlob {
                 return
             }
             #endif
+            // Older systems still require one-shot CryptoKit. Keep large input bytes
+            // file-backed so the plaintext is the only full-sized heap buffer we own.
+            if usesScratchFile(byteCount: Int(entry.uncompressedSize), availableBytes: availableScratchBytes) {
+                try withScratchBytes(count: Int(entry.uncompressedSize)) { file in
+                    try reader.extract(entry) { try file.write(contentsOf: $0) }
+                } use: { bytes in
+                    let enc = Data(bytesNoCopy: bytes.baseAddress!, count: bytes.count, deallocator: .none)
+                    let raw = try FugueV2Crypto.openBlob(enc, digest: digest, using: key)
+                    try Task.checkCancellation()
+                    try store.restoreData(raw, digest: digest)
+                }
+                return
+            }
             guard let enc = try reader.readEntry(path: path) else { throw BackupError.unrecognizedFormat }
             let raw = try FugueV2Crypto.openBlob(enc, digest: digest, using: key)
             try Task.checkCancellation()

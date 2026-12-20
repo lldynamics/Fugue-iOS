@@ -733,6 +733,7 @@ final class WebDAVMergeRegressionTests: XCTestCase {
         let destination = BackupBlobStaging()
         let restored = try await pull(from: fixture, casStore: destination.store)
         XCTAssertEqual(restored.downloadedBlobCount, chapters.count)
+        XCTAssertTrue(try XCTUnwrap(restored.payload.archive.books?.first).chapters.isEmpty)
         XCTAssertEqual(restored.payload.archive.books?.first?.resolvedChapters(from: destination.store), chapters)
         XCTAssertEqual(restored.payload.archive.conversations.first?.title, "Changed title")
         _ = fixture.server.takeRequests()

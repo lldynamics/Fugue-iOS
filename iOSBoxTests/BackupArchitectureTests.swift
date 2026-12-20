@@ -156,6 +156,17 @@ struct BackupArchitectureTests {
         }
     }
 
+    @Test("Legacy export preserves payload across Base64 chunk boundaries")
+    func largeLegacyEnvelope() throws {
+        let text = String(repeating: "Word中", count: 77_777)
+        let archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now,
+                                    appVersion: "1.0", providers: [], presets: [], conversations: [])
+        let payload = EncryptedBackupFullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: text)
+        let encrypted = try EncryptedBackupEnvelopeCrypto.encryptPayload(payload, password: "fixture-password")
+        let decoded = try EncryptedBackupEnvelopeCrypto.decryptPayload(data: encrypted, password: "fixture-password")
+        #expect(decoded.tavilyAPIKey == text)
+    }
+
     @Test("EncryptedBackupEnvelopeCrypto round-trips with AAD and rejects wrong password or tampering")
     func encryptedEnvelopeRoundTripAndTamperRejection() throws {
         let archive = BackupArchive(

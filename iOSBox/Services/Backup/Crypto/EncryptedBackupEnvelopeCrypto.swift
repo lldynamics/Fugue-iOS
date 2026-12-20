@@ -102,17 +102,24 @@ enum EncryptedBackupEnvelopeCrypto {
             return combinedBytes
         }
 
-        let data: Data = autoreleasepool {
-            let ciphertextBase64Data = combined.base64EncodedData()
+        let data: Data = try autoreleasepool {
+            let encodedSize = ((combined.count + 2) / 3) * 4
             let saltBase64 = salt.base64EncodedString()
             let prefix = Data(#"{"combinedCiphertextBase64":""#.utf8)
             let suffix = Data(#"","iterations":\#(pbkdf2Iterations),"magic":"\#(envelopeMagic)","saltBase64":"\#(saltBase64)"}"#.utf8)
-            var out = Data()
-            out.reserveCapacity(prefix.count + ciphertextBase64Data.count + suffix.count)
-            out.append(prefix)
-            out.append(ciphertextBase64Data)
-            out.append(suffix)
-            return out
+            let count = prefix.count + encodedSize + suffix.count
+            try BackupArchiveValidator.validateFileSize(count)
+            return try BackupByteBuffer.collect(count: count) { append in
+                try append(prefix)
+                // A multiple of three keeps padding confined to the last chunk.
+                let chunk = 3 * 64 * 1024
+                for start in stride(from: combined.startIndex, to: combined.endIndex, by: chunk) {
+                    try autoreleasepool {
+                        try append(combined[start..<min(start + chunk, combined.endIndex)].base64EncodedData())
+                    }
+                }
+                try append(suffix)
+            }
         }
         try BackupArchiveValidator.validateFileSize(data.count)
         return data
@@ -127,7 +134,8 @@ enum EncryptedBackupEnvelopeCrypto {
             return try FugueV2Packager.readStreamingArchiveFile(
                 at: url,
                 password: password,
-                casStore: staging?.store ?? .shared
+                casStore: staging?.store ?? .shared,
+                retainChapters: staging == nil
             )
         }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -144,13 +152,12 @@ enum EncryptedBackupEnvelopeCrypto {
         guard !password.isEmpty else { throw EncryptedBackupError.wrongPasswordOrCorrupted }
 
         let (iterations, salt, box): (UInt32, Data, AES.GCM.SealedBox) = try autoreleasepool {
-            guard let envelope = try? JSONDecoder().decode(EncryptedBackupEnvelope.self, from: data),
-                  envelope.magic == envelopeMagic,
+            let (envelope, combined) = try decodeEnvelope(data)
+            guard envelope.magic == envelopeMagic,
                   envelope.iterations >= 10_000,
                   envelope.iterations <= 2_000_000,
                   let decodedSalt = Data(base64Encoded: envelope.saltBase64),
-                  decodedSalt.count >= 16,
-                  let combined = Data(base64Encoded: envelope.combinedCiphertextBase64) else {
+                  decodedSalt.count >= 16 else {
                 throw EncryptedBackupError.invalidEnvelope
             }
             do {

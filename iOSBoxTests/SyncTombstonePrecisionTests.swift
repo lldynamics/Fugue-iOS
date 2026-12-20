@@ -192,6 +192,13 @@ final class SyncTombstonePrecisionTests: XCTestCase {
         XCTAssertNotNil(SyncTombstoneStore(fileURL: file).latestDeletion(kind: .memory, id: id))
     }
 
+    func testRestorationCapSeparatesPermanentAndExpiringRecords() throws {
+        let store = SyncTombstoneStore(fileURL: nil)
+        let ids = (0...SyncTombstoneStore.maximumEntries).map { _ in UUID() }
+        try store.recordRestorations(ids.map { (.conversation, $0) } + [(.book, UUID())])
+        XCTAssertEqual(try store.activeRestorations().count, ids.count + 1)
+    }
+
     func testCapPruningTrimsExpiringTombstonesWhilePreservingIndefiniteTombstones() throws {
         let dir = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

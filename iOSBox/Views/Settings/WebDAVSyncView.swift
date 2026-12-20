@@ -169,8 +169,10 @@ struct WebDAVSyncView: View {
     @State private var revealPassphrase = false
     @State private var copiedSnapshotCode = false
     @Environment(\.modelContext) private var modelContext
-    @State private var preferences = AppPreferences.shared
-    @State private var coordinator = CloudSyncRuntime.shared.webDAV
+    @Environment(AppEnvironment.self) private var injectedEnvironment: AppEnvironment?
+    private var services: AppEnvironment { injectedEnvironment ?? .shared }
+    private var preferences: AppPreferences { services.preferences }
+    private var coordinator: WebDAVSyncChannel { services.sync.webDAV }
 
     @State private var draft = WebDAVDraftConfig()
     @State private var savedDraft = WebDAVDraftConfig()
@@ -181,6 +183,15 @@ struct WebDAVSyncView: View {
     @State private var statusIsError = false
     @State private var showClearConfirm = false
     @State private var confirmCloudOverwrite = false
+    @State private var loadedScope: String?
+    @State private var snapshotCode: UUID?
+    @State private var tombstoneCount = 0
+
+    private var currentScope: String? {
+        try? FugueV2WebDAVSyncEngine.snapshotScope(serverURL: draft.normalizedServerURL,
+                                                   remotePath: draft.normalizedRemotePath,
+                                                   username: draft.normalizedUsername)
+    }
 
     private var canAuthenticate: Bool {
         draft.canAuthenticate
@@ -195,6 +206,7 @@ struct WebDAVSyncView: View {
     }
 
     var body: some View {
+        @Bindable var preferences = services.preferences
         Form {
             Section {
                 inputFieldRow("WebDAV 地址", placeholder: "例如：https://dav.jianguoyun.com/dav/", keyboard: .URL, text: $draft.serverURL)
@@ -291,9 +303,7 @@ struct WebDAVSyncView: View {
                 .disabled(!canSyncEncrypted || activeBusy || !PersistenceController.canCommitUserData(in: modelContext))
 
                 DisclosureGroup("高级同步操作", isExpanded: $showAdvancedSync) {
-                    let checkpoint = try? coordinator.trustedSnapshotCode(serverURL: draft.normalizedServerURL,
-                                                                          remotePath: draft.normalizedRemotePath,
-                                                                          username: draft.normalizedUsername)
+                    let checkpoint = loadedScope == currentScope ? snapshotCode : nil
                     IncrementalSyncButton {
                         Task { await runSmartBidirectionalSync(pushVerification: .incremental) }
                     }
@@ -403,6 +413,21 @@ struct WebDAVSyncView: View {
             }
         }
         .navigationTitle("WebDAV 加密云同步")
+        .task(id: activeBusy ? nil : currentScope) {
+            loadedScope = nil
+            guard !activeBusy, let scope = currentScope else { return }
+            let code = await Task.detached(priority: .utility) {
+                try? SyncCheckpointStore(defaults: .standard).read(scope)
+            }.value
+            guard !Task.isCancelled else { return }
+            snapshotCode = code
+            loadedScope = scope
+        }
+        .task(id: activeBusy) {
+            guard !activeBusy else { return }
+            let count = await Task.detached(priority: .utility) { SyncTombstoneStore.shared.count() }.value
+            if !Task.isCancelled { tombstoneCount = count }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             let loaded = WebDAVDraftConfig.load(from: preferences)
@@ -455,7 +480,6 @@ struct WebDAVSyncView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(remoteNewer ? .orange : .green)
             }
-            let tombstoneCount = SyncTombstoneStore.shared.count()
             if tombstoneCount > 0 {
                 LabeledContent("已记录删除墓碑") {
                     Text("\(tombstoneCount)")

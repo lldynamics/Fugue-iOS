@@ -293,6 +293,7 @@ enum FugueV2Packager {
         coldData: Data?,
         manifest: FugueV2Manifest? = nil,
         loadChapters: Bool = true,
+        retainChapters: Bool = true,
         casStore: CASBlobStore = .shared
     ) throws -> EncryptedBackupService.FullPayload {
         let decoder = makeDecoder()
@@ -363,7 +364,7 @@ enum FugueV2Packager {
                 throw FugueV2CryptoError.invalidManifest
             }
         }
-        if loadChapters { try loadBookChapters(in: &archive, from: casStore) }
+        if loadChapters { try loadBookChapters(in: &archive, from: casStore, retainText: retainChapters) }
         return EncryptedBackupService.FullPayload(
             archive: archive,
             providerSecrets: hot.providerSecrets ?? [],
@@ -375,7 +376,7 @@ enum FugueV2Packager {
         )
     }
 
-    static func loadBookChapters(in archive: inout BackupArchive, from casStore: CASBlobStore) throws {
+    static func loadBookChapters(in archive: inout BackupArchive, from casStore: CASBlobStore, retainText: Bool = true) throws {
         guard var books = archive.books else { return }
         var remaining = FugueV2Constants.maximumArchiveBytes
         for i in books.indices where books[i].chapters.isEmpty {
@@ -383,13 +384,14 @@ enum FugueV2Packager {
             guard chapters.count <= BookManuscript.maximumChapters else { throw BackupError.fileTooLarge }
             var bookRemaining = BookManuscript.maximumTextBytes
             for chapter in chapters {
+                try Task.checkCancellation()
                 let url = try casStore.fileURL(forDigest: chapter.blobDigest)
                 let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
                 guard let size, size <= remaining, size <= bookRemaining else { throw BackupError.fileTooLarge }
                 remaining -= size
                 bookRemaining -= size
                 guard let text = casStore.loadText(forDigest: chapter.blobDigest) else { throw BackupError.unrecognizedFormat }
-                books[i].chapters.append(BookChapter(title: chapter.title, text: text))
+                if retainText { books[i].chapters.append(BookChapter(title: chapter.title, text: text)) }
             }
         }
         archive.books = books
@@ -493,7 +495,8 @@ enum FugueV2Packager {
     static func readStreamingArchiveFile(
         at url: URL,
         password: String?,
-        casStore: CASBlobStore = .shared
+        casStore: CASBlobStore = .shared,
+        retainChapters: Bool = true
     ) throws -> EncryptedBackupService.FullPayload {
         guard ZIPFoundationContainerReader.isZipFile(at: url) else {
             throw BackupError.unrecognizedFormat
@@ -544,7 +547,7 @@ enum FugueV2Packager {
             } else {
                 coldRaw = nil
             }
-            return try assembleFullPayload(hotData: hotRaw, coldData: coldRaw, manifest: manifest, casStore: casStore)
+            return try assembleFullPayload(hotData: hotRaw, coldData: coldRaw, manifest: manifest, retainChapters: retainChapters, casStore: casStore)
         } else {
             guard let manifestData = try reader.readEntry(path: FugueV2Constants.manifestPlainFileName) else {
                 throw BackupError.unrecognizedFormat
@@ -567,7 +570,7 @@ enum FugueV2Packager {
                 throw BackupError.unrecognizedFormat
             }
             let coldData = try reader.readEntry(path: FugueV2Constants.coldArchivePlainFileName)
-            return try assembleFullPayload(hotData: hotData, coldData: coldData, manifest: manifest, casStore: casStore)
+            return try assembleFullPayload(hotData: hotData, coldData: coldData, manifest: manifest, retainChapters: retainChapters, casStore: casStore)
         }
     }
 
