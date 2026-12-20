@@ -208,6 +208,7 @@ public enum OpenAICompatibleAdapter {
         var completed = false
         var reportedFinish = false
         var pendingToolCalls: [Int: (id: String, name: String, args: String)] = [:]
+        var parallelOrder: [Int] = []
 
         for try await dataPart in SSEDecoder.events(bytes, onActivity: onActivity) {
             try Task.checkCancellation()
@@ -260,6 +261,8 @@ public enum OpenAICompatibleAdapter {
             }
 
             if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
+                var frameOrder: [Int] = []
+                let frameBase = (pendingToolCalls.keys.max() ?? -1) + 1
                 for (offset, tc) in toolCalls.enumerated() {
                     let index: Int
                     if let explicit = tc["index"] as? Int {
@@ -267,17 +270,25 @@ public enum OpenAICompatibleAdapter {
                     } else if let tcID = tc["id"] as? String, !tcID.isEmpty,
                               let matchedKey = pendingToolCalls.first(where: { $0.value.id == tcID })?.key {
                         index = matchedKey
+                    } else if parallelOrder.count == toolCalls.count, toolCalls.count > 1,
+                              (tc["id"] as? String ?? "").isEmpty || pendingToolCalls[parallelOrder[offset]]?.id.isEmpty == true {
+                        // Some compatible endpoints omit both index and ID on argument deltas.
+                        index = parallelOrder[offset]
                     } else if toolCalls.count > 1 {
-                        let base = pendingToolCalls.keys.max().map { $0 + 1 } ?? 0
-                        index = base + offset
-                    } else if let tcID = tc["id"] as? String, !tcID.isEmpty,
-                              let maxKey = pendingToolCalls.keys.max(),
-                              !(pendingToolCalls[maxKey]?.id.isEmpty ?? true) {
-                        index = maxKey + 1
+                        guard parallelOrder.isEmpty || !(tc["id"] as? String ?? "").isEmpty else {
+                            throw LLMError.unavailableTool
+                        }
+                        index = frameBase + offset
+                    } else if !(tc["id"] as? String ?? "").isEmpty, let last = pendingToolCalls.keys.max(),
+                              pendingToolCalls[last]?.id.isEmpty == false {
+                        index = frameBase
                     } else {
+                        // A lone anonymous delta after multiple parallel calls is ambiguous.
+                        guard parallelOrder.isEmpty else { throw LLMError.unavailableTool }
                         index = pendingToolCalls.keys.max() ?? 0
                     }
-                    guard (0..<64).contains(index) else { throw LLMError.unavailableTool }
+                    guard (0..<64).contains(index), !frameOrder.contains(index) else { throw LLMError.unavailableTool }
+                    frameOrder.append(index)
                     var entry = pendingToolCalls[index] ?? (id: "", name: "", args: "")
                     if let tcID = tc["id"] as? String, !tcID.isEmpty {
                         entry.id = tcID
@@ -296,6 +307,7 @@ public enum OpenAICompatibleAdapter {
                           entry.args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
                     pendingToolCalls[index] = entry
                 }
+                if frameOrder.count > 1 { parallelOrder = frameOrder }
             }
 
             if !reportedFinish,

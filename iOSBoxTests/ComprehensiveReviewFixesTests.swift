@@ -352,6 +352,24 @@ final class ComprehensiveReviewFixesTests: XCTestCase {
         XCTAssertEqual(openAICalls.map(\.id), ["call_a", "call_b"])
         XCTAssertEqual(openAICalls.map(\.name), ["web_search", "read_webpage"])
 
+        MockSSEProtocol.register(host: openAIHost) { _ in
+            let sse = #"""
+            data: {"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"first","arguments":"{\"q\":"}},{"id":"b","function":{"name":"second","arguments":"{\"n\":"}}]}}]}
+
+            data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\"word\"}"}},{"function":{"arguments":"42}"}}]},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+
+            """#
+            return (200, ["Content-Type": "text/event-stream"], Data(sse.utf8))
+        }
+        var splitCalls: [LLMToolCall] = []
+        for try await event in OpenAICompatibleAdapter.streamChat(openAIStreamReq, session: session) {
+            if case .toolCall(let call) = event { splitCalls.append(call) }
+        }
+        XCTAssertEqual(splitCalls.map(\.id), ["a", "b"])
+        XCTAssertEqual(splitCalls.map(\.argumentsJSON), [#"{"q":"word"}"#, #"{"n":42}"#])
+
         let o1MiniBody = OpenAICompatibleAdapter.buildRequestBody(LLMChatRequest(
             providerName: "OpenAI",
             protocolType: .openAICompatible,
