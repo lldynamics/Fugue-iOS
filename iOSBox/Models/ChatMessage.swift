@@ -4,7 +4,9 @@ import SwiftData
 
 @Model
 final class ChatMessage {
-    #Index<ChatMessage>([\.createdAt], [\.isBookmarked, \.isContextDivider, \.createdAt], [\.comparisonGroupID], [\.isStreaming])
+    #Index<ChatMessage>([\.createdAt], [\.isBookmarked, \.isContextDivider, \.createdAt], [\.comparisonGroupID], [\.isStreaming],
+                        [\.isBookmarked, \.isContextDivider, \.bookmarkSortDate, \.id],
+                        [\.mayReferenceBook, \.createdAt])
 
     @Attribute(.unique) var id: UUID
     var roleRaw: String
@@ -14,6 +16,10 @@ final class ChatMessage {
     @Attribute(.externalStorage) var attachmentsData: Data
     var attachmentCount: Int = 0
     var isBookmarked: Bool = false
+    /// Local sort key only. The portable source of truth remains the message metadata.
+    var bookmarkSortDate: Date?
+    /// nil means a pre-V19 row that must still be examined for references.
+    var mayReferenceBook: Bool?
     var isContextDivider: Bool = false
     var providerID: UUID?
     var providerName: String
@@ -145,6 +151,27 @@ final class ChatMessage {
         synthesisSourceDigest != nil
     }
 
+    var effectiveBookmarkDate: Date {
+        bookmarkSortDate ?? bookmarkDate(for: assistanceMetadata)
+    }
+
+    private func bookmarkDate(for metadata: AssistanceMetadata) -> Date {
+        guard let stamp = metadata.bookmarkUpdatedTimestamp, stamp.isFinite, stamp > 0 else { return createdAt }
+        return Date(timeIntervalSince1970: stamp)
+    }
+
+    func restoreMetadataBlob(_ data: Data?) {
+        assistanceMetadataData = data
+        updateMetadataColumns(assistanceMetadata)
+    }
+
+    private func updateMetadataColumns(_ meta: AssistanceMetadata) {
+        isBookmarked = meta.isBookmarked
+        isContextDivider = meta.isContextDivider
+        bookmarkSortDate = meta.isBookmarked ? bookmarkDate(for: meta) : nil
+        mayReferenceBook = meta.mayReferenceBook
+    }
+
     var assistanceMetadata: AssistanceMetadata {
         get {
             guard let raw = assistanceMetadataData, !raw.isEmpty else {
@@ -164,8 +191,7 @@ final class ChatMessage {
                 return
             }
             assistanceMetadataData = encoded
-            isBookmarked = newValue.isBookmarked
-            isContextDivider = newValue.isContextDivider
+            updateMetadataColumns(newValue)
             cachedMetadataSource = encoded
             cachedMetadataDecoded = newValue
         }

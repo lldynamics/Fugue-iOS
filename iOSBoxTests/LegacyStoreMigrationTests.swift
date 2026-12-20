@@ -1,6 +1,8 @@
 import CoreData
 import CryptoKit
+import SQLite3
 import SwiftData
+import UIKit
 import XCTest
 @testable import iOSBox
 import FugueCore
@@ -31,7 +33,9 @@ final class LegacyStoreMigrationTests: XCTestCase {
             (SchemaV13.self, "rKBJOo0qcTny9EHUEht4Kql4gWiKk4Yy6r+61uFS2aQ="),
             (SchemaV14.self, "EyHlm5j6tNIBZs+4oVltTQT3pPt7QKj6BsISPcBD+W4="),
             (SchemaV15.self, "ErQyZXotrLMA9o6PNdZlEUVl6P6SY/1OG9sYuH002tE="),
-            (SchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY=")
+            (SchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY="),
+            (SchemaV17.self, "ml3EHYrlykisHBRGT8xYAkA/5DajmBuw3CRmIH76Djw="),
+            (SchemaV18.self, "esJQiO9poW1Aro6RP+ijjhhKQqS5wr79VRbSFhw4tEg=")
         ]
         for (version, expected) in versions {
             let url = try storeURL(useV11Archive: false)
@@ -39,6 +43,130 @@ final class LegacyStoreMigrationTests: XCTestCase {
             let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(ofType: NSSQLiteStoreType, at: url)
             XCTAssertEqual(metadata["NSStoreModelVersionChecksumKey"] as? String, expected, version.versionIdentifier.description)
         }
+    }
+
+    func testV18UpgradeKeepsExistingDateAndFindsPreIndexCitations() async throws {
+        let url = try storeURL(useV11Archive: false)
+        let book = UUID(), stamp = Date(timeIntervalSince1970: 1_700_001_010.125)
+        let id = try autoreleasepool {
+            let old = try open(SchemaV18.self, at: url)
+            let chat = SchemaV18.Conversation()
+            let message = SchemaV18.ChatMessage()
+            let volume = HistoricalStoreModels.BookVolume()
+            volume.id = book
+            old.mainContext.insert(volume)
+            old.mainContext.insert(chat)
+            old.mainContext.insert(message)
+            message.roleRaw = "user"
+            message.content = "Question"
+            message.conversation = chat
+            message.isBookmarked = true
+            message.bookmarkSortDate = stamp
+            var meta = AssistanceMetadata()
+            meta.isBookmarked = true
+            meta.bookmarkUpdatedTimestamp = stamp.timeIntervalSince1970
+            meta.quotedExcerpt = "source"
+            meta.quoteOrigin = .book(ReadingAnnotation.Snapshot(id: UUID(), volumeID: book, bookTitle: "Book",
+                chapterTitle: "Chapter", chapterIndex: 0, utf16Offset: 0, excerpt: "source", note: "", updatedAt: stamp).citation)
+            message.assistanceMetadataData = try JSONEncoder().encode(meta)
+            try old.mainContext.save()
+            return message.id
+        }
+        let current = try migrate(url)
+        let rows = try current.mainContext.fetch(FetchDescriptor<ChatMessage>())
+        XCTAssertEqual(rows.first?.bookmarkSortDate, stamp)
+        let result = try await SourceRelationshipScan.load(container: current, projectID: nil, bookID: book)
+        XCTAssertEqual(result.links.map(\.id), [id])
+    }
+
+    func testV17UpgradePreservesWorkspaceAndBookmarksAndInstallsIndexesOnDisk() throws {
+        let url = try storeURL(useV11Archive: false)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let doc = WorkDocument(title: "Upgrade", body: "Content must survive")
+        let bytes = try JSONEncoder().encode(doc)
+        try autoreleasepool {
+            let old = try open(SchemaV17.self, at: url)
+            let context = old.mainContext
+            context.insert(HistoricalStoreModels.WorkspaceRecord(id: doc.id, data: bytes))
+            let chat = HistoricalStoreModels.Conversation()
+            context.insert(chat)
+            for index in 0..<260 {
+                let row = HistoricalStoreModels.ChatMessage()
+                row.createdAt = start.addingTimeInterval(Double(index))
+                row.sortIndex = index
+                row.roleRaw = "assistant"
+                row.content = "Item \(index)"
+                row.isBookmarked = index != 259
+                var meta = AssistanceMetadata()
+                meta.isBookmarked = row.isBookmarked
+                if index == 0 { meta.bookmarkUpdatedTimestamp = start.timeIntervalSince1970 + 500.25 }
+                row.assistanceMetadataData = try JSONEncoder().encode(meta)
+                row.conversation = chat
+                context.insert(row)
+            }
+            try context.save()
+        }
+        for _ in 0..<2 {
+            try autoreleasepool {
+                let current = try migrate(url)
+                let context = current.mainContext
+                let rows = try context.fetch(FetchDescriptor<ChatMessage>(sortBy: [SortDescriptor(\.sortIndex)]))
+                XCTAssertEqual(rows.count, 260)
+                XCTAssertEqual(rows.compactMap(\.bookmarkSortDate).count, 259)
+                XCTAssertEqual(rows.first?.bookmarkSortDate, start.addingTimeInterval(500.25))
+                XCTAssertEqual(rows[258].bookmarkSortDate, rows[258].createdAt)
+                XCTAssertNil(rows.last?.bookmarkSortDate)
+                XCTAssertEqual(try context.fetch(FetchDescriptor<WorkspaceRecord>()).first?.data, bytes)
+                XCTAssertEqual(try context.fetch(FetchDescriptor<Conversation>()).first?.messages.count, 260)
+            }
+        }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        let sql = "SELECT upper(sql) FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
+        XCTAssertEqual(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        var indexes = [String]()
+        while sqlite3_step(stmt) == SQLITE_ROW { indexes.append(String(cString: sqlite3_column_text(stmt, 0))) }
+        for columns in [["ZCHATMESSAGE", "ZISSTREAMING"], ["ZREQUESTRECORD", "ZSTATUSRAW"],
+                        ["ZWORKSPACERECORD", "ZKIND", "ZUPDATED"],
+                        ["ZCHATMESSAGE", "ZMAYREFERENCEBOOK", "ZCREATEDAT"],
+                        ["ZCHATMESSAGE", "ZISBOOKMARKED", "ZBOOKMARKSORTDATE"]] {
+            XCTAssertTrue(indexes.contains { index in columns.allSatisfy { index.contains($0) } }, "\(columns)")
+        }
+    }
+
+    func testRestorationFromPeerReplaysItsOriginalTimeAndCannotOverrideLaterDeletion() throws {
+        let url = try storeURL(useV11Archive: false)
+        let file = url.deletingLastPathComponent().appendingPathComponent("peer.json")
+        let blocked = file.appendingPathExtension("restorations")
+        let marks = SyncTombstoneStore(fileURL: file)
+        let earlier = SyncTombstoneKey(kind: .preset, id: UUID())
+        let later = SyncTombstoneKey(kind: .preset, id: UUID())
+        let stamp = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970) - 20 + 0.125)
+        try autoreleasepool {
+            let current = try migrate(url)
+            let context = current.mainContext
+            for key in [earlier, later] {
+                try marks.recordDeletion(kind: key.kind, id: key.id, at: stamp.addingTimeInterval(-1))
+            }
+            try PendingSyncDeletions.stagePeerRestorations([.init(key: earlier, at: stamp),
+                                                           .init(key: later, at: stamp)], in: context)
+            try context.save()
+            try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+            XCTAssertThrowsError(try PendingSyncDeletions.flush(in: current, to: marks))
+            XCTAssertEqual(try ModelContext(current).fetchCount(FetchDescriptor<PendingSyncEntityDeletion>()), 2)
+        }
+        try FileManager.default.removeItem(at: blocked)
+        try marks.recordDeletion(kind: later.kind, id: later.id, at: stamp.addingTimeInterval(1))
+        let reopened = try migrate(url)
+        try PendingSyncDeletions.flush(in: reopened, to: marks)
+        XCTAssertEqual(try marks.readableRestorations()[earlier], stamp)
+        XCTAssertNil(try marks.readableMap()[earlier])
+        XCTAssertEqual(try marks.readableMap()[later], stamp.addingTimeInterval(1))
+        XCTAssertNil(try marks.readableRestorations()[later])
+        XCTAssertEqual(try ModelContext(reopened).fetchCount(FetchDescriptor<PendingSyncEntityDeletion>()), 0)
     }
 
     func testV16MigrationKeepsChatAndCanSaveIndependentWorkspace() throws {
@@ -132,7 +260,7 @@ final class LegacyStoreMigrationTests: XCTestCase {
     enum BoundCredentialRelease: VersionedSchema {
         static let versionIdentifier = Schema.Version(1, 0, 0)
         static var models: [any PersistentModel.Type] {
-            CurrentSchema.coreModels.filter { $0 != iOSBox.BookVolume.self } + [BookVolume.self]
+            SchemaV13.models.filter { $0 != HistoricalStoreModels.BookVolume.self } + [BookVolume.self]
         }
         @Model final class BookVolume {
             @Attribute(.unique) var id: UUID
@@ -155,7 +283,7 @@ final class LegacyStoreMigrationTests: XCTestCase {
     private enum FirstCASRelease: VersionedSchema {
         static let versionIdentifier = Schema.Version(1, 0, 0)
         static var models: [any PersistentModel.Type] {
-            BoundCredentialRelease.models.filter { $0 != ProviderConfig.self } + [LegacySchemaV11.ProviderConfig.self]
+            BoundCredentialRelease.models.filter { $0 != HistoricalStoreModels.ProviderConfig.self } + [LegacySchemaV11.ProviderConfig.self]
         }
     }
 
@@ -397,7 +525,10 @@ final class LegacyStoreMigrationTests: XCTestCase {
             let chapter = BookChapter(title: "CAS", text: "Existing chapter")
             do {
                 let old = try open(version, at: store)
-                old.mainContext.insert(Conversation(id: id, title: "CAS 会话"))
+                let chat = HistoricalStoreModels.Conversation()
+                chat.id = id
+                chat.title = "CAS 会话"
+                old.mainContext.insert(chat)
                 let manifest = try BookChapterCASHelper.shardChapters([chapter], into: .shared)
                 old.mainContext.insert(try BoundCredentialRelease.BookVolume(id: id, title: "CAS", manifest: manifest))
                 try old.mainContext.save()
@@ -453,8 +584,19 @@ final class LegacyStoreMigrationTests: XCTestCase {
         let note = String(repeating: "旧附件的文字\n", count: 200)
         let attachment = MessageAttachment(kind: .document, fileName: "旧资料.bin", mimeType: "application/octet-stream",
                                           dataBase64: bytes.base64EncodedString(), extractedText: note, byteSize: bytes.count)
-        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8e0AAAAASUVORK5CYII="))
-        let edit = EditedImage(parent: nil, instruction: "保留版本", png: png)
+        // Different images catch migrations that accidentally reuse the original blob for an edit.
+        func imageBytes(width: CGFloat, color: UIColor) -> Data {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let bounds = CGRect(x: 0, y: 0, width: width, height: 2)
+            return UIGraphicsImageRenderer(bounds: bounds, format: format).pngData { renderer in
+                color.setFill()
+                renderer.fill(bounds)
+            }
+        }
+        let png = imageBytes(width: 2, color: .red)
+        let editedPNG = imageBytes(width: 3, color: .blue)
+        let edit = EditedImage(parent: nil, instruction: "保留版本", png: editedPNG)
         let image = MessageAttachment(kind: .image, fileName: "图.png", mimeType: "image/png",
                                       dataBase64: png.base64EncodedString(), byteSize: png.count, editedVersions: [edit])
         let chapters = [BookChapter(title: "第一章", text: "旧书原文"), BookChapter(title: "第二章", text: String(repeating: "雨", count: 5000))]
@@ -523,10 +665,14 @@ final class LegacyStoreMigrationTests: XCTestCase {
             XCTAssertEqual(migrated.blobDigest, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
             XCTAssertEqual(migrated.hydratedExtractedText(from: .shared), note)
             let migratedImage = try XCTUnwrap(answer.attachments.last)
-            XCTAssertEqual(migratedImage.hydratedData(from: .shared), png)
+            let originalBytes = try XCTUnwrap(migratedImage.hydratedData(from: .shared))
+            XCTAssertEqual(originalBytes, png)
+            XCTAssertEqual(UIImage(data: originalBytes)?.preparingForDisplay()?.size, CGSize(width: 2, height: 2))
             let migratedEdit = try XCTUnwrap(migratedImage.editedVersions?.first)
             XCTAssertEqual(migratedEdit.id, edit.id)
-            XCTAssertEqual(migratedEdit.hydratedPNG(from: .shared), png)
+            let editBytes = try XCTUnwrap(migratedEdit.hydratedPNG(from: .shared))
+            XCTAssertEqual(editBytes, editedPNG)
+            XCTAssertEqual(UIImage(data: editBytes)?.preparingForDisplay()?.size, CGSize(width: 3, height: 2))
             let book = try XCTUnwrap(context.fetch(FetchDescriptor<BookVolume>()).first)
             XCTAssertEqual(book.id, bookID)
             XCTAssertEqual(try book.loadChapters(), chapters)

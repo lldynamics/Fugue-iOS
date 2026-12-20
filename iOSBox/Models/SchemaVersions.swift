@@ -59,8 +59,13 @@ enum SchemaV16: VersionedSchema {
     }
 }
 
-enum CurrentSchema: VersionedSchema {
+enum SchemaV17: VersionedSchema {
     static let versionIdentifier = Schema.Version(17, 0, 0)
+    static var models: [any PersistentModel.Type] { SchemaV16.models + [HistoricalStoreModels.WorkspaceRecord.self] }
+}
+
+enum CurrentSchema: VersionedSchema {
+    static let versionIdentifier = Schema.Version(19, 0, 0)
     static var coreModels: [any PersistentModel.Type] {
         [ProviderConfig.self, AssistantPreset.self, Conversation.self, ChatMessage.self,
          RequestRecord.self, PersonalMemory.self, BookVolume.self, PersonaProfile.self,
@@ -73,7 +78,7 @@ enum CurrentSchema: VersionedSchema {
 }
 
 enum StoreMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, SchemaV16.self, CurrentSchema.self] }
+    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, SchemaV16.self, SchemaV17.self, SchemaV18.self, CurrentSchema.self] }
     static var stages: [MigrationStage] {
         zip(schemas, schemas.dropFirst()).map { .lightweight(fromVersion: $0.0, toVersion: $0.1) }
     }
@@ -145,10 +150,26 @@ enum LegacyStoreMigration {
 
     private static func summaryMarker(for store: URL) -> URL { store.appendingPathExtension("rebuild-summaries") }
 
+    /// Every saved batch is its own checkpoint, including after an interrupted bridge migration.
+    /// Never rewrite the original metadata or advance the conversation's modification date.
+    static func populateBookmarkDates(in container: ModelContainer) throws {
+        var missing = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.isBookmarked && $0.bookmarkSortDate == nil })
+        missing.fetchLimit = 128
+        missing.includePendingChanges = false
+        while try autoreleasepool(invoking: {
+            let context = ModelContext(container)
+            let batch = try context.fetch(missing)
+            for row in batch { row.bookmarkSortDate = row.effectiveBookmarkDate }
+            if !batch.isEmpty { try context.save() }
+            return batch.count == missing.fetchLimit
+        }) {}
+    }
+
     /// Use live conversation logic after the manuscript conversion has committed. The
     /// marker makes a failure between opening the latest model and rebuilding resumable.
     static func completeIfNeeded(in container: ModelContainer, configuration: ModelConfiguration) throws {
         guard !configuration.isStoredInMemoryOnly else { return }
+        if configuration.allowsSave { try populateBookmarkDates(in: container) }
         let marker = summaryMarker(for: configuration.url)
         do { _ = try marker.resourceValues(forKeys: [.isRegularFileKey]) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return }

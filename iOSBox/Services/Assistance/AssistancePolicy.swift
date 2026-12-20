@@ -342,6 +342,7 @@ struct AssistanceMetadata: Codable {
     var quoteOrigin: QuoteOrigin?
     var quotedMaterials: [ChatMaterial]?
     var historySelection: TurnHistorySelection?
+    var originalQuestionID: UUID?
     var revisions: [MessageRevision] = []
     var activeRevisionIndex: Int?
     var proposedMemories: [String] = []
@@ -387,6 +388,7 @@ struct AssistanceMetadata: Codable {
         bookmarkUpdatedTimestamp = try? c.decodeIfPresent(Double.self, forKey: .bookmarkUpdatedTimestamp)
         quotedExcerpt = try? c.decodeIfPresent(String.self, forKey: .quotedExcerpt)
         quotedMaterials = ChatMaterial.validated(c.decodeLossyArrayIfPresent(ChatMaterial.self, forKey: .quotedMaterials), text: quotedExcerpt)
+        originalQuestionID = try? c.decodeIfPresent(UUID.self, forKey: .originalQuestionID)
         historySelection = try? c.decodeIfPresent(TurnHistorySelection.self, forKey: .historySelection)
         quoteOrigin = quotedExcerpt == nil ? nil : (try? c.decodeIfPresent(QuoteOrigin.self, forKey: .quoteOrigin))
         revisions = c.decodeLossyArrayIfPresent(MessageRevision.self, forKey: .revisions) ?? []
@@ -437,6 +439,15 @@ struct AssistanceMetadata: Codable {
         personaExcerpts = used.isEmpty ? nil : used
     }
 
+    var mayReferenceBook: Bool {
+        if bookReply != nil || knowledgeEvidence != nil { return true }
+        if case .book = quoteOrigin { return true }
+        return quotedMaterials?.contains { material in
+            if case .book = material.origin { return true }
+            return false
+        } == true
+    }
+
     var requiresManualSearchRetryNotice: Bool {
         requestedSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ||
             (search != nil && search?.tavilyQueries != [])
@@ -445,7 +456,7 @@ struct AssistanceMetadata: Codable {
     var hasPersistedContent: Bool {
         claimChecks?.isEmpty == false || practiceCard != nil || arenaDecisions?.isEmpty == false || selectedMemoryIDs != nil || memoryCount > 0 || omittedMemory || isLiveVoiceTranscript == true || omittedKnowledge || requestedSearchQuery != nil || search != nil ||
         routeNotice != nil || !fallbackNotices.isEmpty || isContextDivider || isExcludedFromContext ||
-        historySelection != nil || isBookmarked || bookmarkUpdatedTimestamp != nil || quotedExcerpt != nil || quoteOrigin != nil || !revisions.isEmpty || activeRevisionIndex != nil ||
+        originalQuestionID != nil || historySelection != nil || isBookmarked || bookmarkUpdatedTimestamp != nil || quotedExcerpt != nil || quoteOrigin != nil || !revisions.isEmpty || activeRevisionIndex != nil ||
         !proposedMemories.isEmpty || !handledMemories.isEmpty || !toolCalls.isEmpty ||
         isPersonaSimulation || personaExcerpts?.isEmpty == false || bookReply != nil || sourceNotice != nil || groupMemberID != nil || groupMemberName != nil || groupMemberTitle != nil || groupMemberEmoji != nil || privateSpeaker != nil || groupReplyToMessageID != nil || groupReplyToSpeaker != nil || groupReplyToExcerpt != nil ||
         !groupReactions.isEmpty || groupAskedHost || groupSpeechIntent != nil || knowledgeEvidence != nil

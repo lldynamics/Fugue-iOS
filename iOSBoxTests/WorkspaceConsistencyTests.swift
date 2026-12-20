@@ -17,6 +17,60 @@ final class WorkspaceConsistencyTests: XCTestCase {
                       providers: [], presets: [], conversations: [BackupService.snapshot(chat)])
     }
 
+    func testRelationshipScanFollowsSameCountEditsAndRevokedMembership() async throws {
+        let db = try database(), context = db.mainContext
+        let book = UUID()
+        context.insert(BookVolume(id: book, title: "Book", chapterManifest: []))
+        let note = ReadingAnnotation(.init(id: UUID(), volumeID: book, bookTitle: "Book", chapterTitle: "A",
+            chapterIndex: 0, utf16Offset: 0, excerpt: "example", note: "", updatedAt: .now))
+        context.insert(note)
+        var project = ChatProject(name: "Allowed", bookIDs: [book])
+        let chats = [Conversation(title: "Old"), Conversation(title: "New")]
+        for chat in chats {
+            context.insert(chat)
+            let message = ChatMessage(role: .user, content: "Why?")
+            context.insert(message)
+            message.conversation = chat
+            message.assistanceMetadata.quotedExcerpt = "example"
+            message.assistanceMetadata.quoteOrigin = .book(note.snapshot.citation)
+            XCTAssertEqual(message.mayReferenceBook, true)
+            if chat.title == "Old" { message.mayReferenceBook = nil } // unindexed V17 row
+            chat.assistanceSettings.stageSummaries = [.init(sourceIDs: [message.id], notes: .init(conclusions: chat.title))]
+        }
+        chats[0].assistanceSettings.project = project
+        try context.save()
+        let initial = try await SourceRelationshipScan.load(container: db, projectID: project.id, bookID: book)
+        XCTAssertEqual(initial.links.map(\.chatTitle), ["Old"])
+        XCTAssertEqual(initial.notes.first?.matchingLinks.count, 1)
+        chats[0].assistanceSettings.project = nil
+        chats[1].assistanceSettings.project = project
+        note.utf16Offset = 20
+        try context.save()
+        let changed = try await SourceRelationshipScan.load(container: db, projectID: project.id, bookID: book)
+        XCTAssertEqual(changed.links.map(\.chatTitle), ["New"])
+        XCTAssertTrue(changed.links.first?.summary?.contains("New") == true)
+        XCTAssertEqual(changed.notes.first?.matchingLinks.count, 0)
+        project.bookIDs = []
+        chats[1].assistanceSettings.project = project
+        try context.save()
+        let revoked = try await SourceRelationshipScan.load(container: db, projectID: project.id, bookID: book)
+        XCTAssertTrue(revoked.availableBooks.isEmpty && revoked.links.isEmpty && revoked.notes.isEmpty)
+    }
+
+    func testIndexedCitationOverlapsMatchReferenceIncludingLongSpansAndDuplicateSources() {
+        let volume = UUID()
+        func citation(_ offset: Int, _ length: Int, chapter: Int = 0) -> ReadingCitation {
+            ReadingCitation(KnowledgePassage(id: 1, volumeID: volume, documentTitle: "Book", sectionTitle: "Chapter",
+                                             excerpt: String(repeating: "a", count: length), chapterIndex: chapter, utf16Offset: offset))
+        }
+        let rows = [[citation(0, 1000)], [citation(5, 10), citation(5, 10)], [citation(50, 6)], [citation(40, 2, chapter: 1)]]
+        let index = ReadingCitationIndex(rows)
+        for offset in 0...1100 {
+            let sample = citation(offset, 5)
+            XCTAssertEqual(index.matches(sample), rows.indices.filter { i in rows[i].contains { VersionLink.overlaps(sample, $0) } })
+        }
+    }
+
     func testImportRefreshesPreviewAndCountsWithoutInsertingMessages() throws {
         let db = try database()
         let context = db.mainContext

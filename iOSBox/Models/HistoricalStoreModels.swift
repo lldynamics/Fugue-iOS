@@ -4,6 +4,21 @@ import SwiftData
 /// Stored properties from the V13 release (941b499) and the deletion outboxes introduced
 /// with the V14–V16 schema ladder (bc1532a). Constructors do not set schema defaults.
 enum HistoricalStoreModels {
+    /// V17 introduced independent workspace documents and projects.
+    @Model final class WorkspaceRecord {
+        @Attribute(.unique) var id: UUID
+        var kind: String
+        var data: Data
+        var updated: Date
+
+        init(id: UUID = UUID(), kind: String = "document", data: Data = Data()) {
+            self.id = id
+            self.kind = kind
+            self.data = data
+            updated = .now
+        }
+    }
+
     @Model final class ProviderConfig {
         @Attribute(.unique) var id: UUID
         var name: String
