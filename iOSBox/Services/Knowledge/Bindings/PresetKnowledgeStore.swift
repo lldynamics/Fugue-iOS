@@ -7,6 +7,14 @@ final class PresetKnowledgeStore: @unchecked Sendable {
     // SwiftData save observers may synchronously read bindings on the committing thread.
     private let lock = NSRecursiveLock()
     private var inMemory: [String: [UUID]] = [:]
+    private struct FileStamp: Equatable {
+        let mtime: Date?
+        let size: Int64
+        let inode: UInt64
+    }
+
+    private var cachedBindings: [String: [UUID]]?
+    private var cachedStamp: FileStamp?
     private var inMemoryPending: [String: [UUID]] = [:]
     private let fileURL: URL?
     let collectionStore: MemoryCollectionStore
@@ -34,10 +42,48 @@ final class PresetKnowledgeStore: @unchecked Sendable {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("preset-knowledge-bindings.json")
     }
 
+    private func currentFileStamp(at url: URL) -> FileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return FileStamp(
+            mtime: attrs[.modificationDate] as? Date,
+            size: (attrs[.size] as? NSNumber)?.int64Value ?? 0,
+            inode: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        )
+    }
+
     private func load() throws -> [String: [UUID]] {
         guard let fileURL else { return inMemory }
-        do { return try JSONDecoder().decode([String: [UUID]].self, from: Data(contentsOf: fileURL)) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [:] }
+        let stamp = currentFileStamp(at: fileURL)
+        if let cachedBindings, cachedStamp == stamp { return cachedBindings }
+        cachedBindings = nil
+        cachedStamp = nil
+        do {
+            let decoded = try JSONDecoder().decode([String: [UUID]].self, from: Data(contentsOf: fileURL))
+            cachedBindings = decoded
+            cachedStamp = stamp
+            return decoded
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            cachedBindings = [:]
+            cachedStamp = nil
+            return [:]
+        }
+    }
+
+    func invalidateCache() {
+        lock.withLock {
+            cachedBindings = nil
+            cachedStamp = nil
+        }
+    }
+
+    func stripLegacyEntries(withPrefix prefix: String) {
+        lock.withLock {
+            guard var bindings = try? load() else { return }
+            let legacyKeys = bindings.keys.filter { $0.hasPrefix(prefix) }
+            guard !legacyKeys.isEmpty else { return }
+            for key in legacyKeys { bindings.removeValue(forKey: key) }
+            try? persist(bindings)
+        }
     }
 
     func readableBindings() throws -> [String: [UUID]] { try lock.withLock { try load() } }
@@ -47,6 +93,8 @@ final class PresetKnowledgeStore: @unchecked Sendable {
         if let fileURL {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(bindings).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            cachedBindings = bindings
+            cachedStamp = currentFileStamp(at: fileURL)
         } else { inMemory = bindings }
     }
 
@@ -164,6 +212,8 @@ final class PresetKnowledgeStore: @unchecked Sendable {
             catch is DecodingError {
                 let archive = fileURL.deletingLastPathComponent().appendingPathComponent("preset-knowledge-damaged-\(UUID().uuidString).json")
                 try FileManager.default.moveItem(at: fileURL, to: archive)
+                cachedBindings = nil
+                cachedStamp = nil
             }
         }
     }

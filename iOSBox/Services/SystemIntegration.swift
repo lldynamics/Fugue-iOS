@@ -32,10 +32,18 @@ final class AppRuntime {
         mainContextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: container.mainContext,
-            queue: .main
+            queue: nil
         ) { _ in
-            Task { @MainActor in
-                CloudSyncRuntime.shared.markLocalDataChanged()
+            // Execute synchronously on main thread so saves inside `withRemoteMergeSuppressed`
+            // are suppressed instead of escaping onto a later MainActor turn.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    CloudSyncRuntime.shared.markLocalDataChanged()
+                }
+            } else {
+                Task { @MainActor in
+                    CloudSyncRuntime.shared.markLocalDataChanged()
+                }
             }
         }
     }

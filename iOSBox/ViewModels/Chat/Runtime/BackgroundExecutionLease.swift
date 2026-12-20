@@ -48,9 +48,16 @@ final class BackgroundExecutionLease {
             let token = UUID()
             generation = token
             let taskID = beginSystemTask(taskName) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.generation == token else { return }
-                    self.handleExpiration()
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        guard let self, self.generation == token else { return }
+                        self.handleExpiration()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.handleExpiration()
+                    }
                 }
             }
             if generation == token {

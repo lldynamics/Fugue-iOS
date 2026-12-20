@@ -59,26 +59,21 @@ enum SchemaV16: VersionedSchema {
     }
 }
 
-enum LiveSchemaV16: VersionedSchema {
-    static let versionIdentifier = SchemaV16.versionIdentifier
+enum CurrentSchema: VersionedSchema {
+    static let versionIdentifier = Schema.Version(17, 0, 0)
     static var coreModels: [any PersistentModel.Type] {
         [ProviderConfig.self, AssistantPreset.self, Conversation.self, ChatMessage.self,
          RequestRecord.self, PersonalMemory.self, BookVolume.self, PersonaProfile.self,
          ShelfReadingState.self, ReadingAnnotation.self, PracticeMeterRecord.self]
     }
     static var models: [any PersistentModel.Type] {
-        coreModels + [PendingConversationDeletion.self, PendingMemoryDeletion.self, PendingSyncEntityDeletion.self, PendingProviderActivation.self]
+        coreModels + [PendingConversationDeletion.self, PendingMemoryDeletion.self,
+                      PendingSyncEntityDeletion.self, PendingProviderActivation.self, WorkspaceRecord.self]
     }
 }
 
-enum CurrentSchema: VersionedSchema {
-    static let versionIdentifier = Schema.Version(17, 0, 0)
-    static var coreModels: [any PersistentModel.Type] { LiveSchemaV16.coreModels }
-    static var models: [any PersistentModel.Type] { LiveSchemaV16.models + [WorkspaceRecord.self] }
-}
-
 enum StoreMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, LiveSchemaV16.self, CurrentSchema.self] }
+    static var schemas: [any VersionedSchema.Type] { [SchemaV13.self, SchemaV14.self, SchemaV15.self, SchemaV16.self, CurrentSchema.self] }
     static var stages: [MigrationStage] {
         zip(schemas, schemas.dropFirst()).map { .lightweight(fromVersion: $0.0, toVersion: $0.1) }
     }

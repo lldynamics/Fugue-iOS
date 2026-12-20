@@ -131,6 +131,7 @@ struct iOSBoxApp: App {
     @State private var runtime: AppRuntime
     @State private var lockController = AppLockController.shared
     @State private var appEnvironment = AppEnvironment.shared
+    @State private var casMaintenanceTask: Task<Void, Never>?
 
     #if DEBUG && targetEnvironment(simulator)
     private let testingWorkspaces = ProcessInfo.processInfo.arguments.contains("-ui-test-workspaces")
@@ -172,6 +173,7 @@ struct iOSBoxApp: App {
         AppRuntime.shared.startWorkspaceObservers()
         AppLockController.shared.handleLaunch()
         SystemEntryRouter.shared.setLocked(AppLockController.shared.isLocked)
+        LiveActivityCoordinator.shared.reconcileOnLaunch()
         Task.detached(priority: .utility) {
             Self.cleanupExpiredTemporaryExports()
         }
@@ -185,18 +187,19 @@ struct iOSBoxApp: App {
     ) {
         let managedPrefixes = [
             "Fugue_Backup_", "Fugue-EncryptedBackup-", "Fugue-Artifact-", "Fugue-Diagram-", "Fugue-", "Fugue_",
-            "iOSBox_Backup_", "iOSBox-EncryptedBackup-", "iOSBox-Artifact-", "iOSBox_"
+            "iOSBox_Backup_", "iOSBox-EncryptedBackup-", "iOSBox-Artifact-", "iOSBox_",
+            "fugue-import-", "webdav-upload-"
         ]
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return }
         for url in urls {
             let name = url.lastPathComponent
             guard managedPrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey]),
+                  values.isRegularFile == true || (values.isDirectory == true && name.hasPrefix("Fugue-ShelfDrop-")),
                   let modified = values.contentModificationDate,
                   now.timeIntervalSince(modified) >= maxAge else { continue }
             try? FileManager.default.removeItem(at: url)
@@ -311,14 +314,24 @@ struct iOSBoxApp: App {
                     Task {
                         await CloudSyncRuntime.shared.syncAllIfNeeded(trigger: .foreground, context: context)
                     }
-                    Task.detached(priority: .background) {
+                    casMaintenanceTask?.cancel()
+                    casMaintenanceTask = Task.detached(priority: .background) {
                         await ForegroundCASMaintenance.shared.runIfNeeded(in: container)
                     }
                 }
             } else if newPhase == .background {
+                casMaintenanceTask?.cancel()
+                casMaintenanceTask = nil
                 let context = runtime.store.container.mainContext
                 BackgroundPDFOCRQueue.shared.suspend(in: context.container)
                 CoachRuntime.shared.flushVoiceCheckpoint()
+                let flushTaskID = UIApplication.shared.beginBackgroundTask(withName: "iOSBox.FlushSidecars")
+                DispatchQueue.global(qos: .utility).async {
+                    BackgroundFilePersistenceQueue.shared.flush()
+                    if flushTaskID != .invalid {
+                        DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(flushTaskID) }
+                    }
+                }
                 guard PersistenceController.canCommitUserData(in: context) else { return }
                 do {
                     try context.save()

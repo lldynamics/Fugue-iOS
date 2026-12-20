@@ -85,6 +85,7 @@ struct ScheduledPrompt: Codable, Identifiable, Equatable {
 }
 
 @Model final class ScheduledGroupRun {
+    #Index<ScheduledGroupRun>([\.date])
     var date: Date
     var revision: UUID
     var finished: Bool
@@ -108,6 +109,7 @@ enum ScheduledDeliveryState: String {
 }
 
 @Model final class ScheduledStepResult {
+    #Index<ScheduledStepResult>([\.position])
     var position: Int
     var title: String
     var stateRaw: String
@@ -134,6 +136,18 @@ enum ScheduledDeliveryState: String {
     }
 }
 
+enum ScheduledGroupSchemaV1: VersionedSchema {
+    static let versionIdentifier = Schema.Version(1, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        [ScheduledTaskGroup.self, ScheduledGroupRun.self, ScheduledStepResult.self]
+    }
+}
+
+enum ScheduledGroupMigrationPlan: SchemaMigrationPlan {
+    static var schemas: [any VersionedSchema.Type] { [ScheduledGroupSchemaV1.self] }
+    static var stages: [MigrationStage] { [] }
+}
+
 @MainActor enum ScheduledGroupStorage {
     private static var cached: ModelContainer?
 
@@ -146,10 +160,20 @@ enum ScheduledDeliveryState: String {
         var localDirectory = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try localDirectory.setResourceValues(values)
-        let schema = Schema([ScheduledTaskGroup.self, ScheduledGroupRun.self, ScheduledStepResult.self])
-        let config = ModelConfiguration(schema: schema, url: directory.appending(path: "groups.store"), cloudKitDatabase: .none)
-        let container = try ModelContainer(for: schema, configurations: config)
+        try? localDirectory.setResourceValues(values)
+        let storeURL = directory.appending(path: "groups.store")
+        let schema = Schema(versionedSchema: ScheduledGroupSchemaV1.self)
+        let config = ModelConfiguration(schema: schema, url: storeURL, cloudKitDatabase: .none)
+        let container: ModelContainer
+        do {
+            container = try ModelContainer(for: schema, migrationPlan: ScheduledGroupMigrationPlan.self, configurations: config)
+        } catch {
+            guard PersistenceController.shouldRebuildCorruptedStore(
+                after: error, storeURL: storeURL, isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
+            ) else { throw error }
+            _ = try? PersistenceController.backupStoreFiles(at: storeURL)
+            container = try ModelContainer(for: schema, migrationPlan: ScheduledGroupMigrationPlan.self, configurations: config)
+        }
         cached = container
         return container
     }

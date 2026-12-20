@@ -26,23 +26,26 @@ enum FugueV2Packager {
     ) throws -> Set<String> {
         var referenced = Set<String>()
 
-        func absorb(_ attachment: MessageAttachment) -> MessageAttachment {
-            let ext = (try? attachment.externalized(into: casStore)) ?? attachment
+        func absorb(_ attachment: MessageAttachment) throws -> MessageAttachment {
+            let ext = try attachment.externalized(into: casStore)
             referenced.formUnion(ext.referencedCASDigests())
             return ext
         }
 
         for ci in archive.conversations.indices {
             for mi in archive.conversations[ci].messages.indices {
-                archive.conversations[ci].messages[mi].attachments = archive.conversations[ci].messages[mi].attachments.map(absorb)
+                archive.conversations[ci].messages[mi].attachments = try archive.conversations[ci].messages[mi].attachments.map(absorb)
                 if var meta = archive.conversations[ci].messages[mi].assistanceMetadata {
                     for ri in meta.revisions.indices {
-                        meta.revisions[ri].attachments = meta.revisions[ri].attachments.map(absorb)
+                        meta.revisions[ri].attachments = try meta.revisions[ri].attachments.map(absorb)
                     }
-                    for di in (meta.arenaDecisions ?? []).indices {
-                        for ai in meta.arenaDecisions![di].answers.indices {
-                            meta.arenaDecisions![di].answers[ai].attachments = meta.arenaDecisions![di].answers[ai].attachments.map(absorb)
+                    if var decisions = meta.arenaDecisions {
+                        for di in decisions.indices {
+                            for ai in decisions[di].answers.indices {
+                                decisions[di].answers[ai].attachments = try decisions[di].answers[ai].attachments.map(absorb)
+                            }
                         }
+                        meta.arenaDecisions = decisions
                     }
                     archive.conversations[ci].messages[mi].assistanceMetadata = meta
                 }
@@ -63,7 +66,7 @@ enum FugueV2Packager {
                         // Ensure legacy inline chapters are written to CAS if not yet on disk.
                         if !casStore.contains(digest: d),
                            books[bi].chapters.indices.contains(meta.index) {
-                            _ = try? casStore.storeText(books[bi].chapters[meta.index].text)
+                            _ = try casStore.storeText(books[bi].chapters[meta.index].text)
                         }
                     }
                     books[bi].chapters = []
@@ -81,7 +84,7 @@ enum FugueV2Packager {
 
         if var blindCases = archive.blindCases {
             for i in blindCases.indices where !blindCases[i].attachments.isEmpty {
-                blindCases[i].attachments = blindCases[i].attachments.map(absorb)
+                blindCases[i].attachments = try blindCases[i].attachments.map(absorb)
             }
             archive.blindCases = blindCases
         }
@@ -89,7 +92,7 @@ enum FugueV2Packager {
         if var draftMap = drafts {
             for id in draftMap.keys {
                 if var d = draftMap[id], !d.attachments.isEmpty {
-                    d.attachments = d.attachments.map(absorb)
+                    d.attachments = try d.attachments.map(absorb)
                     draftMap[id] = d
                 }
             }

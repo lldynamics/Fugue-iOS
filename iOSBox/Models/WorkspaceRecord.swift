@@ -10,6 +10,7 @@ struct ProjectTask: Codable, Equatable, Identifiable, Sendable {
 
 /// Local independent records. Member conversations still carry portable project settings.
 @Model final class WorkspaceRecord {
+    #Index<WorkspaceRecord>([\.kind, \.updated])
     enum Kind: String { case project, document, versions, search, workflow }
     @Attribute(.unique) var id: UUID
     var kind: String

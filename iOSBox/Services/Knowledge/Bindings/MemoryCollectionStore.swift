@@ -94,6 +94,11 @@ final class MemoryCollectionStore: @unchecked Sendable {
     }
 
     private func stripLegacyEntriesIfPossible(at legacyURL: URL) {
+        if let defaultURL = PresetKnowledgeStore.defaultFileURL(),
+           legacyURL.standardizedFileURL == defaultURL.standardizedFileURL {
+            PresetKnowledgeStore.shared.stripLegacyEntries(withPrefix: NamedMemoryCollection.legacyPrefix)
+            return
+        }
         guard let data = try? Data(contentsOf: legacyURL),
               var bindings = try? JSONDecoder().decode([String: [UUID]].self, from: data) else {
             return

@@ -6,9 +6,7 @@ struct CoachTTSAudioCache: Sendable {
     let directory: URL
 
     static var defaultDirectory: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)
-            .first!
-            .appendingPathComponent("CoachTTSCache", isDirectory: true)
+        URL.cachesDirectory.appendingPathComponent("CoachTTSCache", isDirectory: true)
     }
 
     init(directory: URL = CoachTTSAudioCache.defaultDirectory) {

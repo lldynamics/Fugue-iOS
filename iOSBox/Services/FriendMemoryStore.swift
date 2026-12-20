@@ -221,14 +221,58 @@ final class FriendMemoryStore {
         if let loadFailure { throw loadFailure }
     }
 
-    private func save(markSyncDirty: Bool = true) {
+    @discardableResult
+    private func save(markSyncDirty: Bool = true) -> Bool {
         do {
             if fileURL != nil { try persist(Self.encode(PersistedState(records: records))) }
             if markSyncDirty && notifySyncChanges {
                 CloudSyncRuntime.shared.markLocalDataChanged()
             }
+            return true
         } catch {
             self.storageError = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func quarantineAndReset(now: Date = Date()) -> Bool {
+        guard let fileURL else {
+            records = [:]
+            loadFailure = nil
+            storageError = nil
+            return true
+        }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: fileURL.path) {
+            let stamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
+            let dest = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("friend-memory-store.corrupt-\(stamp)-\(UUID().uuidString).json")
+            do {
+                try fm.moveItem(at: fileURL, to: dest)
+            } catch {
+                storageError = error.localizedDescription
+                return false
+            }
+        }
+        records = [:]
+        loadFailure = nil
+        storageError = nil
+        return true
+    }
+
+    private static func pruneRecord(_ rec: inout FriendMemoryRecord, now: Date) {
+        let cutoff = now.addingTimeInterval(-180 * 86_400)
+        if !rec.deletedEntries.isEmpty {
+            rec.deletedEntries = rec.deletedEntries.filter { $0.value >= cutoff }
+            if rec.deletedEntries.count > 500 {
+                let keep = Set(rec.deletedEntries.sorted { $0.value > $1.value }.prefix(500).map(\.key))
+                rec.deletedEntries = rec.deletedEntries.filter { keep.contains($0.key) }
+            }
+        }
+        if rec.conversationCheckpoints.count > 500 {
+            let keep = Set(rec.conversationCheckpoints.sorted { $0.value.updatedAt > $1.value.updatedAt }.prefix(500).map(\.key))
+            rec.conversationCheckpoints = rec.conversationCheckpoints.filter { keep.contains($0.key) }
         }
     }
 
@@ -346,10 +390,12 @@ final class FriendMemoryStore {
         if let bookTitle = subject.bookTitle, !bookTitle.isEmpty {
             rec.bookTitle = bookTitle
         }
+        let previous = records
         block(&rec)
+        Self.pruneRecord(&rec, now: now)
         rec.updatedAt = now
         records[subject.friendKey] = rec
-        save()
+        if !save() { records = previous }
     }
 
     func setEnabled(_ enabled: Bool, for subject: FriendMemorySubject) {
@@ -477,14 +523,16 @@ final class FriendMemoryStore {
         var rec = records[key] ?? FriendMemoryRecord(friendKey: key, kind: .persona, profileID: profileID, displayName: "")
         Self.clearRecord(&rec, at: now)
         rec.updatedAt = now
+        let previous = records
         records[key] = rec
-        save()
+        if !save() { records = previous }
     }
 
     func removeMemoriesForBook(bookID: UUID, at now: Date = Date()) {
         guard (try? requireReadable()) != nil else { return }
         let prefix = "book:\(bookID.uuidString.lowercased()):"
         var changed = false
+        let previous = records
         for key in Array(records.keys) where key.hasPrefix(prefix) || records[key]?.bookID == bookID {
             guard var rec = records[key] else { continue }
             Self.clearRecord(&rec, at: now)
@@ -492,8 +540,8 @@ final class FriendMemoryStore {
             records[key] = rec
             changed = true
         }
-        if changed {
-            save()
+        if changed, !save() {
+            records = previous
         }
     }
 
@@ -597,10 +645,13 @@ final class FriendMemoryStore {
 
     func updateCheckpoint(_ checkpoint: FriendConversationCheckpoint, conversationID: UUID, for subject: FriendMemorySubject) {
         guard (try? requireReadable()) != nil else { return }
+        let previous = records
         var rec = record(for: subject)
         rec.conversationCheckpoints[conversationID] = checkpoint
         records[subject.friendKey] = rec
-        save(markSyncDirty: false)
+        if !save(markSyncDirty: false) {
+            records = previous
+        }
     }
 
     // MARK: - Backup & Multi-Device Sync

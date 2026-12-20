@@ -693,8 +693,9 @@ enum FugueV2WebDAVSyncEngine {
             // Each staged object is released after installation. Leave room for the one
             // additional copy required by the CAS atomic write during that pass.
             largestStagedBlob = max(largestStagedBlob, raw.count)
-            if let free = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
-               free < raw.count + largestStagedBlob { throw CocoaError(.fileWriteOutOfSpace) }
+            let capacityValues = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+            let freeSpace: Int64? = capacityValues?.volumeAvailableCapacityForImportantUsage ?? capacityValues?.volumeAvailableCapacity.map(Int64.init)
+            if let free = freeSpace, free < Int64(raw.count + largestStagedBlob) { throw CocoaError(.fileWriteOutOfSpace) }
             try pending.store.restoreData(raw, digest: lower)
             downloadedDigests.append(lower)
         }

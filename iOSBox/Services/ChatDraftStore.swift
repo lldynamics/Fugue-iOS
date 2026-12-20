@@ -329,15 +329,19 @@ final class ChatDraftStore {
         let now = Date()
         let existing = draftDates[id]
         let latestOther = draftDates.lazy.filter { $0.key != id }.map(\.value).max()
-        let needsBump = existing == nil
-            || now.timeIntervalSince(existing!) >= 60
-            || (latestOther != nil && existing! <= latestOther!)
+        let needsBump: Bool
+        if let existing {
+            needsBump = now.timeIntervalSince(existing) >= 60 || (latestOther.map { existing <= $0 } ?? false)
+        } else {
+            needsBump = true
+        }
         if needsBump {
             draftDates[id] = now
         }
     }
 
-    func save(_ draft: ChatDraft, for id: UUID) throws {
+    @discardableResult
+    func save(_ draft: ChatDraft, for id: UUID) throws -> ChatDraft {
         let preview = ChatDraftPreview(text: draft.text, attachmentCount: draft.attachments.count, quotedText: draft.quotedText)
         if previews[id] != preview { previews[id] = preview }
         updateDraftDate(for: id, isEmpty: preview == .empty)
@@ -345,10 +349,11 @@ final class ChatDraftStore {
         let dir = directory
         let url = fileURL(id)
         do {
-            _ = try ioQueue.sync {
+            let persisted = try ioQueue.sync {
                 try Self.writeDraftToDisk(draft, directory: dir, url: url)
             }
             unsaved[id] = nil
+            return persisted
         } catch {
             unsaved[id] = draft
             throw error
@@ -605,9 +610,12 @@ final class ChatDraftState {
         guard let snapshot = currentDraft else { return }
         guard snapshot != lastSavedDraft || persistenceError != nil || store.hasPendingWrite(for: id) else { return }
         do {
-            try store.save(snapshot, for: id)
-            lastSavedDraft = snapshot
-            savedText = text
+            let persisted = try store.save(snapshot, for: id)
+            if attachments == snapshot.attachments, attachments != persisted.attachments {
+                attachments = persisted.attachments
+            }
+            lastSavedDraft = persisted
+            savedText = persisted.text
             persistenceError = nil
         } catch { persistenceError = error.localizedDescription }
     }

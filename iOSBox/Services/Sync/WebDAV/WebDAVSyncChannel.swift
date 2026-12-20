@@ -476,7 +476,7 @@ final class WebDAVSyncChannel {
                 try? await unlock()
                 throw error
             }
-            try await unlock()
+            try? await unlock()
             return summary
         }
 

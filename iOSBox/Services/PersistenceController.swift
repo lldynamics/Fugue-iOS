@@ -286,13 +286,16 @@ enum PersistenceController {
 
         let location = String(localized: "已将旧数据库完整备份到 App 的 Application Support/\(backupFolder.lastPathComponent) 目录。")
         let notice = String(localized: "本地数据库结构损坏无法读取，已为你创建新的数据库。\(location)")
-        DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
-        resetSyncAfterStoreRebuild(in: defaults)
-        Task { try? await SearchIndexRuntime.shared.resetAll() }
-        defaults.set(notice, forKey: pendingRebuildNoticeKey)
 
         do {
             let container = try open(schema: schema, configuration: configuration)
+            DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
+            resetSyncAfterStoreRebuild(in: defaults)
+            defaults.set(notice, forKey: pendingRebuildNoticeKey)
+            Task {
+                try? await SearchIndexRuntime.shared.resetAll()
+                await SearchIndexer.shared.attach(container: container)
+            }
             return Result(container: container, startupNotice: notice)
         } catch {
             logger.fault("Failed to recreate store: \(String(describing: error), privacy: .public)")
@@ -373,7 +376,7 @@ enum PersistenceController {
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let folder = directory.appendingPathComponent("StoreBackup-\(stamp)-\(UUID().uuidString)", isDirectory: true)
         let name = storeURL.lastPathComponent
-        let candidates = [name, name + "-wal", name + "-shm", ".\(storeURL.deletingPathExtension().lastPathComponent)_SUPPORT"]
+        let candidates = [name, name + "-wal", name + "-shm", name + "-journal", ".\(storeURL.deletingPathExtension().lastPathComponent)_SUPPORT"]
         let present = Set(try fm.contentsOfDirectory(atPath: directory.path))
         guard present.contains(name) else { throw CocoaError(.fileReadNoSuchFile) }
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)

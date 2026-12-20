@@ -177,12 +177,15 @@ enum BackupPostCommitSidecarApplier {
         switch tombstonePolicy {
         case .enforce(let tombstoneStore):
             if isPersistent, !sidecars.deletedMemoryIDs.isEmpty || !sidecars.deletedConversationIDs.isEmpty || !sidecars.deletedSyncEntities.isEmpty {
-                try PendingSyncDeletions.flush(in: context.container, to: tombstoneStore, knowledgeStore: knowledgeStore)
+                try PendingSyncDeletions.flush(in: context.container, to: tombstoneStore, knowledgeStore: knowledgeStore, markWorkspaceDirty: false)
             }
             try tombstoneStore.merge(sidecars.incomingTombstones, removing: sidecars.clearedTombstones)
             if let incomingProfileBase {
                 guard !summary.knowledgeRestoreFailed else { throw BackupError.storageUnavailable }
-                try tombstoneStore.profileBaselines.record(incomingProfileBase, scope: profileScope)
+                if !summary.originalPDFWriteFailed && summary.failedCredentialWrites == 0
+                    && !summary.englishCoachWriteFailed && !summary.friendMemoryWriteFailed {
+                    try tombstoneStore.profileBaselines.record(incomingProfileBase, scope: profileScope)
+                }
             }
         case .ignore:
             if isPersistent && !sidecars.manuallyRestoredItems.isEmpty {

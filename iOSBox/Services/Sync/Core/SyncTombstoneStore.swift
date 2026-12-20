@@ -329,15 +329,23 @@ final class SyncTombstoneStore: @unchecked Sendable {
         return map
     }
 
+    private static let maximumIndefiniteEntries = 50_000
+
     @discardableResult
     private func pruneLocked(_ map: inout [SyncTombstoneKey: Date], now: Date) -> Bool {
         let initialCount = map.count
         let cutoff = now.addingTimeInterval(-Self.retentionInterval)
         map = map.filter { $0.key.kind.retainsDeletion(at: $0.value, cutoff: cutoff) }
-        if map.count > Self.maximumEntries {
-            let expiring = map.filter { !$0.key.kind.retainsDeletionIndefinitely }
+        let expiring = map.filter { !$0.key.kind.retainsDeletionIndefinitely }
+        if expiring.count > Self.maximumEntries {
             for expired in Self.sortedList(from: expiring).dropFirst(Self.maximumEntries) {
                 map.removeValue(forKey: expired.key)
+            }
+        }
+        let indefinite = map.filter { $0.key.kind.retainsDeletionIndefinitely }
+        if indefinite.count > Self.maximumIndefiniteEntries {
+            for oldest in Self.sortedList(from: indefinite).dropFirst(Self.maximumIndefiniteEntries) {
+                map.removeValue(forKey: oldest.key)
             }
         }
         return map.count != initialCount

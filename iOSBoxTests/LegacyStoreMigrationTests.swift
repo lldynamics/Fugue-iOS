@@ -31,8 +31,7 @@ final class LegacyStoreMigrationTests: XCTestCase {
             (SchemaV13.self, "rKBJOo0qcTny9EHUEht4Kql4gWiKk4Yy6r+61uFS2aQ="),
             (SchemaV14.self, "EyHlm5j6tNIBZs+4oVltTQT3pPt7QKj6BsISPcBD+W4="),
             (SchemaV15.self, "ErQyZXotrLMA9o6PNdZlEUVl6P6SY/1OG9sYuH002tE="),
-            (SchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY="),
-            (LiveSchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY=")
+            (SchemaV16.self, "qLWd3Gi4UBa328lnMGXl7afbS/l7pl0E+O/uXGN2xFY=")
         ]
         for (version, expected) in versions {
             let url = try storeURL(useV11Archive: false)
@@ -45,8 +44,9 @@ final class LegacyStoreMigrationTests: XCTestCase {
     func testV16MigrationKeepsChatAndCanSaveIndependentWorkspace() throws {
         let url = try storeURL(useV11Archive: false)
         let id = try autoreleasepool {
-            let old = try open(LiveSchemaV16.self, at: url)
-            let chat = Conversation(title: "Legacy project")
+            let old = try open(SchemaV16.self, at: url)
+            let chat = HistoricalStoreModels.Conversation()
+            chat.title = "Legacy project"
             old.mainContext.insert(chat)
             try old.mainContext.save()
             return chat.id

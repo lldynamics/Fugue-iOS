@@ -4,7 +4,7 @@ import SwiftData
 
 @Model
 final class ChatMessage {
-    #Index<ChatMessage>([\.createdAt], [\.isBookmarked, \.isContextDivider, \.createdAt], [\.comparisonGroupID])
+    #Index<ChatMessage>([\.createdAt], [\.isBookmarked, \.isContextDivider, \.createdAt], [\.comparisonGroupID], [\.isStreaming])
 
     @Attribute(.unique) var id: UUID
     var roleRaw: String

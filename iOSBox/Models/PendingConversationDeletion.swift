@@ -144,7 +144,8 @@ enum PendingSyncDeletions {
     }
 
     static func flush(in container: ModelContainer, to store: SyncTombstoneStore,
-                      knowledgeStore: PresetKnowledgeStore = .shared) throws {
+                      knowledgeStore: PresetKnowledgeStore = .shared,
+                      markWorkspaceDirty: Bool = true) throws {
         let context = ModelContext(container)
         let conversations = container.schema.entitiesByName["PendingConversationDeletion"] == nil
             ? [] : try context.fetch(FetchDescriptor<PendingConversationDeletion>())
@@ -176,7 +177,7 @@ enum PendingSyncDeletions {
         }
         try knowledgeStore.removeFromMemoryCollections(Set(memories.map(\.memoryID)))
         // A restart may have happened immediately after the original transaction.
-        if store === SyncTombstoneStore.shared {
+        if markWorkspaceDirty && store === SyncTombstoneStore.shared {
             CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
         }
         for entry in conversations { context.delete(entry) }
