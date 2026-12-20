@@ -10,6 +10,7 @@ enum InlineMarkdownCache {
     private nonisolated(unsafe) static let cache: NSCache<NSString, MarkdownAttributedStringBox> = {
         let c = NSCache<NSString, MarkdownAttributedStringBox>()
         c.countLimit = 512
+        c.totalCostLimit = 6 * 1024 * 1024
         return c
     }()
 
@@ -22,7 +23,7 @@ enum InlineMarkdownCache {
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else { return nil }
-        if let key { cache.setObject(MarkdownAttributedStringBox(parsed), forKey: key) }
+        if let key { cache.setObject(MarkdownAttributedStringBox(parsed), forKey: key, cost: raw.utf8.count * 4 + parsed.runs.count * 128) }
         return parsed
     }
 

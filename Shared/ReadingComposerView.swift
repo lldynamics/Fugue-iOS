@@ -47,14 +47,24 @@ struct ReadingComposerView: View {
         input.attachments.isEmpty
     }
 
-    private func formattedMarkdownText(_ raw: String) -> Text {
-        if let attributed = try? AttributedString(
+    static func safeMarkdown(_ raw: String) -> AttributedString {
+        if var attributed = try? AttributedString(
             markdown: raw,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return Text(attributed)
+            for run in attributed.runs {
+                guard let url = run.link else { continue }
+                if !["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
+                    attributed[run.range].link = nil
+                }
+            }
+            return attributed
         }
-        return Text(raw)
+        return AttributedString(raw)
+    }
+
+    private func formattedMarkdownText(_ raw: String) -> Text {
+        Text(Self.safeMarkdown(raw))
     }
 
     var body: some View {

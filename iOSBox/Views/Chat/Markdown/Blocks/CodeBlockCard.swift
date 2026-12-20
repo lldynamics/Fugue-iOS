@@ -155,7 +155,7 @@ struct CodeBlockCard: View {
                                 }
                         }
 
-                        Text(SyntaxHighlighter.highlight(code: displayCode, language: language, cacheable: cacheable))
+                        HighlightedCode(code: displayCode, language: language, cacheable: cacheable)
                             .textSelection(.enabled)
                     }
                     .font(.footnote.monospaced())
@@ -226,5 +226,34 @@ struct CodeBlockLines {
     var collapsedCode: String {
         guard isLong, let previewEnd else { return code }
         return String(decoding: code.utf8[..<previewEnd], as: UTF8.self)
+    }
+}
+
+private struct HighlightedCode: View {
+    let code: String
+    let language: String
+    let cacheable: Bool
+
+    private struct Input: Equatable, Sendable {
+        let code: String
+        let language: String
+        let cacheable: Bool
+    }
+
+    @State private var result: (Input, AttributedString)?
+
+    var body: some View {
+        let input = Input(code: code, language: language, cacheable: cacheable)
+        Group {
+            if let result, result.0 == input { Text(result.1) }
+            else { Text(verbatim: code) }
+        }
+        .task(id: input) {
+            guard input.cacheable || input.code.utf8.count <= 1_200 else { return }
+            let highlighted = await Task.detached(priority: .userInitiated) {
+                SyntaxHighlighter.highlight(code: input.code, language: input.language, cacheable: input.cacheable)
+            }.value
+            if !Task.isCancelled { result = (input, highlighted) }
+        }
     }
 }

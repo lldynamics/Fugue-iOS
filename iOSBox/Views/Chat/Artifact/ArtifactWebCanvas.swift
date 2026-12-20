@@ -128,7 +128,8 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
             coordinator.allowNextLoadHTML = true
             webView.loadHTMLString(initialHTML, baseURL: URL(string: "about:blank"))
         } else {
-            ArtifactContentRuleListProvider.load { list in
+            ArtifactContentRuleListProvider.load { [weak webView, weak coordinator] list in
+                guard let webView, let coordinator, webView.navigationDelegate === coordinator else { return }
                 // Fail closed: never load untrusted markup without the network-blocking rule list.
                 guard let list else {
                     coordinator.exportHandle?.markFailed()
@@ -143,6 +144,14 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
             }
         }
         return webView
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+        uiView.stopLoading()
+        coordinator.pendingHTML = nil
+        coordinator.exportHandle = nil
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {

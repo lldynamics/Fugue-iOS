@@ -6,6 +6,7 @@ enum SyntaxHighlighter {
     private nonisolated(unsafe) static let cache: NSCache<NSString, MarkdownAttributedStringBox> = {
         let c = NSCache<NSString, MarkdownAttributedStringBox>()
         c.countLimit = 180
+        c.totalCostLimit = 8 * 1024 * 1024
         return c
     }()
 
@@ -116,7 +117,7 @@ enum SyntaxHighlighter {
         applyColor(commentColor, toSortedRanges: commentRanges, in: &result)
 
         if let cacheKey {
-            cache.setObject(MarkdownAttributedStringBox(result), forKey: cacheKey)
+            cache.setObject(MarkdownAttributedStringBox(result), forKey: cacheKey, cost: code.utf8.count * 4 + result.runs.count * 128)
         }
         return result
     }

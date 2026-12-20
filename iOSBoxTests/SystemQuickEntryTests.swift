@@ -28,6 +28,13 @@ final class SystemQuickEntryTests: XCTestCase {
         SystemEntryRouter.shared.pendingChatToolRequest = nil
     }
 
+    func testShareMarkdownKeepsOnlyWebAndEmailLinks() {
+        let raw = "[a](iosbox-reading://book) [b](https://host.invalid) [c](custom://open) [d](mailto:a@host.invalid) [e](http://host.invalid)"
+        let attributed = ReadingComposerView.safeMarkdown(raw)
+        XCTAssertEqual(attributed.runs.compactMap { $0.link?.scheme }, ["https", "mailto", "http"])
+        XCTAssertEqual(String(attributed.characters), "a b c d e")
+    }
+
     func testSystemDeepLinkParsing() {
         let id = UUID()
         XCTAssertEqual(

@@ -83,6 +83,10 @@ public enum SVGSafeAllowlistSanitizer {
         var styleBuffer = ""
         var emittedXMLHeader = false
         var hasNonWhitespaceOutput = false
+        var remainingElements = 16_384
+        var remainingUses = 256
+        var remainingFilters = 32
+        var remainingPrimitives = 256
 
         while idx < n {
             guard nsStack.count <= 96, skipStack.count <= 96 else { return "" }
@@ -232,6 +236,18 @@ public enum SVGSafeAllowlistSanitizer {
                         }
                     }
                     continue
+                }
+
+                // Bound the renderer's work separately from the serialized byte limit.
+                remainingElements -= 1
+                guard remainingElements >= 0 else { return "" }
+                if canonicalTag == "use" || canonicalTag == "filter" {
+                    guard !nsStack.contains(where: { $0.canonicalElement == canonicalTag }) else { return "" }
+                    if canonicalTag == "use" { remainingUses -= 1 } else { remainingFilters -= 1 }
+                    guard remainingUses >= 0, remainingFilters >= 0 else { return "" }
+                } else if canonicalTag.hasPrefix("fe") {
+                    remainingPrimitives -= 1
+                    guard remainingPrimitives >= 0 else { return "" }
                 }
 
                 if canonicalTag == "style" {

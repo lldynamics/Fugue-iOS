@@ -4,6 +4,15 @@ import FugueCore
 
 @Suite("SVG artifact sanitizer")
 struct SVGArtifactSanitizerTests {
+    @Test func boundsRenderingWork() {
+        for (element, limit) in [("use", 256), ("filter", 32), ("feBlend", 256)] {
+            let nodes = String(repeating: "<\(element)/>", count: limit)
+            #expect(!SVGSafeAllowlistSanitizer.sanitize("<svg>\(nodes)</svg>").isEmpty)
+            #expect(SVGSafeAllowlistSanitizer.sanitize("<svg>\(nodes)<\(element)/></svg>").isEmpty)
+        }
+        #expect(SVGSafeAllowlistSanitizer.sanitize("<svg><filter><filter/></filter></svg>").isEmpty)
+    }
+
     @Test func preservesNamespacedSiblingReferences() {
         let source = #"""
         <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><circle id="marker" r="5"/></defs><g><use xlink:href="#marker"/></g><g><use xlink:href="#marker"/></g></svg>
