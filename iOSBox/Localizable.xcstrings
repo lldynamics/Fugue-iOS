@@ -171,40 +171,6 @@
         }
       }
     },
-    "%@ %@ · %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ %@ · %@"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ %@ · %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ %@ · %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ %@ · %@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ %@ · %@"
-          }
-        }
-      }
-    },
     "%@ / %@": {
       "localizations": {
         "en": {
@@ -813,40 +779,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "%@ 的圖片辨識能力"
-          }
-        }
-      }
-    },
-    "%@ 绑定的模型未标记支持识图，图片可能被忽略或导致报错。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ uses a model not marked for vision; images may be ignored or cause an error."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ uses a model not marked for vision; images may be ignored or cause an error."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@に割り当てられたモデルは画像認識に対応していないため、画像が無視されるかエラーになる可能性があります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 绑定的模型未标记支持识图，图片可能被忽略或导致报错。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 綁定的模型未標記支援圖片辨識，圖片可能會被忽略或導致發生錯誤。"
           }
         }
       }
@@ -3091,74 +3023,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "90%"
-          }
-        }
-      }
-    },
-    "@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@"
-          }
-        }
-      }
-    },
-    "@所有人 ": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@all "
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@all "
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@全員 "
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@所有人 "
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@所有人 "
           }
         }
       }
@@ -26177,40 +26041,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "送出提問後，這裡會依序顯示本會話的提問大綱。"
-          }
-        }
-      }
-    },
-    "发消息进群讨论，输入 @ 点名角色…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Message the group — type @ to mention a persona…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Message the group — type @ to mention a persona…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループにメッセージを送信、@ でメンバーを指定…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "发消息进群讨论，输入 @ 点名角色…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "傳送訊息進群組討論，輸入 @ 點名角色…"
           }
         }
       }
@@ -56849,40 +56679,6 @@
         }
       }
     },
-    "插话发送": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Interrupt & Send"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Interrupt & Send"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "割り込んで送信"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "插话发送"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "插話傳送"
-          }
-        }
-      }
-    },
     "握手成功 · %lld ms": {
       "localizations": {
         "en": {
@@ -80207,40 +80003,6 @@
         }
       }
     },
-    "点名群成员": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mention Group Member"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mention Group Member"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループメンバーにメンション"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "点名群成员"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "點名群組成員"
-          }
-        }
-      }
-    },
     "点按发言": {
       "localizations": {
         "en": {
@@ -92535,40 +92297,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "討論紀要"
-          }
-        }
-      }
-    },
-    "讨论进行中，可直接输入插话打断…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Discussion live — type to jump in and steer…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Discussion live — type to jump in and steer…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "議論が進行中です。入力して割り込むことができます…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "讨论进行中，可直接输入插话打断…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "討論進行中，可直接輸入插話打斷…"
           }
         }
       }
@@ -112221,74 +111949,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "，"
-          }
-        }
-      }
-    },
-    "📣 @所有人": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 @all"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 @all"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 @全員"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 @所有人"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 @所有人"
-          }
-        }
-      }
-    },
-    "📣 所有人": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 Everyone"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 Everyone"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 全員"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 所有人"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "📣 所有人"
           }
         }
       }

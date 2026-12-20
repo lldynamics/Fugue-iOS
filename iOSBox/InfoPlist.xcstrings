@@ -278,31 +278,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Used to transcribe your dictation, English speaking practice, or recorded notes on-device with Apple Speech Recognition (audio stays on your device when offline recognition is supported)."
+            "value": "Apple Speech Recognition transcribes dictation, English practice and recorded notes on device when available. If on-device recognition is unavailable, audio may be sent to Apple only if you separately enable online recognition."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Used to transcribe your dictation, English speaking practice, or recorded notes on-device with Apple Speech Recognition (audio stays on your device when offline recognition is supported)."
+            "value": "Apple Speech Recognition transcribes dictation, English practice and recorded notes on device when available. If on-device recognition is unavailable, audio may be sent to Apple only if you separately enable online recognition."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apple 音声認識を使って、音声入力・英語スピーキング練習・録音メモをデバイス上で文字起こしするために使用します（オフライン認識に対応している場合、音声はアップロードされません）。"
+            "value": "音声入力、英会話練習、会議の録音を文字に変換します。デバイス上での認識を優先し、利用できない場合は、オンライン認識を別途許可した場合に限り音声を Apple に送信します。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用于在设备本地使用 Apple 语音识别将你的口述、英语口语练习或会议录音转换为文字（支持离线本地识别时不会上传音频）。"
+            "value": "用于将口述、英语口语练习和会议录音转成文字。优先在设备上识别。若设备不支持离线识别，仅在你单独允许联网识别后，音频才会发送给 Apple 处理。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用於在裝置本機透過 Apple 語音辨識將你的口述、英語口說練習或會議錄音轉換為文字（支援離線本機辨識時不會上傳音訊）。"
+            "value": "用於將口述、英語口說練習和會議錄音轉成文字。優先在裝置上辨識。若裝置不支援離線辨識，只有在你另行允許連線辨識後，音訊才會傳送給 Apple 處理。"
           }
         }
       }

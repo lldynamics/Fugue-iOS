@@ -96,7 +96,7 @@ struct ChatDetailView: View {
     }
     @State var sendReview: ChatSendReview?
     @State var reviewedSend: (() -> Void)?
-    @State var preferences = AppPreferences.shared
+    var preferences: AppPreferences { appEnvironment.preferences }
     @State var entryRouter = SystemEntryRouter.shared
     @State var externalDocumentScanTrigger = 0
     @FocusState var inputFocused: Bool
@@ -134,7 +134,7 @@ struct ChatDetailView: View {
     func openBookConversation(_ chat: Conversation) {
         if let onOpenConversation { onOpenConversation(chat) }
         else if let workspaceNavigation { workspaceNavigation.openConversation(id: chat.id) }
-        else { SystemEntryRouter.shared.conversationID = chat.id }
+        else { entryRouter.conversationID = chat.id }
     }
 
     var session: ConversationSession {
@@ -182,7 +182,7 @@ struct ChatDetailView: View {
     }
 
     func prepareDraftModels(chooseInitial: Bool) {
-        guard !AppLockController.shared.effectiveIsLocked(),
+        guard !appEnvironment.lockController.effectiveIsLocked(),
               !conversation.isGroupMode, timelineSnapshot.totalMessageCount == 0 else { return }
         let configured = providers.filter(\.hasConfiguredChatAPI)
         let available = configured.flatMap { provider in provider.enabledModels.map { provider.makeTarget(for: $0) } }
@@ -190,7 +190,7 @@ struct ChatDetailView: View {
             provider.models.filter { $0.retiredStarterDefault == true && $0.catalogStatus == .unlisted }
                 .map { provider.makeTarget(for: $0).id }
         }
-        let protected = [AppPreferences.shared.defaultTargetID, conversation.assistanceSettings.privatePersona?.target.id].compactMap { $0 }
+        let protected = [preferences.defaultTargetID, conversation.assistanceSettings.privatePersona?.target.id].compactMap { $0 }
         let awaitingActivation = Set(providers.filter { $0.isRestoredFromBackup && !$0.hasConfiguredChatAPI }.map(\.id))
         conversation.updateDraftModel(from: available, replacingLegacy: Set(legacyIDs).subtracting(protected),
                                       preservingUnavailableProviders: awaitingActivation)
@@ -258,7 +258,7 @@ struct ChatDetailView: View {
                     presentHistoryError(String(localized: "更改未保存，请重试。"))
                 }
             }
-            if !AppPreferences.shared.simpleDailyMode && !isGroup {
+            if !preferences.simpleDailyMode && !isGroup {
                 actions.onToggleExcludeFromContext = {
                     if !chat.mutations.toggleContextExclusion(for: msg, context: modelContext) {
                         presentHistoryError(String(localized: "更改未保存，请重试。"))

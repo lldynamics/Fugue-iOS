@@ -169,7 +169,7 @@ extension ChatDetailView {
         }
         .onChange(of: session.isGenerating) { wasGenerating, isNowGenerating in
             if wasGenerating && !isNowGenerating {
-                AppPreferences.shared.triggerLightHaptic()
+                preferences.triggerLightHaptic()
             }
         }
         .onChange(of: workspaceNavigation?.focusComposerForChatID, initial: true) { _, targetID in

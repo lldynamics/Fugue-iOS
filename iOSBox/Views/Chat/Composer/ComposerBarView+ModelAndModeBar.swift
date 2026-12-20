@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import FugueCore
 
 struct ChatModelPickerButton: View {
+    @Environment(AppEnvironment.self) private var services: AppEnvironment?
     var conversationTitle: String? = nil
     let modelName: String
     let action: () -> Void
@@ -20,7 +21,7 @@ struct ChatModelPickerButton: View {
                     Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
                 }
                 .font(conversationTitle == nil ? .subheadline.weight(.medium) : .caption.weight(.medium))
-                .foregroundStyle(AppPreferences.shared.accentTheme.readableText)
+                .foregroundStyle((services ?? .shared).preferences.accentTheme.readableText)
             }
             .lineLimit(1)
             .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
@@ -35,7 +36,8 @@ struct ChatModelPickerButton: View {
 struct ChatStartModeMenu: View {
     let onOpenOptions: () -> Void
 
-    @State private var preferences = AppPreferences.shared
+    @Environment(AppEnvironment.self) private var services: AppEnvironment?
+    private var preferences: AppPreferences { (services ?? .shared).preferences }
 
     var body: some View {
         if !preferences.simpleDailyMode {
@@ -59,7 +61,7 @@ struct ChatStartModeMenu: View {
 extension ComposerBarView {
     var theme: DS.AccentTheme { preferences.accentTheme }
     var usesPhoneSingleComposer: Bool {
-        usesPhoneWorkspace && !conversation.isGroupMode
+        usesPhoneWorkspace
     }
 
     var temporaryTarget: ResolvedModelTarget? {
@@ -119,21 +121,13 @@ extension ComposerBarView {
     /// Images attached while the target model(s) aren't flagged as vision-capable.
     var visionWarning: String? {
         guard draft.attachments.contains(where: { $0.kind == .image }) else { return nil }
-        if conversation.isGroupMode {
-            let names = conversation.activeGroupMembers
-                .filter { !$0.target.supportsVision }
-                .map(\.displayLabel)
-            guard !names.isEmpty else { return nil }
-            let joined = names.joined(separator: String(localized: "、"))
-            return String(localized: "\(joined) 绑定的模型未标记支持识图，图片可能被忽略或导致报错。")
-        }
         let singleTarget = temporaryTarget ?? (conversation.assistanceSettings.automaticRouting ? nil : conversation.primaryTarget)
         guard let target = singleTarget, !target.supportsVision else { return nil }
         return String(localized: "当前模型「\(target.modelDisplayName)」未标记支持识图，图片可能被忽略或导致报错（可在服务商页修改「识图」标记）。")
     }
 
     var routingUnavailable: Bool {
-        !conversation.isGroupMode && requestOptions.temporaryTarget == nil
+        requestOptions.temporaryTarget == nil
             && conversation.assistanceSettings.automaticRouting && conversation.primaryTarget != nil && routedTarget == nil
     }
 
@@ -151,7 +145,7 @@ extension ComposerBarView {
     }
 
     var usesNativeGrounding: Bool {
-        !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
+        conversation.assistanceSettings.enableNativeGrounding
     }
 
     var webMode: WebMode {
@@ -174,7 +168,7 @@ extension ComposerBarView {
     }
 
     var canShowThinkingControl: Bool {
-        !conversation.isGroupMode && (!usesPhoneSingleComposer || (!needsModel && effectiveTarget != nil))
+        (!usesPhoneSingleComposer || (!needsModel && effectiveTarget != nil))
     }
 
     var showsThinkingChip: Bool {
@@ -182,18 +176,17 @@ extension ComposerBarView {
     }
 
     var showsAgentToolsChip: Bool {
-        showSessionStatusChips && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+        showSessionStatusChips && conversation.assistanceSettings.enableAgentTools
     }
 
     var hasActiveStatusChips: Bool {
-        (!conversation.isGroupMode && requestOptions.temporaryTarget != nil)
+        requestOptions.temporaryTarget != nil
             || (!isCapabilityDrawerOpen && webMode != .off)
             || showsThinkingChip
             || showsAgentToolsChip
             || skippingMemory
             || routingUnavailable
             || (routedTarget != nil && routedTarget?.id != conversation.primaryTarget?.id)
-            || (conversation.isGroupMode && !conversation.activeGroupMembers.isEmpty)
     }
     // MARK: - Active Status Strip (Slim, State-Driven)
 
@@ -218,7 +211,7 @@ extension ComposerBarView {
 
     @ViewBuilder
     var statusChips: some View {
-                    if !conversation.isGroupMode, let temp = requestOptions.temporaryTarget {
+                    if let temp = requestOptions.temporaryTarget {
                         removableChip(
                             title: String(localized: "本次 · \(temp.modelDisplayName)"),
                             systemImage: "cpu",
@@ -292,38 +285,11 @@ extension ComposerBarView {
                         .disabled(isGenerating)
                     }
 
-                    if conversation.isGroupMode && !conversation.activeGroupMembers.isEmpty {
-                        Menu {
-                            Button("📣 @所有人") {
-                                draft.insertGroupMention(String(localized: "@所有人 ").trimmingCharacters(in: .whitespacesAndNewlines))
-                            }
-                            Divider()
-                            ForEach(conversation.activeGroupMembers) { member in
-                                Button("\(member.avatarEmoji) \(member.displayLabel) · \(member.target.modelDisplayName)") {
-                                    draft.insertGroupMention("@\(member.mentionToken)", memberID: member.id)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text("@")
-                                    .font(.caption2.weight(.bold))
-                                Text("点名")
-                                    .font(.caption2.weight(.medium))
-                            }
-                            .foregroundStyle(theme.readableText)
-                            .padding(.horizontal, DS.Spacing.sm)
-                            .padding(.vertical, 4)
-                            .background(theme.softFill, in: Capsule())
-                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("点名群成员")
-                    }
     }
 
     /// Estimated context use. Neutral until it is worth a warning, so the accent color never reads as an alert.
     @ViewBuilder var tokenMeter: some View {
-        if draft.hasText && draft.quotedText == nil && !isGenerating && !conversation.isGroupMode &&
+        if draft.hasText && draft.quotedText == nil && !isGenerating &&
             conversation.activeBookFriend == nil && conversation.assistanceSettings.privatePersona == nil {
             RelatedMaterialHint(chat: conversation, text: debouncedEstimateText) { presentComposerTool(.materials) }
                 .id(conversation.id)
@@ -446,7 +412,7 @@ extension ComposerBarView {
         switch mode {
         case .off:
             requestOptions.setSearch(false, draft: "")
-            if !conversation.isGroupMode { conversation.assistanceSettings.enableNativeGrounding = false }
+            conversation.assistanceSettings.enableNativeGrounding = false
         case .readPage:
             requestOptions.readsProviderPage = true
             searchQueryAutoSync = true
@@ -455,7 +421,7 @@ extension ComposerBarView {
             requestOptions.setSearch(true, draft: "")
         case .search:
             requestOptions.readsProviderPage = false
-            if WebSearchClient.isConfigured || conversation.isGroupMode || requestOptions.useSearch {
+            if WebSearchClient.isConfigured || requestOptions.useSearch {
                 let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !requestOptions.useSearch { searchQueryAutoSync = requestOptions.searchQuery.isEmpty }
                 requestOptions.setSearch(true, draft: trimmed)

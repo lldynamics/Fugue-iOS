@@ -51,7 +51,7 @@ extension ChatDetailView {
             onOpenOptions: { presentSheet(.options) },
             onManageKnowledge: { presentSheet(.knowledge) },
             onOpenQuoteOrigin: openQuoteOrigin,
-            onOpenLiveCall: conversation.isGroupMode ? nil : {
+            onOpenLiveCall: {
                 inputFocused = false
                 presentSheet(.liveCall)
             },
@@ -402,6 +402,9 @@ extension ChatDetailView {
     var chatWithDraftControls: some View {
         chatWithToolbar
         .onAppear {
+            if injectedAppEnvironment != nil {
+                draft = appEnvironment.draftStore.state(for: conversation.id)
+            }
             prepareDraftModels(chooseInitial: true)
             loadDraft()
             dismissUndoIfRestored()
@@ -409,11 +412,11 @@ extension ChatDetailView {
         .onChange(of: conversation.id) { oldID, newID in
             guard oldID != newID else { return }
             chat.sessions.existingSession(for: oldID)?.invalidateTimelineSnapshot()
-            SpeechService.shared.stopDictationIfActive()
+            appEnvironment.speech.stopDictationIfActive()
             activeDockedArtifact = nil
             collapsedArtifactSheet = nil
             saveDraft()
-            draft = ChatDraftStore.shared.state(for: newID)
+            draft = appEnvironment.draftStore.state(for: newID)
             loadDraft()
         }
         .onChange(of: draftProviderFingerprint) { prepareDraftModels(chooseInitial: false) }

@@ -1,6 +1,5 @@
 import SwiftData
 import SwiftUI
-import UniformTypeIdentifiers
 import FugueCore
 import FuguePersistence
 
@@ -39,9 +38,11 @@ struct EnglishCoachHubView: View {
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
 
-    @State private var store = CoachRuntime.shared
-    @State private var speechCoach = CoachSpeechRuntime.shared
-    @State private var preferences = AppPreferences.shared
+    @Environment(AppEnvironment.self) private var injectedEnvironment: AppEnvironment?
+    private var services: AppEnvironment { injectedEnvironment ?? .shared }
+    private var store: CoachRuntime { services.coach }
+    private var speechCoach: CoachSpeechRuntime { services.coachSpeech }
+    private var preferences: AppPreferences { services.preferences }
     @State private var consent = AIConsentGate()
 
     @State private var selectedTab: CoachTab
@@ -467,241 +468,27 @@ struct EnglishCoachHubView: View {
             : AnyLayout(HStackLayout(spacing: DS.Spacing.xs))
     }
 
-    @ViewBuilder
-    private func profileChoiceLabel(_ text: Text, selected: Bool) -> some View {
-        HStack(spacing: DS.Spacing.xs) {
-            if selected && differentiateWithoutColor {
-                Image(systemName: "checkmark").accessibilityHidden(true)
-            }
-            text
-        }
-    }
-
     private var onboardingScrollContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-                    HStack(spacing: 10) {
-                        FugueSealMark(character: "初", size: 30, theme: theme)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("定制你的无课本 AI 语习私教")
-                                .font(.system(.title3, design: .serif).weight(.bold))
-                                .foregroundStyle(.primary)
-                            Text("英语微课排课 · 逐词跟读 · 8 语种双模实战 · 跨账号复习池")
-                                .font(.caption)
-                                .foregroundStyle(DS.Surface.inkSecondary)
-                        }
-                    }
-
-                    Text("告别死背固定教材。模型外教会根据你的水平、职业兴趣与每次开口暴露的薄弱点，动态生成专属微课、双模语音实战与科学间隔复习。")
-                        .font(DS.Typography.prose(.subheadline, serif: preferences.literarySerifBody))
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineSpacing(4)
+        EnglishCoachOnboardingView(
+            onboardingDraft: $onboardingDraft, preferences: preferences, store: store,
+            profileOptionsLayout: profileOptionsLayout, hasModel: resolvedModelTuple != nil,
+            startLesson: {
+                if resolvedModelTuple != nil {
+                    generateTodayLesson()
+                } else if loadSampleLesson() {
+                    showToast(String(localized: "已为你加载首节互动体验微课"))
                 }
-                .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
-
-                profileFormFields(draft: $onboardingDraft)
-
-                VStack(spacing: DS.Spacing.sm) {
-                    Button {
-                        preferences.triggerSelectionHaptic()
-                        store.completeOnboarding(with: onboardingDraft)
-                        if resolvedModelTuple != nil {
-                            generateTodayLesson()
-                        } else {
-                            if loadSampleLesson() {
-                                showToast(String(localized: "已为你加载首节互动体验微课"))
-                            }
-                        }
-                    } label: {
-                        Label(
-                            resolvedModelTuple != nil
-                                ? String(localized: "开启私教 · 生成今日第 1 课")
-                                : String(localized: "保存偏好并开启首节体验课"),
-                            systemImage: "sparkles"
-                        )
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(theme.solidForeground)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-
-                    profileOptionsLayout {
-                        if resolvedModelTuple != nil {
-                            Button {
-                                preferences.triggerSelectionHaptic()
-                                store.completeOnboarding(with: onboardingDraft)
-                                loadSampleLesson()
-                            } label: {
-                                Text("体验内置样课")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DS.Surface.inkSecondary)
-                                    .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                            }
-                            .buttonStyle(.plain)
-                            .hoverEffect(.highlight)
-                        }
-
-                        Button {
-                            preferences.triggerSelectionHaptic()
-                            store.completeOnboarding(with: onboardingDraft)
-                            selectedTab = .freePractice
-                        } label: {
-                            Text("直接进入多语种自由陪练")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(theme.readableText)
-                                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                    }
-                }
-            }
-            .frame(maxWidth: 760)
-            .padding(DS.Spacing.lg)
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private func selectableOptionButton<Label: View>(
-        selected: Bool,
-        solidFill: Bool = false,
-        alignment: Alignment = .center,
-        action: @escaping () -> Void,
-        @ViewBuilder label: () -> Label
-    ) -> some View {
-        let fill: Color = selected ? (solidFill ? theme.solidFill : theme.softFill) : DS.Surface.card
-        let border: Color = selected ? (solidFill ? .clear : theme.tintColor.opacity(0.35)) : DS.Surface.hairline
-        return Button {
-            preferences.triggerSelectionHaptic()
-            action()
-        } label: {
-            label()
-                .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: alignment)
-                .background(fill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder
-    private func profileFormFields(draft: Binding<EnglishLearnerProfile>) -> some View {
-        VStack(alignment: .leading, spacing: DS.Spacing.md) {
-            Text("1. 当前英语开口阶段")
-                .font(.subheadline.weight(.bold))
-
-            ForEach(EnglishProficiencyLevel.allCases) { level in
-                let selected = draft.wrappedValue.level == level
-                selectableOptionButton(selected: selected, alignment: .leading) {
-                    draft.wrappedValue.level = level
-                } label: {
-                    HStack(alignment: .top, spacing: DS.Spacing.sm) {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected ? theme.readableText : DS.Surface.inkSecondary)
-                            .accessibilityHidden(true)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(level.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(level.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(DS.Surface.inkSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(DS.Spacing.md)
-                }
-            }
-        }
-
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            Text("2. 核心学习场景")
-                .font(.subheadline.weight(.bold))
-
-            ForEach(EnglishLearningGoal.allCases) { goal in
-                let selected = draft.wrappedValue.goal == goal
-                selectableOptionButton(selected: selected) {
-                    draft.wrappedValue.goal = goal
-                } label: {
-                    HStack(spacing: DS.Spacing.sm) {
-                        Image(systemName: goal.icon)
-                            .font(.subheadline)
-                            .foregroundStyle(selected ? theme.readableText : DS.Surface.inkSecondary)
-                            .frame(minWidth: 24)
-                            .accessibilityHidden(true)
-                        Text(goal.title)
-                            .font(.subheadline.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if selected {
-                            Image(systemName: "checkmark")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(theme.readableText)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .padding(.horizontal, DS.Spacing.md)
-                }
-            }
-        }
-
-        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            Text("3. 标准口音与每日预算")
-                .font(.subheadline.weight(.bold))
-
-            profileOptionsLayout {
-                ForEach(EnglishAccentPreference.allCases) { accent in
-                    let selected = draft.wrappedValue.accent == accent
-                    selectableOptionButton(selected: selected, solidFill: true) {
-                        draft.wrappedValue.accent = accent
-                    } label: {
-                        profileChoiceLabel(Text(accent.title), selected: selected)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(selected ? theme.solidForeground : .primary)
-                    }
-                }
-            }
-
-            profileOptionsLayout {
-                ForEach([10, 15, 25], id: \.self) { mins in
-                    let selected = draft.wrappedValue.dailyMinutes == mins
-                    selectableOptionButton(selected: selected) {
-                        draft.wrappedValue.dailyMinutes = mins
-                    } label: {
-                        profileChoiceLabel(Text("\(mins) 分钟 / 天"), selected: selected)
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(selected ? theme.readableText : .primary)
-                    }
-                }
-            }
-        }
-
-        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-            Text("4. 个人职业或兴趣标签（选填，让话题更贴身）")
-                .font(.subheadline.weight(.bold))
-
-            TextField(
-                "例如：iOS 独立开发、远程团队协作、科幻电影、精品咖啡…",
-                text: draft.customInterest,
-                axis: .vertical
-            )
-            .lineLimit(2...4)
-            .padding(DS.Spacing.md)
-            .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Surface.hairline, lineWidth: 1))
-        }
+            },
+            startSample: { loadSampleLesson() },
+            startPractice: { selectedTab = .freePractice }
+        )
     }
 
     private var learnerProfileEditorSheet: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                    profileFormFields(draft: $onboardingDraft)
+                    EnglishLearnerProfileFields(draft: $onboardingDraft, preferences: preferences, profileOptionsLayout: profileOptionsLayout)
                 }
                 .padding(DS.Spacing.lg)
             }
@@ -894,55 +681,5 @@ struct EnglishCoachHubView: View {
                 }
             }
         }
-    }
-}
-
-private struct EnglishCoachRecoveryView: View {
-    let store: CoachRuntime
-    let failure: Error
-    @State private var original: OriginalDocument?
-    @State private var exporting = false
-    @State private var exportError: String?
-
-    var body: some View {
-        ContentUnavailableView {
-            Label("无法读取学习资料", systemImage: "exclamationmark.triangle")
-        } description: {
-            VStack {
-                Text("原文件已保留。你可以重试或导出原文件。")
-                Text(verbatim: exportError ?? failure.localizedDescription)
-            }
-        } actions: {
-            Button("重试") { exportError = nil; store.reload() }
-            if let url = store.unreadableFileURL {
-                ShareLink(item: url) { Label("导出原文件", systemImage: "square.and.arrow.up") }
-                Button("另存原文件并重新建档") {
-                    do {
-                        original = OriginalDocument(data: try Data(contentsOf: url))
-                        exportError = nil
-                        exporting = true
-                    } catch { exportError = error.localizedDescription }
-                }
-            }
-        }
-        .fileExporter(isPresented: $exporting, document: original, contentType: .json,
-                      defaultFilename: "Fugue-English-Recovery") { result in
-            defer { original = nil }
-            do {
-                _ = try result.get()
-                if let original { try store.resetAfterExport(of: original.data) }
-            } catch { exportError = error.localizedDescription }
-        }
-    }
-
-    private struct OriginalDocument: FileDocument {
-        static let readableContentTypes: [UTType] = [.json]
-        let data: Data
-        init(data: Data) { self.data = data }
-        init(configuration: ReadConfiguration) throws {
-            guard let contents = configuration.file.regularFileContents else { throw CocoaError(.fileReadUnknown) }
-            data = contents
-        }
-        func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
     }
 }

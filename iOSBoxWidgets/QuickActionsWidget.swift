@@ -123,22 +123,25 @@ private struct QuickLaunchWidgetEntryView: View {
         for action: QuickEntryAction,
         @ViewBuilder label: () -> Label
     ) -> some View {
-        switch action {
-        case .newChat:
-            Button(intent: QuickNewChatIntent(), label: label)
-                .buttonStyle(.plain)
-        case .voiceNote:
-            Button(intent: QuickVoiceNoteIntent(), label: label)
-                .buttonStyle(.plain)
-        case .scanDocument:
-            Button(intent: QuickScanDocumentIntent(), label: label)
-                .buttonStyle(.plain)
-        case .review:
-            Link(destination: action.deepLinkURL, label: label).buttonStyle(.plain)
-        case .bookmarks:
-            Button(intent: QuickBookmarksIntent(), label: label)
-                .buttonStyle(.plain)
+        Group {
+            switch action {
+            case .newChat:
+                Button(intent: QuickNewChatIntent(), label: label)
+                    .buttonStyle(.plain)
+            case .voiceNote:
+                Button(intent: QuickVoiceNoteIntent(), label: label)
+                    .buttonStyle(.plain)
+            case .scanDocument:
+                Button(intent: QuickScanDocumentIntent(), label: label)
+                    .buttonStyle(.plain)
+            case .review:
+                Link(destination: action.deepLinkURL, label: label).buttonStyle(.plain)
+            case .bookmarks:
+                Button(intent: QuickBookmarksIntent(), label: label)
+                    .buttonStyle(.plain)
+            }
         }
+        .accessibilityLabel(Text(action.title))
     }
 
     var body: some View {
@@ -208,12 +211,20 @@ private struct QuickLaunchWidgetEntryView: View {
         }
     }
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var ink: Color { .primary }
+    private var accentInk: Color {
+        if contrast == .increased { return ink }
+        return colorScheme == .dark ? .cyan : Color(red: 0.00, green: 0.26, blue: 0.37)
+    }
+
     private var homeWidgetBackground: some View {
         LinearGradient(
-            colors: [
+            colors: colorScheme == .dark ? [
                 Color(red: 0.08, green: 0.11, blue: 0.19),
                 Color(red: 0.12, green: 0.16, blue: 0.28)
-            ],
+            ] : [.white, Color(red: 0.90, green: 0.95, blue: 1.0)],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
@@ -224,10 +235,10 @@ private struct QuickLaunchWidgetEntryView: View {
             HStack(spacing: 5) {
                 Image(systemName: "sparkles")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(accentInk)
                 Text("夜奔")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(ink.opacity(0.85))
                 Spacer(minLength: 0)
             }
 
@@ -235,29 +246,29 @@ private struct QuickLaunchWidgetEntryView: View {
 
             Image(systemName: entry.action.systemImage)
                 .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(.cyan)
+                .foregroundStyle(accentInk)
                 .frame(width: 44, height: 44)
-                .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(ink.opacity(0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.action.title)
                     .font(.headline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ink)
                     .lineLimit(1)
                 Text(entry.action.subtitle)
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(ink.opacity(0.85))
                     .lineLimit(1)
             }
 
             if entry.snapshot.bookmarkedCount > 0 {
                 Text("收藏 \(entry.snapshot.bookmarkedCount) 条")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.cyan.opacity(0.9))
+                    .foregroundStyle(accentInk.opacity(0.9))
             } else {
                 Text("轻点直达")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.58))
+                    .foregroundStyle(ink.opacity(0.85))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -269,16 +280,16 @@ private struct QuickLaunchWidgetEntryView: View {
 
             if showRecentTitles && !entry.snapshot.recentConversations.isEmpty {
                 HStack(spacing: 8) {
-                    ForEach(QuickEntryAction.allCases) { item in
+                    ForEach(entry.action.gridActions) { item in
                         actionCard(for: item, cornerRadius: 10, highlightOpacity: 0.20, strokeOpacity: 0.45) {
                             VStack(spacing: 4) {
                                 Image(systemName: item.systemImage)
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(accentInk)
                                     .widgetAccentable()
                                 Text(item.shortTitle)
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(ink)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
@@ -312,17 +323,17 @@ private struct QuickLaunchWidgetEntryView: View {
             }
 
             Rectangle()
-                .fill(Color.white.opacity(0.10))
+                .fill(ink.opacity(0.10))
                 .frame(height: 1)
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.cyan.opacity(0.9))
+                        .foregroundStyle(accentInk.opacity(0.9))
                     Text("最近活跃对话")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.82))
+                        .foregroundStyle(ink.opacity(0.82))
                     Spacer(minLength: 0)
                 }
 
@@ -356,17 +367,17 @@ private struct QuickLaunchWidgetEntryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             Rectangle()
-                .fill(Color.white.opacity(0.12))
+                .fill(ink.opacity(0.12))
                 .frame(width: 1)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "text.bubble.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(accentInk)
                     Text("最近对话")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ink)
                         .lineLimit(1)
                     Spacer(minLength: 8)
                     quickActionButton(for: entry.action) {
@@ -377,10 +388,10 @@ private struct QuickLaunchWidgetEntryView: View {
                             Text(entry.action.shortTitle)
                                 .font(.caption2.weight(.semibold))
                         }
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(accentInk)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(.cyan.opacity(0.16), in: Capsule())
+                        .background(accentInk.opacity(0.16), in: Capsule())
                     }
                 }
 
@@ -404,10 +415,10 @@ private struct QuickLaunchWidgetEntryView: View {
         HStack(spacing: 6) {
             Image(systemName: "sparkles")
                 .font(iconFont)
-                .foregroundStyle(.cyan)
+                .foregroundStyle(accentInk)
             Text("夜奔快捷入口")
                 .font(titleFont)
-                .foregroundStyle(.white)
+                .foregroundStyle(ink)
                 .lineLimit(1)
             Spacer(minLength: 8)
             statusBadge
@@ -426,10 +437,10 @@ private struct QuickLaunchWidgetEntryView: View {
     private func statusBadgePill(_ text: Text) -> some View {
         text
             .font(.caption2.weight(.medium))
-            .foregroundStyle(.white.opacity(0.8))
+            .foregroundStyle(ink.opacity(0.8))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(.white.opacity(0.12), in: Capsule())
+            .background(ink.opacity(0.12), in: Capsule())
     }
 
     private func actionCard<Content: View>(
@@ -444,12 +455,12 @@ private struct QuickLaunchWidgetEntryView: View {
         return quickActionButton(for: item) {
             content()
                 .background(
-                    isHighlighted ? .cyan.opacity(highlightOpacity) : .white.opacity(0.09),
+                    isHighlighted ? accentInk.opacity(highlightOpacity) : ink.opacity(0.09),
                     in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(isHighlighted ? .cyan.opacity(strokeOpacity) : inactiveStroke, lineWidth: 1)
+                        .strokeBorder(isHighlighted ? accentInk.opacity(strokeOpacity) : inactiveStroke, lineWidth: 1)
                 )
         }
     }
@@ -457,10 +468,10 @@ private struct QuickLaunchWidgetEntryView: View {
     private func actionIconBadge(_ systemImage: String, iconFont: Font, size: CGFloat, cornerRadius: CGFloat) -> some View {
         Image(systemName: systemImage)
             .font(iconFont)
-            .foregroundStyle(.cyan)
+            .foregroundStyle(accentInk)
             .widgetAccentable()
             .frame(width: size, height: size)
-            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(ink.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
     private func actionGridRow(_ actions: [QuickEntryAction], expandVertically: Bool = true) -> some View {
@@ -472,11 +483,11 @@ private struct QuickLaunchWidgetEntryView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.title)
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(ink)
                                 .lineLimit(1)
                             Text(item.subtitle)
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.68))
+                                .foregroundStyle(ink.opacity(0.85))
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -492,18 +503,18 @@ private struct QuickLaunchWidgetEntryView: View {
     private func extraLargeActionRow(_ actions: [QuickEntryAction]) -> some View {
         HStack(spacing: 10) {
             ForEach(actions) { item in
-                actionCard(for: item, cornerRadius: 14, strokeOpacity: 0.45, inactiveStroke: .white.opacity(0.08)) {
+                actionCard(for: item, cornerRadius: 14, strokeOpacity: 0.45, inactiveStroke: ink.opacity(0.08)) {
                     VStack(alignment: .leading, spacing: 8) {
                         actionIconBadge(item.systemImage, iconFont: .title3.weight(.semibold), size: 34, cornerRadius: 10)
                         Spacer(minLength: 0)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(ink)
                                 .lineLimit(1)
                             Text(item.subtitle)
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.70))
+                                .foregroundStyle(ink.opacity(0.85))
                                 .lineLimit(2)
                         }
                     }
@@ -524,12 +535,12 @@ private struct QuickLaunchWidgetEntryView: View {
                 HStack(spacing: isInline ? 6 : 8) {
                     Image(systemName: item.isPinned ? "pin.fill" : "bubble.left")
                         .font(isInline ? .caption2 : .caption2.weight(.semibold))
-                        .foregroundStyle(isInline || !item.isPinned ? .cyan.opacity(isInline ? 0.85 : 0.82) : .cyan)
+                        .foregroundStyle(isInline || !item.isPinned ? accentInk.opacity(isInline ? 0.85 : 0.82) : accentInk)
                         .frame(width: isInline ? nil : 16)
 
                     Text(item.title)
                         .font(isInline ? .caption : (prominent ? .caption.weight(.semibold) : .caption.weight(.medium)))
-                        .foregroundStyle(.white.opacity(isInline ? 0.9 : 0.92))
+                        .foregroundStyle(ink.opacity(isInline ? 0.9 : 0.92))
                         .lineLimit(1)
                         .privacySensitive()
 
@@ -538,16 +549,16 @@ private struct QuickLaunchWidgetEntryView: View {
                     if !isInline && item.isPinned {
                         Text("置顶")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.cyan)
+                            .foregroundStyle(accentInk)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 2)
-                            .background(.cyan.opacity(0.16), in: Capsule())
+                            .background(accentInk.opacity(0.16), in: Capsule())
                     }
 
                     if showTimestamp {
                         Text(item.updatedAt, style: .relative)
                             .font(.caption2)
-                            .foregroundStyle(.white.opacity(0.54))
+                            .foregroundStyle(ink.opacity(0.85))
                             .lineLimit(1)
                             .multilineTextAlignment(.trailing)
                             .privacySensitive()
@@ -556,13 +567,13 @@ private struct QuickLaunchWidgetEntryView: View {
                     if prominent {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.36))
+                            .foregroundStyle(ink.opacity(0.80))
                     }
                 }
                 .padding(.horizontal, isInline ? 0 : (prominent ? 10 : 9))
                 .padding(.vertical, isInline ? 0 : (prominent ? 8 : 6))
                 .background(
-                    isInline ? .clear : .white.opacity(0.07),
+                    isInline ? .clear : ink.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: prominent ? 10 : 8, style: .continuous)
                 )
             }
@@ -574,7 +585,7 @@ private struct QuickLaunchWidgetEntryView: View {
             HStack(spacing: 6) {
                 Image(systemName: showRecentTitles ? "sparkles.rectangle.stack" : "lock.shield")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(accentInk)
                 Group {
                     if showRecentTitles {
                         Text("暂无近期会话，轻点开启新对话或速记")
@@ -583,7 +594,7 @@ private struct QuickLaunchWidgetEntryView: View {
                     }
                 }
                 .font(.caption2)
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(ink.opacity(0.85))
                 .lineLimit(compact ? 2 : 3)
             }
 
@@ -597,19 +608,19 @@ private struct QuickLaunchWidgetEntryView: View {
                     Text("立即开始新对话")
                         .font(.caption.weight(.semibold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(ink)
                 .padding(.horizontal, 12)
                 .padding(.vertical, compact ? 6 : 8)
-                .background(.cyan.opacity(0.24), in: Capsule())
-                .overlay(Capsule().strokeBorder(.cyan.opacity(0.45), lineWidth: 1))
+                .background(accentInk.opacity(0.24), in: Capsule())
+                .overlay(Capsule().strokeBorder(accentInk.opacity(0.45), lineWidth: 1))
             }
         }
         .padding(compact ? 10 : 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+                .strokeBorder(ink.opacity(0.08), lineWidth: 1)
         )
     }
 }

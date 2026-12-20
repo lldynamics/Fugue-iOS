@@ -94,10 +94,6 @@ extension ComposerBarView {
         .padding(.horizontal, DS.Spacing.md)
     }
 
-    func inlineQuoteRow(_ quoted: String) -> some View {
-        quoteBanner(quoted, inline: true)
-    }
-
     var writingEditor: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.md) {
             VStack(alignment: .leading, spacing: compactWritingEditor ? DS.Spacing.xs : DS.Spacing.md) {
@@ -225,7 +221,7 @@ extension ComposerBarView {
         }
         guard preferences.hardwareKeyboardReturnToSend,
               canSend,
-              !isGenerating || conversation.isGroupMode,
+              !isGenerating,
               !writingFirst || !needsModel else {
             return .ignored
         }
@@ -315,16 +311,7 @@ extension ComposerBarView {
             .dsAnimation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
 
             if isGenerating {
-                HStack(spacing: DS.Spacing.xs) {
-                    composerCircleIconButton(systemName: "stop.circle.fill", foreground: DS.StatusText.error, accessibilityLabel: "停止生成", action: onStop)
-
-                    if conversation.isGroupMode && canSend {
-                        composerCircleIconButton(systemName: "arrow.up.circle.fill", foreground: theme.solidFill, accessibilityLabel: "插话发送") {
-                            speech.stopDictationIfActive()
-                            onSend()
-                        }
-                    }
-                }
+                composerCircleIconButton(systemName: "stop.circle.fill", foreground: DS.StatusText.error, accessibilityLabel: "停止生成", action: onStop)
             } else if !writingFirst || !needsModel {
                 composerCircleIconButton(
                     systemName: "arrow.up.circle.fill",
@@ -426,60 +413,6 @@ extension ComposerBarView {
         .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .padding(.horizontal, DS.Spacing.md)
     }
-    func quotedPreviewBanner(_ quoted: String) -> some View {
-        quoteBanner(quoted, inline: false)
-    }
-
-    private func quoteBanner(_ quoted: String, inline: Bool) -> some View {
-        HStack(spacing: 0) {
-            if let items = draft.quotedMaterials {
-                Button { presentComposerTool(.materials) } label: {
-                    Label("组合引用（\(items.count)）", systemImage: "rectangle.stack")
-                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-                }
-                .accessibilityIdentifier("chatComposer.quotes")
-            } else {
-                ComposerQuotePreview(
-                    quoted: quoted, origin: draft.quoteOrigin,
-                    match: draft.quotePreviewRange, collapsed: draft.hasText
-                )
-            }
-            if let origin = draft.quoteOrigin, let open = onOpenQuoteOrigin {
-                Button { open(origin) } label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                }
-                .buttonStyle(ComposerPressStyle())
-                .accessibilityLabel("查看出处")
-                .accessibilityIdentifier("chatComposer.quote.source")
-            }
-            Button {
-                draft.quotedText = nil
-                draft.save()
-                preferences.triggerSelectionHaptic()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(inline ? .footnote : .caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: DS.TouchTarget.minimum, height: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(ComposerPressStyle())
-            .accessibilityLabel("移除引用")
-        }
-        .padding(.leading, DS.Spacing.md)
-        .padding(.vertical, DS.Spacing.xxs)
-        .overlay(alignment: .leading) {
-            Capsule()
-                .fill(theme.tintColor.opacity(0.7))
-                .frame(width: 3)
-                .padding(.vertical, DS.Spacing.xs)
-                .accessibilityHidden(true)
-        }
-        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-        .padding(.horizontal, inline ? DS.Spacing.xs : DS.Spacing.md)
-        .padding(.top, inline ? DS.Spacing.xxs : 0)
-    }
 
     var draftRecoveryBanner: some View {
         let notice = Label("草稿暂未读取成功", systemImage: "exclamationmark.triangle.fill")
@@ -516,203 +449,8 @@ extension ComposerBarView {
 
     var composerPlaceholder: String {
         if writingFirst { return String(localized: "写下你的问题…") }
-        if conversation.isGroupMode {
-            return isGenerating
-                ? String(localized: "讨论进行中，可直接输入插话打断…")
-                : String(localized: "发消息进群讨论，输入 @ 点名角色…")
-        }
         if conversation.readingVolumeID != nil { return String(localized: "就这段继续提问…") }
         return String(localized: "问点什么，输入 / 用指令")
-    }
-
-    var mentionPopover: some View {
-        let query = (activeMentionQuery ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let matchingMembers = conversation.activeGroupMembers.filter { member in
-            guard !query.isEmpty else { return true }
-            return member.displayLabel.lowercased().contains(query)
-                || member.mentionToken.lowercased().contains(query)
-                || member.name.lowercased().contains(query)
-        }
-        let matchingTargets = availableTargets.filter { target in
-            guard !query.isEmpty else { return true }
-            return target.modelDisplayName.lowercased().contains(query)
-                || target.modelID.lowercased().contains(query)
-                || target.providerName.lowercased().contains(query)
-        }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DS.Spacing.sm) {
-                if conversation.isGroupMode {
-                    if query.isEmpty || "所有人".contains(query) || "all".contains(query) {
-                        mentionPillButton {
-                            draft.insertGroupMention(String(localized: "@所有人 ").trimmingCharacters(in: .whitespacesAndNewlines))
-                        } label: {
-                            Text("📣 所有人")
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-
-                    ForEach(matchingMembers) { member in
-                        mentionPillButton {
-                            draft.insertGroupMention("@\(member.mentionToken)", memberID: member.id)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(member.avatarEmoji)
-                                    .font(.caption)
-                                Text(member.displayLabel)
-                                    .font(.caption.weight(.medium))
-                            }
-                        }
-                    }
-                } else {
-                    ForEach(matchingTargets) { target in
-                        mentionPillButton {
-                            temporaryTarget = target
-                            if let atIndex = draft.text.lastIndex(of: "@") {
-                                draft.text = String(draft.text[..<atIndex])
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(Color(hex: target.accentHex))
-                                    .frame(width: 7, height: 7)
-                                Text(target.modelDisplayName)
-                                    .font(.caption.weight(.medium))
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, DS.Spacing.md)
-        }
-    }
-
-    private func mentionPillButton<Label: View>(
-        action: @escaping () -> Void,
-        @ViewBuilder label: () -> Label
-    ) -> some View {
-        Button(action: action) {
-            label()
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.regularMaterial, in: Capsule())
-                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// Only reorder a known book heading. A draft may contain a bounded excerpt or an
-/// annotation, so never substitute the unbounded original for what will be sent.
-struct ComposerQuoteSummary {
-    let excerpt: String
-    let source: String?
-
-    init(quoted: String, origin: QuoteOrigin?) {
-        if case .book(let citation) = origin {
-            let label = [citation.documentTitle, citation.chapter].filter { !$0.isEmpty }.joined(separator: " · ")
-            let savedHeading = "《\(SavedLibraryItem.quoteHeading(label))》"
-            for (heading, separator) in [(citation.quoteHeading, "\n"), (savedHeading, " ")] {
-                let prefix = heading + separator
-                guard quoted.hasPrefix(prefix) else { continue }
-                let content = quoted.dropFirst(prefix.count).drop(while: \.isWhitespace)
-                if !content.isEmpty {
-                    excerpt = String(content)
-                    source = heading
-                    return
-                }
-            }
-        }
-        excerpt = quoted
-        source = nil
-    }
-
-    var spokenText: String { source.map { excerpt + "\n" + $0 } ?? excerpt }
-
-    /// Start near the search hit, even if preceding paragraphs contain hard line breaks.
-    /// A stale range must never produce text from outside the draft or split a grapheme.
-    func preview(match: NSRange?, compact: Bool) -> AttributedString {
-        func singleLine(_ text: Substring) -> String {
-            String(text.map { $0.isNewline ? " " : $0 })
-        }
-        guard source != nil, let match, match.location >= 0, match.length > 0,
-              match.location <= excerpt.utf16.count, match.length <= excerpt.utf16.count - match.location,
-              let range = Range(match, in: excerpt),
-              let lower = range.lowerBound.samePosition(in: excerpt),
-              let upper = range.upperBound.samePosition(in: excerpt)
-        else { return AttributedString(singleLine(excerpt[...])) }
-        let prefix = excerpt[..<lower].suffix(compact ? 2 : 6)
-        let lead = (prefix.startIndex == excerpt.startIndex ? "" : "…") + singleLine(prefix)
-        let keyword = singleLine(excerpt[lower..<upper])
-        return SearchExcerpt(
-            before: lead, match: keyword, after: singleLine(excerpt[upper...]),
-            highlightTerms: [keyword]
-        ).highlighted
-    }
-}
-
-private struct ComposerQuotePreview: View {
-    let quoted: String
-    let origin: QuoteOrigin?
-    let match: NSRange?
-    let collapsed: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var showingQuote = false
-
-    var body: some View {
-        let summary = ComposerQuoteSummary(quoted: quoted, origin: origin)
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(summary.preview(match: match, compact: collapsed || typeSize.isAccessibilitySize))
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .lineLimit(collapsed && !typeSize.isAccessibilitySize ? 1 : 2)
-                    .accessibilityLabel(Text(verbatim: summary.spokenText))
-                    .accessibilityIdentifier("chatComposer.quote")
-                if let source = summary.source {
-                    Text(verbatim: source)
-                        .font(.caption)
-                        .foregroundStyle(DS.Surface.inkSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture { showingQuote = true }
-
-            Button { showingQuote = true } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.footnote)
-                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(ComposerPressStyle())
-            .accessibilityLabel("查看完整引用")
-            .accessibilityIdentifier("chatComposer.quote.expand")
-        }
-        .sheet(isPresented: $showingQuote) {
-            NavigationStack {
-                ScrollView {
-                    Text(verbatim: quoted)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .accessibilityIdentifier("chatComposer.quote.fullText")
-                }
-                .background(DS.Surface.canvas)
-                .navigationTitle("查看完整引用")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { showingQuote = false }
-                            .accessibilityIdentifier("chatComposer.quote.done")
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
-        }
     }
 }
 

@@ -53,8 +53,10 @@ struct ComposerBarView: View {
     @State var attachmentReview: DraftAttachmentReview?
     @State var composerTool: ComposerTool?
     @State var searchQueryAutoSync = false
-    @State var speech = SpeechService.shared
-    @State var preferences = AppPreferences.shared
+    @Environment(AppEnvironment.self) private var injectedEnvironment: AppEnvironment?
+    private var services: AppEnvironment { injectedEnvironment ?? .shared }
+    var speech: SpeechService { services.speech }
+    var preferences: AppPreferences { services.preferences }
     @State var dictationBaseText = ""
     @State var debouncedEstimateText = ""
     @State var isDropTargeted = false
@@ -64,7 +66,7 @@ struct ComposerBarView: View {
     }
 
     var offersReplySuggestions: Bool {
-        !writingFirst && !conversation.isGroupMode && !isGenerating
+        !writingFirst && !isGenerating
     }
 
     var inlineSuggestions: Bool {

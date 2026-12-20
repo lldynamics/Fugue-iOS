@@ -80,17 +80,15 @@ extension ComposerBarView {
                     }
 
                     if !preferences.simpleDailyMode {
-                        if !conversation.isGroupMode {
-                            drawerTogglePill(
-                                title: String(localized: "工具"),
-                                systemImage: "wrench.and.screwdriver",
-                                isActive: toolsOn
-                            ) {
-                                preferences.triggerSelectionHaptic()
-                                conversation.assistanceSettings.enableAgentTools.toggle()
-                            }
-                            .disabled(isGenerating)
+                        drawerTogglePill(
+                            title: String(localized: "工具"),
+                            systemImage: "wrench.and.screwdriver",
+                            isActive: toolsOn
+                        ) {
+                            preferences.triggerSelectionHaptic()
+                            conversation.assistanceSettings.enableAgentTools.toggle()
                         }
+                        .disabled(isGenerating)
 
                         if conversation.activeBookFriend == nil {
                             drawerTogglePill(

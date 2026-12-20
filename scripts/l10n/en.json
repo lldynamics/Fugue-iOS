@@ -41,7 +41,7 @@
     "NSMicrophoneUsageDescription": "Used for dictation, speaking practice, voice notes, and live conversations. Cloud transcription sends recordings to your configured service. Starting a live call streams microphone audio to your selected OpenAI or Google Gemini service.",
     "NSPhotoLibraryUsageDescription": "Used to choose images to send to AI models for analysis and Q&A.",
     "NSRemindersFullAccessUsageDescription": "Save the meeting tasks you select to Reminders with a link to the original message.",
-    "NSSpeechRecognitionUsageDescription": "Used to transcribe your dictation, English speaking practice, or recorded notes on-device with Apple Speech Recognition (audio stays on your device when offline recognition is supported)."
+    "NSSpeechRecognitionUsageDescription": "Apple Speech Recognition transcribes dictation, English practice and recorded notes on device when available. If on-device recognition is unavailable, audio may be sent to Apple only if you separately enable online recognition."
   },
   "localizable": {
     "\n\n…[OCR 文本较长，已截断至前 %lld 个字符]…": "\n\n...[OCR text truncated to first %lld characters]...",
@@ -63,7 +63,6 @@
     "%@ 的好友记忆": "%@’s Friend Memory",
     "%@ 的思考能力": "%@ reasoning capability",
     "%@ 的识图能力": "%@ vision capability",
-    "%@ 绑定的模型未标记支持识图，图片可能被忽略或导致报错。": "%@ uses a model not marked for vision; images may be ignored or cause an error.",
     "%@ 输入 %@ / 输出 %@ · 每百万 Token": "%@ input %@ / output %@ · per 1M tokens",
     "%@ 输入 %@ / 输出 %@ · 每百万 Token（短上下文）": "%@ input %@ / output %@ per million tokens (short context)",
     "%@的聊天记录": "Chat excerpts from %@",
@@ -117,7 +116,6 @@
     "60 分钟": "60 minutes",
     "7 天": "7 days",
     "8 语种自由场景口语陪练": "8-Language Free Scenario Practice",
-    "@所有人 ": "@all ",
     "A1 · 从零开始": "A1 · Start from scratch",
     "A2 · 基础开口": "A2 · Elementary",
     "AI 动态生成今日微课": "Generate Today's Micro-Lesson",
@@ -782,7 +780,6 @@
     "双模情景实战与日志归档": "Dual-Mode Roleplay & Journal Archive",
     "反方挑刺": "Con Challenger",
     "发出提问后，这里会按顺序列出本会话的问题大纲。": "Your prompts in this chat will appear here as an outline once sent.",
-    "发消息进群讨论，输入 @ 点名角色…": "Message the group — type @ to mention a persona…",
     "发现工具": "Discover Tools",
     "发现工具中…": "Discovering tools…",
     "发画面": "Send Frame",
@@ -1684,7 +1681,6 @@
     "提议保存记忆": "Proposing Memory",
     "提问": "Prompt",
     "提问内容被 Gemini 安全策略拦截（%@），请调整后重试。": "Your prompt was blocked by Gemini's safety policy (%@). Please rephrase and try again.",
-    "插话发送": "Interrupt & Send",
     "握手成功 · %lld ms": "Handshake OK · %lld ms",
     "搜索": "Search",
     "搜索不使用模型 Token 计价，费用请以所选搜索服务商的账单为准。成功结果的来源与返回额度保存在对应回答中。": "Search is billed separately from model tokens. Check the selected search provider's bill for the charge. Sources and any usage credits returned with a successful search are saved with the answer.",
@@ -2371,7 +2367,6 @@
     "点右上角「＋」添加好友。": "Tap + in the top right to add a friend.",
     "点名": "Mention",
     "点名 %@": "Mention %@",
-    "点名群成员": "Mention Group Member",
     "点按发言": "Tap-to-Talk",
     "点按轮流说": "Tap to take turns",
     "版本": "Version",
@@ -2733,7 +2728,6 @@
     "解除限流冷却": "Clear Rate-Limit Cooldown",
     "计价配置": "Pricing",
     "讨论纪要": "Takeaways",
-    "讨论进行中，可直接输入插话打断…": "Discussion live — type to jump in and steer…",
     "记住": "Remember",
     "记录个人备忘": "Saving Personal Note",
     "记录充值后台网址、令牌分组说明或到期时间…": "Record billing console URL, token group notes, or expiration date…",
@@ -3311,9 +3305,7 @@
     "默认：tts-1": "Default: tts-1",
     "默认：whisper-1": "Default: whisper-1",
     "（来源：%@）": " (Source: %@)",
-    "，": ", ",
-    "📣 @所有人": "📣 @all",
-    "📣 所有人": "📣 Everyone"
+    "，": ", "
   },
   "plurals": {
     "缺少用量或单价：%lld 次（不按零费用计算）": {

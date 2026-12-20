@@ -672,22 +672,6 @@ final class ChatDraftState {
         try appendMaterial(item)
     }
 
-    func insertGroupMention(_ token: String, memberID: UUID? = nil) {
-        var prefix = text
-        if let atIndex = prefix.lastIndex(of: "@") {
-            let tail = prefix[prefix.index(after: atIndex)...]
-            if !tail.contains(where: \.isWhitespace) && !tail.contains("@") {
-                prefix = String(prefix[..<atIndex])
-            }
-        }
-        if let last = prefix.last, !last.isWhitespace {
-            prefix.append(" ")
-        }
-        text = prefix + token + " "
-        pickedMentions.append(.init(offset: prefix.utf16.count, token: token, memberID: memberID))
-        save()
-    }
-
     func scheduleAutosave(delayMilliseconds: Int = 450) {
         autosaveTask?.cancel()
         guard isLoaded, !isDeleted else { return }

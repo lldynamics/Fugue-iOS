@@ -8,7 +8,7 @@
     "NSMicrophoneUsageDescription": "用于听写、英语陪练、会议录音和实时语音。你选择云端转写时，录音会发送给配置的转写服务。开始实时通话时，麦克风音频会发送给所选的 OpenAI 或 Google Gemini 服务。",
     "NSPhotoLibraryUsageDescription": "用于选择图片发送给 AI 模型进行识图与问答",
     "NSRemindersFullAccessUsageDescription": "用于将你勾选的会议待办存入提醒事项，并附上返回会议原文的链接。",
-    "NSSpeechRecognitionUsageDescription": "用于在设备本地使用 Apple 语音识别将你的口述、英语口语练习或会议录音转换为文字（支持离线本地识别时不会上传音频）。"
+    "NSSpeechRecognitionUsageDescription": "用于将口述、英语口语练习和会议录音转成文字。优先在设备上识别。若设备不支持离线识别，仅在你单独允许联网识别后，音频才会发送给 Apple 处理。"
   },
   "appShortcuts": {
     "用 ${applicationName} 运行任务组": [

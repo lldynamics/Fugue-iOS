@@ -280,8 +280,8 @@ extension ChatDetailView {
     }
 
     func toggleSpeechWithOptionalCloud(for msg: ChatMessage) {
-        if SpeechService.shared.speakingMessageID == msg.id {
-            SpeechService.shared.stopSpeaking()
+        if appEnvironment.speech.speakingMessageID == msg.id {
+            appEnvironment.speech.stopSpeaking()
             return
         }
         guard !SpeechService.cleanForSpeech(msg.content).isEmpty else { return }
@@ -315,7 +315,7 @@ extension ChatDetailView {
             } else {
                 cloudSynthesizer = nil
             }
-            SpeechService.shared.toggleSpeaking(
+            appEnvironment.speech.toggleSpeaking(
                 messageID: messageID, text: messageContent, personaID: personaID, cloudSynthesizer: cloudSynthesizer
             )
         }
@@ -377,7 +377,7 @@ extension ChatDetailView {
         case .sent:
             isPinnedToBottom = true
             if let usedTarget {
-                AppPreferences.shared.recordRecentModel(usedTarget)
+                preferences.recordRecentModel(usedTarget)
             }
             guard clearDraft else { return }
             draft.text = ""

@@ -29,7 +29,7 @@ extension ChatDetailView {
         let limits = TurnReviewSettings(conversation, preferences: preferences)
         let budget = prompt.action == .send ? requestOptions.budget : nil
         let validate = {
-            guard ChatExecutionUtilities.isAlive(conversation), !AppLockController.shared.effectiveIsLocked(),
+            guard ChatExecutionUtilities.isAlive(conversation), !appEnvironment.lockController.effectiveIsLocked(),
                   settings == conversation.assistanceSettingsData,
                   limits == TurnReviewSettings(conversation, preferences: preferences),
                   prompt.action != .send || budget == requestOptions.budget,
