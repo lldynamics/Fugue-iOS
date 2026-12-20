@@ -68,6 +68,24 @@ struct LibraryOverview: Sendable {
 
 extension SavedLibrarySnapshot {
     @concurrent
+    static func existingBookIDs(for snapshot: Self, in container: ModelContainer) async throws -> Set<UUID> {
+        let cited = Set(snapshot.items.compactMap { item -> UUID? in
+            if case .book(let citation) = item.origin { return citation.volumeID }
+            return nil
+        })
+        guard !cited.isEmpty else { return [] }
+        let context = ModelContext(container)
+        var books = FetchDescriptor<BookVolume>()
+        books.propertiesToFetch = [\.id]
+        var result = Set<UUID>()
+        try context.enumerate(books, batchSize: 128) { book in
+            try Task.checkCancellation()
+            if cited.contains(book.id) { result.insert(book.id) }
+        }
+        return result
+    }
+
+    @concurrent
     static func load(container: ModelContainer) async throws -> Self {
         let context = ModelContext(container)
         var items = [SavedLibraryItem]()

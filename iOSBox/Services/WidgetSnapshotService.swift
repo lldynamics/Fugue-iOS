@@ -77,7 +77,21 @@ final class WidgetSnapshotService {
         guard PersistenceController.canCommitUserData(in: context) else { return }
         guard context.container.configurations.allSatisfy({ !$0.isStoredInMemoryOnly }) else { return }
 
-        let conversations = (try? context.fetch(FetchDescriptor<Conversation>())) ?? []
+        var recent = FetchDescriptor<Conversation>(
+            predicate: #Predicate { $0.messageCount > 0 },
+            sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
+        )
+        recent.fetchLimit = 5
+        var conversations: [Conversation] = []
+        if showsRecentTitles {
+            recent.predicate = #Predicate { $0.isPinned && $0.messageCount > 0 }
+            conversations = (try? context.fetch(recent)) ?? []
+            if conversations.count < 5 {
+                recent.predicate = #Predicate { !$0.isPinned && $0.messageCount > 0 }
+                recent.fetchLimit = 5 - conversations.count
+                conversations += (try? context.fetch(recent)) ?? []
+            }
+        }
         let providers = (try? context.fetch(FetchDescriptor<ProviderConfig>())) ?? []
         let bookmarkedCount: Int
         if let suppliedBookmarkedCount {

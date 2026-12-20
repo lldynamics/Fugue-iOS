@@ -153,7 +153,7 @@ enum LegacyStoreMigration {
     /// Every saved batch is its own checkpoint, including after an interrupted bridge migration.
     /// Never rewrite the original metadata or advance the conversation's modification date.
     static func populateBookmarkDates(in container: ModelContainer) throws {
-        var missing = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.isBookmarked && $0.bookmarkSortDate == nil })
+        var missing = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.isBookmarked && !$0.isContextDivider && $0.bookmarkSortDate == nil })
         missing.fetchLimit = 128
         missing.includePendingChanges = false
         while try autoreleasepool(invoking: {

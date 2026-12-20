@@ -153,10 +153,9 @@ actor SearchModelDriver {
             try await index.removeIndexedConversation(conversationID)
             return
         }
-        let keys = Array(ids)
-        let messages = keys.isEmpty ? [] : try modelContext.fetch(
+        let messages = try fetchBatches(Array(ids)) { keys in
             FetchDescriptor<ChatMessage>(predicate: #Predicate { keys.contains($0.id) })
-        ).filter { $0.conversation?.id == conversationID }
+        }.filter { $0.conversation?.id == conversationID }
         let knownTree = try await index.indexedConversationUsesTree(conversationID)
         let usesTree = chat.activeLeafMessageID != nil || messages.contains { $0.parentMessageID != nil }
             || (knownTree ?? ConversationTree.usesTree(chat))
@@ -264,6 +263,16 @@ actor SearchModelDriver {
         }
     }
 
+    private func fetchBatches<Row: PersistentModel>(_ ids: [UUID], descriptor: ([UUID]) -> FetchDescriptor<Row>) throws -> [Row] {
+        var result = [Row]()
+        for start in stride(from: 0, to: ids.count, by: 256) {
+            try Task.checkCancellation()
+            let batch = Array(ids[start..<min(start + 256, ids.count)])
+            result.append(contentsOf: try modelContext.fetch(descriptor(batch)))
+        }
+        return result
+    }
+
     func hydrateTopHits(
         conversationIDs: [UUID],
         messageIDs: [UUID],
@@ -273,9 +282,9 @@ actor SearchModelDriver {
         var convUpdatedAt: [UUID: Date] = [:]
         if !conversationIDs.isEmpty && modelContainer.schema.entities.contains(where: { $0.name == "Conversation" }) {
             let uniqueConvIDs = Array(Set(conversationIDs))
-            let chats = try modelContext.fetch(
-                FetchDescriptor<Conversation>(predicate: #Predicate { uniqueConvIDs.contains($0.id) })
-            )
+            let chats = try fetchBatches(uniqueConvIDs) { keys in
+                FetchDescriptor<Conversation>(predicate: #Predicate { keys.contains($0.id) })
+            }
             for chat in chats {
                 convUpdatedAt[chat.id] = chat.updatedAt
             }
@@ -284,9 +293,9 @@ actor SearchModelDriver {
         var messagesByID: [UUID: TopHitHydrationResult.MessagePayload] = [:]
         if !messageIDs.isEmpty && modelContainer.schema.entities.contains(where: { $0.name == "ChatMessage" }) {
             let uniqueMsgIDs = Array(Set(messageIDs))
-            let messages = try modelContext.fetch(
-                FetchDescriptor<ChatMessage>(predicate: #Predicate { uniqueMsgIDs.contains($0.id) })
-            )
+            let messages = try fetchBatches(uniqueMsgIDs) { keys in
+                FetchDescriptor<ChatMessage>(predicate: #Predicate { keys.contains($0.id) })
+            }
             for msg in messages {
                 let attachmentNames = AttachmentSearchMetadataCache.shared.joinedFileNames(
                     for: msg.id,
@@ -305,9 +314,9 @@ actor SearchModelDriver {
         var chapterTexts: [String: String] = [:]
         if !bookChapters.isEmpty && modelContainer.schema.entities.contains(where: { $0.name == "BookVolume" }) {
             let uniqueVolIDs = Array(Set(bookChapters.map(\.volumeID)))
-            let volumes = try modelContext.fetch(
-                FetchDescriptor<BookVolume>(predicate: #Predicate { uniqueVolIDs.contains($0.id) })
-            )
+            let volumes = try fetchBatches(uniqueVolIDs) { keys in
+                FetchDescriptor<BookVolume>(predicate: #Predicate { keys.contains($0.id) })
+            }
             let byID = Dictionary(uniqueKeysWithValues: volumes.map { ($0.id, $0) })
             for pair in bookChapters {
                 let key = "\(pair.volumeID.uuidString):\(pair.chapterIndex)"

@@ -67,13 +67,23 @@ struct MessagePresenceChange: Codable, Equatable {
 private struct StoredConversationSettings: Codable {
     var settings = AssistanceSettings()
     var backupState = ConversationBackupState()
+    var canRewrite = true
 
-    private enum CodingKeys: String, CodingKey { case backupState }
+    private enum CodingKeys: String, CodingKey { case backupState, groupMembers, bookFriend, project }
     init() {}
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        settings = (try? AssistanceSettings(from: decoder)) ?? AssistanceSettings()
-        backupState = (try? container.decodeIfPresent(ConversationBackupState.self, forKey: .backupState)) ?? .init()
+        settings = try AssistanceSettings(from: decoder)
+        do {
+            backupState = try container.decodeIfPresent(ConversationBackupState.self, forKey: .backupState) ?? .init()
+            // The portable decoder tolerates missing or malformed members. Never persist
+            // its lossy fallback over a locally stored project or conversation roster.
+            if let members = try container.decodeIfPresent([GroupMember].self, forKey: .groupMembers) {
+                canRewrite = members.count == settings.groupMembers.count
+            }
+            if settings.bookFriend == nil { _ = try container.decodeIfPresent(BookFriend.self, forKey: .bookFriend) }
+            if settings.project == nil { _ = try container.decodeIfPresent(ChatProject.self, forKey: .project) }
+        } catch { canRewrite = false }
     }
     func encode(to encoder: Encoder) throws {
         try settings.encode(to: encoder)
@@ -197,14 +207,16 @@ final class Conversation {
             if let cached = cachedSettingsDecoded, cachedSettingsSource == raw {
                 return cached
             }
-            let decoded = (try? JSONDecoder().decode(StoredConversationSettings.self, from: raw)) ?? StoredConversationSettings()
+            var decoded = StoredConversationSettings()
+            do { decoded = try JSONDecoder().decode(StoredConversationSettings.self, from: raw) }
+            catch { decoded.canRewrite = false }
             cachedSettingsSource = raw
             cachedSettingsDecoded = decoded
             return decoded
         }
         set {
-            guard let encoded = try? JSONEncoder().encode(newValue) else {
-                FugueLog.persistence.error("Failed to encode conversation settings; preserving existing blob")
+            guard storedSettings.canRewrite, let encoded = try? JSONEncoder().encode(newValue) else {
+                FugueLog.persistence.error("Failed to decode or encode conversation settings; preserving existing blob")
                 return
             }
             assistanceSettingsData = encoded
@@ -357,7 +369,7 @@ final class Conversation {
             return decoded
         }
         set {
-            let encoded = (try? JSONEncoder().encode(newValue)) ?? Data()
+            guard let encoded = try? JSONEncoder().encode(newValue) else { return }
             primaryTargetData = encoded
             cachedPrimarySource = encoded
             cachedPrimaryDecoded = newValue
@@ -377,7 +389,7 @@ final class Conversation {
             return decoded
         }
         set {
-            let encoded = (try? JSONEncoder().encode(newValue)) ?? Data()
+            guard let encoded = try? JSONEncoder().encode(newValue) else { return }
             arenaTargetsData = encoded
             cachedArenaSource = encoded
             cachedArenaDecoded = newValue

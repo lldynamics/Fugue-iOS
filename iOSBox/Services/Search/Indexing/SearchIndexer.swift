@@ -12,6 +12,32 @@ actor SearchIndexer {
     private let index: SearchIndexRuntime
     private var container: ModelContainer?
     private var needsRepair = false
+    private var repairDelay = 1
+    private var retry: Task<Void, Never>?
+
+    private func repaired() {
+        retry?.cancel()
+        retry = nil
+        needsRepair = false
+        repairDelay = 1
+    }
+
+    private func scheduleRepair() {
+        needsRepair = true
+        guard retry == nil else { return }
+        let delay = repairDelay
+        repairDelay = min(60, delay * 2)
+        retry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            await self?.retryRepair()
+        }
+    }
+
+    private func retryRepair() async {
+        retry = nil
+        if needsRepair { await coalescer.scheduleFullRebuild() }
+    }
+
     private var handlerConfigured = false
 
     init(index: SearchIndexRuntime = .shared) {
@@ -96,7 +122,7 @@ actor SearchIndexer {
             let driver = SearchModelDriver(modelContainer: container)
             try await driver.fullSync(into: overrideIndex, includeConversations: true, includeBooks: true,
                                       force: needsRepair, readyKey: isInMemory ? nil : Self.bootstrapStateKey)
-            needsRepair = false
+            repaired()
         }
     }
 
@@ -105,9 +131,10 @@ actor SearchIndexer {
         let driver = SearchModelDriver(modelContainer: container)
         do {
             if batch.fullRebuild || needsRepair {
+                guard retry == nil else { return } // The next full pass reads all committed changes.
                 try await driver.fullSync(into: index, includeConversations: true, includeBooks: true,
                                           force: needsRepair, readyKey: Self.bootstrapStateKey)
-                needsRepair = false
+                repaired()
                 return
             }
             for id in batch.removedConversations { try await index.removeIndexedConversation(id) }
@@ -118,7 +145,7 @@ actor SearchIndexer {
             }
             for id in batch.dirtyBooks { try await driver.extractAndIndexBook(id: id, into: index) }
         } catch {
-            needsRepair = true
+            scheduleRepair()
             try? await index.setStateValue("0", forKey: Self.bootstrapStateKey)
         }
     }

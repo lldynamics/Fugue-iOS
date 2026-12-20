@@ -211,7 +211,7 @@ struct SavedLibraryView: View {
     var search: LibrarySearchActions?
 
     @Environment(\.modelContext) private var context
-    @Query private var books: [BookVolume]
+    @State private var bookIDs: Set<UUID> = []
     @State private var version = 0
     @State private var snapshot: SavedLibrarySnapshot?
     @State private var failed = false
@@ -219,23 +219,25 @@ struct SavedLibraryView: View {
 
     var body: some View {
         NavigationStack {
-            SavedLibraryContents(snapshot: snapshot ?? SavedLibrarySnapshot([]), bookIDs: Set(books.lazy.map(\.id)),
+            SavedLibraryContents(snapshot: snapshot ?? SavedLibrarySnapshot([]), bookIDs: bookIDs,
                                  onOpenMessage: onOpenMessage, onQuote: onQuote, search: search,
                                  loadingSaved: snapshot == nil && !failed,
                                  retryLoading: failed ? { version &+= 1 } : nil,
                                  savedUsage: { useSaved = $0 })
         }
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
-            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation"], in: context.container) {
+            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation", "BookVolume"], in: context.container) {
                 version &+= 1
             }
         }
         .task(id: useSaved ? version : nil) {
-            guard useSaved else { snapshot = nil; return }
+            guard useSaved else { snapshot = nil; bookIDs = []; return }
             failed = false
             do {
                 let next = try await SavedLibrarySnapshot.load(container: context.container)
+                let ids = try await SavedLibrarySnapshot.existingBookIDs(for: next, in: context.container)
                 try Task.checkCancellation()
+                bookIDs = ids
                 snapshot = next
             } catch where !Task.isCancelled {
                 snapshot = nil

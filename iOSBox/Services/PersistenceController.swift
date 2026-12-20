@@ -239,8 +239,9 @@ enum PersistenceController {
             )
         }
 
+        let indexURL = SearchIndexRuntime.defaultDatabaseURL()
         do {
-            try restoreInterruptedArchive(at: configuration.url)
+            try restoreInterruptedArchive(at: configuration.url, indexURL: indexURL)
         } catch {
             return fallbackRecoveryResult(schema: schema, notice: error.localizedDescription)
         }
@@ -274,7 +275,8 @@ enum PersistenceController {
         // If backup fails, never overwrite the unarchived user database.
         let backupFolder: URL
         do {
-            backupFolder = try backupStoreFiles(at: configuration.url)
+            guard let indexURL else { throw CocoaError(.fileNoSuchFile) }
+            backupFolder = try backupStoreFiles(at: configuration.url, indexURL: indexURL)
         } catch let partial as IncompleteArchive {
             return fallbackRecoveryResult(schema: schema, notice: partial.localizedDescription)
         } catch {
@@ -292,10 +294,7 @@ enum PersistenceController {
             DataSeeder.resetSeedFlagsForRebuiltStore(in: defaults)
             resetSyncAfterStoreRebuild(in: defaults)
             defaults.set(notice, forKey: pendingRebuildNoticeKey)
-            Task {
-                try? await SearchIndexRuntime.shared.resetAll()
-                await SearchIndexer.shared.attach(container: container)
-            }
+            Task { await SearchIndexer.shared.attach(container: container) }
             return Result(container: container, startupNotice: notice)
         } catch {
             logger.fault("Failed to recreate store: \(String(describing: error), privacy: .public)")
@@ -344,9 +343,17 @@ enum PersistenceController {
         store.deletingLastPathComponent().appendingPathComponent(".\(store.lastPathComponent).archive-in-progress")
     }
 
+    private static func indexFiles(at index: URL?) -> [URL] {
+        guard let index else { return [] }
+        return ["", "-wal", "-shm", "-journal"].map {
+            index.deletingLastPathComponent().appendingPathComponent(index.lastPathComponent + $0)
+        }
+    }
+
     /// A marker is written before moving anything so a restart cannot create a blank database
     /// alongside a WAL or external storage left behind by an interrupted rollback.
-    static func restoreInterruptedArchive(at store: URL, move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)) throws {
+    static func restoreInterruptedArchive(at store: URL, indexURL: URL? = nil,
+                                          move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)) throws {
         let fm = FileManager.default
         let marker = archiveMarker(for: store)
         let name: String
@@ -359,8 +366,11 @@ enum PersistenceController {
         let folder = store.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true)
         do {
             let files = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            let indexPaths = indexFiles(at: indexURL)
             for file in files {
-                try move(file, store.deletingLastPathComponent().appendingPathComponent(file.lastPathComponent))
+                let target = indexPaths.first { $0.lastPathComponent == file.lastPathComponent }
+                    ?? store.deletingLastPathComponent().appendingPathComponent(file.lastPathComponent)
+                try move(file, target)
             }
             try fm.removeItem(at: marker)
             try? fm.removeItem(at: folder) // All archived files have been restored.
@@ -369,14 +379,18 @@ enum PersistenceController {
         }
     }
 
-    static func backupStoreFiles(at storeURL: URL, move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)) throws -> URL {
+    static func backupStoreFiles(at storeURL: URL, indexURL: URL? = nil,
+                                 move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)) throws -> URL {
         let fm = FileManager.default
-        try restoreInterruptedArchive(at: storeURL, move: move)
+        try restoreInterruptedArchive(at: storeURL, indexURL: indexURL, move: move)
         let directory = storeURL.deletingLastPathComponent()
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let folder = directory.appendingPathComponent("StoreBackup-\(stamp)-\(UUID().uuidString)", isDirectory: true)
         let name = storeURL.lastPathComponent
         let candidates = [name, name + "-wal", name + "-shm", name + "-journal", ".\(storeURL.deletingPathExtension().lastPathComponent)_SUPPORT"]
+        // Move the old FTS/RAG store under the same rollback marker before opening a
+        // replacement SwiftData database. A deferred reset could race the first query.
+        let indexes = indexFiles(at: indexURL)
         let present = Set(try fm.contentsOfDirectory(atPath: directory.path))
         guard present.contains(name) else { throw CocoaError(.fileReadNoSuchFile) }
         try fm.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -391,10 +405,19 @@ enum PersistenceController {
             for candidate in candidates where present.contains(candidate) {
                 try move(directory.appendingPathComponent(candidate), folder.appendingPathComponent(candidate))
             }
+            // The index may be in app-local Application Support while SwiftData uses an App Group.
+            for index in indexes {
+                do {
+                    _ = try fm.attributesOfItem(atPath: index.path)
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                    continue
+                }
+                try move(index, folder.appendingPathComponent(index.lastPathComponent))
+            }
             try fm.removeItem(at: marker)
             return folder
         } catch {
-            try restoreInterruptedArchive(at: storeURL, move: move)
+            try restoreInterruptedArchive(at: storeURL, indexURL: indexURL, move: move)
             throw error
         }
     }

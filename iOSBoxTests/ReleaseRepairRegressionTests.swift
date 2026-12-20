@@ -18,6 +18,30 @@ final class ReleaseRepairRegressionTests: XCTestCase {
         return url
     }
 
+    func testStoreRebuildQuarantinesIndexOrRollsBackTogether() throws {
+        let dir = try directory()
+        try verifyIndexArchive(storeDirectory: dir, indexDirectory: dir)
+        try verifyIndexArchive(storeDirectory: directory(), indexDirectory: directory())
+    }
+
+    private func verifyIndexArchive(storeDirectory dir: URL, indexDirectory: URL) throws {
+        let fm = FileManager.default
+        let store = dir.appendingPathComponent("default.store")
+        let index = indexDirectory.appendingPathComponent("test-index.sqlite")
+        let wal = indexDirectory.appendingPathComponent("test-index.sqlite-wal")
+        for url in [store, index, wal] { try Data("fixture".utf8).write(to: url) }
+        XCTAssertThrowsError(try PersistenceController.backupStoreFiles(at: store, indexURL: index) { from, to in
+            if from == wal { throw CocoaError(.fileWriteNoPermission) }
+            try fm.moveItem(at: from, to: to)
+        })
+        for url in [store, index, wal] { XCTAssertTrue(fm.fileExists(atPath: url.path)) }
+        let archived = try PersistenceController.backupStoreFiles(at: store, indexURL: index)
+        for url in [store, index, wal] {
+            XCTAssertFalse(fm.fileExists(atPath: url.path))
+            XCTAssertTrue(fm.fileExists(atPath: archived.appendingPathComponent(url.lastPathComponent).path))
+        }
+    }
+
     func testPartialArchiveAndFailedRollbackRetainTheDatabaseAcrossRestart() throws {
         let fm = FileManager.default, dir = try directory()
         let main = dir.appendingPathComponent("default.store")

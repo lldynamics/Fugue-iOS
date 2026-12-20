@@ -129,14 +129,16 @@ final class ChatMessage {
             if let cached = cachedAttachmentsDecoded, cachedAttachmentsSource == raw {
                 return cached
             }
-            let decoded = (try? JSONDecoder().decode([MessageAttachment].self, from: raw)) ?? []
+            guard let decoded = try? JSONDecoder().decode([MessageAttachment].self, from: raw) else { return [] }
             cachedAttachmentsSource = raw
             cachedAttachmentsDecoded = decoded
             return decoded
         }
         set {
             let externalized = newValue.map { (try? $0.externalized(into: CASBlobStore.shared)) ?? $0 }
-            let encoded = externalized.isEmpty ? Data() : ((try? JSONEncoder().encode(externalized)) ?? Data())
+            if !attachmentsData.isEmpty, cachedAttachmentsSource != attachmentsData,
+               (try? JSONDecoder().decode([MessageAttachment].self, from: attachmentsData)) == nil { return }
+            guard let encoded = externalized.isEmpty ? Data() : try? JSONEncoder().encode(externalized) else { return }
             attachmentsData = encoded
             attachmentCount = externalized.count
             cachedAttachmentsSource = encoded
@@ -181,12 +183,17 @@ final class ChatMessage {
             if let cached = cachedMetadataDecoded, cachedMetadataSource == raw {
                 return cached
             }
-            let decoded = (try? JSONDecoder().decode(AssistanceMetadata.self, from: raw)) ?? AssistanceMetadata()
+            guard let decoded = try? JSONDecoder().decode(AssistanceMetadata.self, from: raw) else { return AssistanceMetadata() }
             cachedMetadataSource = raw
             cachedMetadataDecoded = decoded
             return decoded
         }
         set {
+            if let raw = assistanceMetadataData, !raw.isEmpty, cachedMetadataSource != raw,
+               (try? JSONDecoder().decode(AssistanceMetadata.self, from: raw)) == nil {
+                FugueLog.persistence.error("Preserving unreadable message metadata")
+                return
+            }
             guard let encoded = try? JSONEncoder().encode(newValue) else {
                 FugueLog.persistence.error("Failed to encode message metadata; preserving existing blob")
                 return

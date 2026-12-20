@@ -358,7 +358,7 @@ struct iOSBoxApp: App {
                 }
             }
         }
-        .onChange(of: AppPreferences.shared.appLockEnabled, initial: true) { _, lockEnabled in
+        .onChange(of: AppPreferences.shared.appLockEnabled, initial: true) { previous, lockEnabled in
             SceneWindowCoordinator.shared.refreshAllWindowTitles()
             #if DEBUG && targetEnvironment(simulator)
             if testingPicker || testingWorkspaces { return }
@@ -370,7 +370,8 @@ struct iOSBoxApp: App {
                 in: PersistenceController.canCommitUserData(in: context) ? context : nil
             )
             LiveActivityCoordinator.shared.handleAppLockChange(lockEnabled: lockEnabled)
-            if PersistenceController.canCommitUserData(in: context) {
+            // MainTabView publishes the unlocked initial snapshot. Always redact on lock.
+            if (lockEnabled || previous != lockEnabled), PersistenceController.canCommitUserData(in: context) {
                 WidgetSnapshotService.shared.sync(context: context, forceReload: true)
             }
         }

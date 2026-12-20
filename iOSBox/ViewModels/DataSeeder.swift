@@ -15,18 +15,26 @@ enum DataSeeder {
 
     nonisolated static func hasSeededInstallation(_ defaults: UserDefaults) -> Bool { defaults.bool(forKey: presetsSeededKey) }
 
+    private static weak var seededContainer: ModelContainer?
+
     static func seedIfNeeded(context: ModelContext) {
+        guard seededContainer !== context.container || !hasSeededInstallation(.standard) else { return }
         let canPersistFlags = PersistenceController.canCommitUserData(in: context)
         // Provider templates live in the setup picker. Accounts are created by the user.
         // Move credentials saved in plaintext custom headers (pre-secret-header data) into the Keychain.
-        for provider in (try? context.fetch(FetchDescriptor<ProviderConfig>())) ?? [] {
-            provider.moveSensitiveHeadersToKeychain()
-            updateStarterModels(in: provider)
-        }
         do {
-            try context.save()
+            var needsKeychainRetry = false
+            for provider in try context.fetch(FetchDescriptor<ProviderConfig>()) {
+                provider.moveSensitiveHeadersToKeychain()
+                if provider.customHeaders.contains(where: { !$0.isSecret && !$0.value.isEmpty && CustomHeader.looksSensitive($0.key) }) {
+                    needsKeychainRetry = true
+                }
+                updateStarterModels(in: provider)
+            }
+            if context.hasChanges { try context.save() }
             if canPersistFlags {
                 UserDefaults.standard.set(true, forKey: presetsSeededKey)
+                if !needsKeychainRetry { seededContainer = context.container }
             }
         } catch {
             context.rollback()
