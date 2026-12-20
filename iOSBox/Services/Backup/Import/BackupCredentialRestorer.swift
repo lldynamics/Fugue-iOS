@@ -166,7 +166,11 @@ enum BackupCredentialRestorer {
            !WebSearchClient.sameSearXNGDestination(payload.searxngBaseURL, WebSearchClient.searxngBaseURL()) {
             summary.credentialConflicts.append(String(localized: "SearXNG 令牌目标未确认"))
         }
-        WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets, sourceSearXNG: payload.searxngBaseURL)
+        let searchWrites = WebSearchClient.restoreExtraSearchSecrets(
+            payload.extraSearchSecrets, sourceSearXNG: payload.searxngBaseURL, restoreSecret: restoreSecret
+        )
+        summary.confirmedCredentials += searchWrites.confirmed
+        summary.failedCredentialWrites += searchWrites.failed
         // Remote destinations require local configuration; a backup must not silently
         // pair an imported address with a credential already present on this device.
         if isPersistent {

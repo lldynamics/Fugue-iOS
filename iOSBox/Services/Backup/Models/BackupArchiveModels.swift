@@ -23,6 +23,7 @@ struct BackupArchive: Codable {
     var personaProfiles: [GroupMember]? = nil
     var shelfPositions: [ShelfReadingState.Position]? = nil
     var tombstones: [SyncTombstone]? = nil
+    var restorations: [SyncRestoration]? = nil
     var englishCoach: CoachPersistedState? = nil
     var annotations: [ReadingAnnotation.Snapshot]? = nil
     var workspaceDocuments: [WorkDocument]? = nil
@@ -35,6 +36,20 @@ struct BackupArchive: Codable {
 }
 
 extension BackupArchive {
+    /// Partial snapshots must not clear a deletion without carrying the restored entity.
+    func restorationsWithContent(_ events: [SyncRestoration]) -> [SyncRestoration] {
+        guard !events.isEmpty else { return [] }
+        var present = Set<SyncTombstoneKey>()
+        for item in conversations { present.insert(.init(kind: .conversation, id: item.id)) }
+        for item in providers { present.insert(.init(kind: .provider, id: item.id)) }
+        for item in presets { present.insert(.init(kind: .preset, id: item.id)) }
+        for item in memories ?? [] { present.insert(.init(kind: .memory, id: item.id)) }
+        for item in books ?? [] { present.insert(.init(kind: .book, id: item.id)) }
+        for item in personaProfiles ?? [] { present.insert(.init(kind: .personaProfile, id: item.id)) }
+        for item in annotations ?? [] { present.insert(.init(kind: .readingAnnotation, id: item.id)) }
+        return events.filter { present.contains($0.key) }
+    }
+
     /// Public exports cannot determine whether a feed path itself grants access.
     mutating func removePrivateSubscriptionURLs() {
         // MCP endpoints can carry secrets in arbitrary path segments or query strings.

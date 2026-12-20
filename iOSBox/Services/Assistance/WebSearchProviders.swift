@@ -179,16 +179,25 @@ enum WebSearchClient {
         return allowed
     }
 
+    @discardableResult
     static func restoreExtraSearchSecrets(_ secrets: [String: String]?, sourceSearXNG: String? = nil,
-                                          keychain: KeychainService = .shared, defaults: UserDefaults = .standard) {
+                                          keychain: KeychainService = .shared, defaults: UserDefaults = .standard) -> (confirmed: Int, failed: Int) {
+        restoreExtraSearchSecrets(secrets, sourceSearXNG: sourceSearXNG, defaults: defaults,
+                                  restoreSecret: keychain.restoreSecretIfMissing)
+    }
+
+    static func restoreExtraSearchSecrets(_ secrets: [String: String]?, sourceSearXNG: String?,
+                                          defaults: UserDefaults = .standard,
+                                          restoreSecret: (String, String) -> Bool) -> (confirmed: Int, failed: Int) {
         let secrets = restorableExtraSearchSecrets(secrets, sourceSearXNG: sourceSearXNG,
                                                    localSearXNG: searxngBaseURL(defaults: defaults))
-        guard !secrets.isEmpty else { return }
+        var confirmed = 0, failed = 0
         for engine in WebSearchEngine.allCases where engine != .tavily {
             guard let raw = secrets[engine.rawValue]?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else { continue }
-            _ = keychain.restoreSecretIfMissing(raw, account: engine.keychainAccount)
+            if restoreSecret(raw, engine.keychainAccount) { confirmed += 1 } else { failed += 1 }
         }
+        return (confirmed, failed)
     }
 
     /// HTTPS is required except for a server on this device's loopback interface.

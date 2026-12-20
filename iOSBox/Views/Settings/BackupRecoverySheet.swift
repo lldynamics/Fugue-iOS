@@ -3,13 +3,16 @@ import SwiftData
 import SwiftUI
 
 enum BackupDataGroup: String, CaseIterable, Identifiable {
-    case conversations, books, people, memories, friendMemories, providers, requests, english, credentials, drafts, modelEvaluations
+    case conversations, books, workspaceDocuments, standaloneProjects, mcpServers, people, memories, friendMemories, providers, requests, english, credentials, drafts, modelEvaluations
     var id: Self { self }
 
     var title: LocalizedStringKey {
         switch self {
         case .conversations: "对话与消息"
         case .books: "书架、进度与摘录"
+        case .workspaceDocuments: "工作区文档与版本"
+        case .standaloneProjects: "独立项目"
+        case .mcpServers: "MCP 服务器"
         case .people: "助手与人物档案"
         case .memories: "个人长期记忆"
         case .friendMemories: "好友记忆"
@@ -98,6 +101,9 @@ struct BackupRecoveryPlan: Identifiable {
         }
         counts[.conversations] = archive.conversations.count
         counts[.books] = archive.books?.count ?? 0
+        counts[.workspaceDocuments] = archive.workspaceDocuments?.count ?? 0
+        counts[.standaloneProjects] = archive.standaloneProjects?.count ?? 0
+        counts[.mcpServers] = archive.mcpServers?.count ?? 0
         originalPDFCount = archive.books?.filter { $0.originalPDFDigest != nil || $0.originalPDFData != nil }.count ?? 0
         annotationCount = archive.annotations?.count ?? 0
         readingPositionCount = archive.shelfPositions?.count ?? 0
@@ -128,7 +134,10 @@ struct BackupRecoveryPlan: Identifiable {
         if !selected.contains(.books) { copy.books = nil; copy.annotations = nil; copy.shelfPositions = nil }
         if !selected.contains(.people) { copy.presets = []; copy.personaProfiles = nil }
         if !selected.contains(.memories) { copy.memories = nil; copy.memoryCollections = nil }
-        if !selected.contains(.providers) { copy.providers = []; copy.mcpServers = nil }
+        if !selected.contains(.workspaceDocuments) { copy.workspaceDocuments = nil }
+        if !selected.contains(.standaloneProjects) { copy.standaloneProjects = nil }
+        if !selected.contains(.mcpServers) { copy.mcpServers = nil }
+        if !selected.contains(.providers) { copy.providers = [] }
         if !selected.contains(.requests) { copy.requests = nil }
         if !selected.contains(.friendMemories) { copy.friendMemories = nil }
         if !selected.contains(.english) { copy.englishCoach = nil }
@@ -187,23 +196,27 @@ struct BackupRecoveryPlan: Identifiable {
                 payload.extraSearchSecrets = nil
                 payload.searxngBaseURL = nil
                 payload.mcpBearerTokens = nil
-            } else if !selected.contains(.providers) {
-                payload.providerSecrets = []
-                payload.mcpBearerTokens = nil
+            } else {
+                if !selected.contains(.providers) { payload.providerSecrets = [] }
+                if !selected.contains(.mcpServers) { payload.mcpBearerTokens = nil }
             }
             if !selected.contains(.drafts) || !selected.contains(.conversations) { payload.drafts = nil }
             var summary = try EncryptedBackupService.applyDecryptedPayload(payload, to: context, knowledgeStore: knowledgeStore, staging: staging)
             if selected.contains(.credentials) && connections.restoreSearxng,
                let address = payload.searxngBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines),
                (try? WebSearchClient.validatedSearXNGEndpoint(address)) != nil {
+                let alreadyMatched = WebSearchClient.sameSearXNGDestination(address, WebSearchClient.searxngBaseURL())
                 if AppPreferences.shared.searxngBaseURL.isEmpty {
                     AppPreferences.shared.searxngBaseURL = address
                 } else if !WebSearchClient.sameSearXNGDestination(AppPreferences.shared.searxngBaseURL, address) {
                     summary.credentialConflicts.append("SearXNG")
                 }
-                if WebSearchClient.sameSearXNGDestination(address, AppPreferences.shared.searxngBaseURL) {
-                    WebSearchClient.restoreExtraSearchSecrets(payload.extraSearchSecrets, sourceSearXNG: address)
-                    summary.credentialConflicts.removeAll { $0 == "SearXNG 令牌目标未确认" }
+                if !alreadyMatched, WebSearchClient.sameSearXNGDestination(address, AppPreferences.shared.searxngBaseURL) {
+                    let token = payload.extraSearchSecrets?.filter { $0.key == WebSearchEngine.searxng.rawValue }
+                    let writes = WebSearchClient.restoreExtraSearchSecrets(token, sourceSearXNG: address)
+                    summary.confirmedCredentials += writes.confirmed
+                    summary.failedCredentialWrites += writes.failed
+                    summary.credentialConflicts.removeAll { $0 == String(localized: "SearXNG 令牌目标未确认") }
                 }
             }
             return summary

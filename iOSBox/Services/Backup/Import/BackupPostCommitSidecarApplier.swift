@@ -23,6 +23,7 @@ struct BackupPostCommitSidecarUpdates {
     var survivingMemoryIDs = Set<UUID>()
     var deletedKeychainAccounts: [String] = []
     var incomingTombstones: [SyncTombstone] = []
+    var incomingRestorations: [SyncRestoration] = []
     var clearedTombstones: [SyncTombstoneKey] = []
     var mergedTombstoneMap: [SyncTombstoneKey: Date] = [:]
     var manuallyRestoredItems: [(SyncEntityKind, UUID)] = []
@@ -36,6 +37,7 @@ enum BackupPostCommitSidecarApplier {
         isPersistent: Bool
     ) throws {
         if isPersistent {
+            try PendingSyncDeletions.stagePeerRestorations(sidecars.incomingRestorations, in: context)
             for id in sidecars.deletedConversationIDs {
                 if let date = sidecars.mergedTombstoneMap[SyncTombstoneKey(kind: .conversation, id: id)] {
                     context.insert(PendingConversationDeletion(conversationID: id, deletedAt: date))
@@ -176,7 +178,10 @@ enum BackupPostCommitSidecarApplier {
 
         switch tombstonePolicy {
         case .enforce(let tombstoneStore):
-            if isPersistent, !sidecars.deletedMemoryIDs.isEmpty || !sidecars.deletedConversationIDs.isEmpty || !sidecars.deletedSyncEntities.isEmpty {
+            if !isPersistent {
+                try tombstoneStore.mergeRestorations(sidecars.incomingRestorations)
+            } else if !sidecars.deletedMemoryIDs.isEmpty || !sidecars.deletedConversationIDs.isEmpty
+                        || !sidecars.deletedSyncEntities.isEmpty || !sidecars.incomingRestorations.isEmpty {
                 try PendingSyncDeletions.flush(in: context.container, to: tombstoneStore, knowledgeStore: knowledgeStore, markWorkspaceDirty: false)
             }
             try tombstoneStore.merge(sidecars.incomingTombstones, removing: sidecars.clearedTombstones)

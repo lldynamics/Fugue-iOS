@@ -12,7 +12,7 @@ struct BackupJSONImportShape: Decodable {
     static let shapeKey = CodingUserInfoKey(rawValue: "backupImportShape")!
     enum Key: String, CodingKey {
         case archive, versionedArchive, formatVersion, conversations, hotConversations, messages, assistanceSettings, assistanceMetadata, revisions, attachments
-        case providers, presets, requests, memories, books, annotations, tombstones
+        case providers, presets, requests, memories, books, annotations, tombstones, restorations
         case workspaceDocuments, standaloneProjects, personaProfiles, shelfPositions, memoryCollections, blindCases, capabilityProbes, mcpServers
     }
 
@@ -40,7 +40,7 @@ struct BackupJSONImportShape: Decodable {
     ].compactMap(AnyKey.init(stringValue:))
 
     private static let topLevelArrayKeys: [Key] = [
-        .providers, .presets, .requests, .memories, .books, .annotations, .tombstones,
+        .providers, .presets, .requests, .memories, .books, .annotations, .tombstones, .restorations,
         .workspaceDocuments, .standaloneProjects, .personaProfiles, .shelfPositions, .memoryCollections, .blindCases, .capabilityProbes, .mcpServers
     ]
 

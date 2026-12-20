@@ -129,6 +129,16 @@ enum PendingSyncDeletions {
         }
     }
 
+    static func stagePeerRestorations(_ events: [SyncRestoration], in context: ModelContext) throws {
+        guard !events.isEmpty else { return }
+        guard context.container.schema.entitiesByName["PendingSyncEntityDeletion"] != nil else { throw BackupError.storageUnavailable }
+        for event in events {
+            let entry = PendingSyncEntityDeletion(kind: event.kind, id: event.id, deletedAt: event.restoredAt)
+            entry.kindRaw = "peerRestore/" + event.kind.rawValue
+            context.insert(entry)
+        }
+    }
+
     static func delete<T: PersistentModel>(_ entity: T, kind: SyncEntityKind, id: UUID, in context: ModelContext) throws {
         try context.transaction {
             try stage(kind: kind, id: id, in: context)
@@ -160,7 +170,15 @@ enum PendingSyncDeletions {
             SyncTombstone(kind: .memory, id: $0.memoryID, deletedAt: $0.deletedAt)
         }
         var restorations: [SyncTombstone] = []
+        var peerRestorations: [SyncRestoration] = []
         for entry in entities {
+            if entry.kindRaw.hasPrefix("peerRestore/") {
+                guard let kind = SyncEntityKind(rawValue: String(entry.kindRaw.dropFirst("peerRestore/".count))) else {
+                    throw BackupError.storageUnavailable
+                }
+                peerRestorations.append(.init(key: .init(kind: kind, id: entry.entityID), at: entry.deletedAt))
+                continue
+            }
             let restoring = entry.kindRaw.hasPrefix("restore/")
             let kindName = restoring ? String(entry.kindRaw.dropFirst("restore/".count)) : entry.kindRaw
             guard let kind = SyncEntityKind(rawValue: kindName) else { throw BackupError.storageUnavailable }
@@ -168,6 +186,7 @@ enum PendingSyncDeletions {
             if restoring { restorations.append(mark) } else { marks.append(mark) }
         }
         if !marks.isEmpty { try store.persistDeletions(marks) }
+        try store.mergeRestorations(peerRestorations)
         let latestDeletes = Dictionary(marks.map { ($0.key, $0.deletedAt) }, uniquingKeysWith: max)
         let effectiveRestores = restorations.filter { $0.deletedAt > (latestDeletes[$0.key] ?? .distantPast) }
         for (date, batch) in Dictionary(grouping: effectiveRestores, by: \.deletedAt) {

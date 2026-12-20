@@ -18,6 +18,7 @@ enum BackupExportBuilder {
         let memoryCollections: [NamedMemoryCollection]
         let includeMemoryCollections: Bool
         let tombstones: [SyncTombstone]
+        let restorations: [SyncRestoration]
         let english: CoachPersistedState?
         let friendMemories: FriendMemoryStore.PersistedState?
         let blindCases: [BlindCase]?
@@ -66,6 +67,7 @@ enum BackupExportBuilder {
             memoryCollections: includeCollections ? try knowledgeStore.memoryCollections() : [],
             includeMemoryCollections: includeCollections,
             tombstones: try tombstoneStore?.allTombstones() ?? [],
+            restorations: try tombstoneStore?.activeRestorations() ?? [],
             english: isPersistent ? try CoachRuntime.shared.snapshotForBackup() : nil,
             friendMemories: try (friendMemoryStore ?? (isPersistent ? .shared : nil))?.exportState(),
             blindCases: isPersistent ? nonEmpty((try? LegacyModelEvaluations.read()) ?? []) : nil,
@@ -268,7 +270,7 @@ enum BackupExportBuilder {
         } : []
         var budget = BackupContentBudget(remaining: BackupArchiveValidator.maximumFileBytes)
 
-        return BackupArchive(
+        var result = BackupArchive(
             formatVersion: BackupArchive.currentFormatVersion,
             exportedAt: Date(),
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
@@ -313,6 +315,8 @@ enum BackupExportBuilder {
             capabilityProbes: sidecars.capabilityProbes,
             mcpServers: sidecars.mcpServers
         )
+        result.restorations = nonEmpty(result.restorationsWithContent(sidecars.restorations))
+        return result
     }
 
     static func snapshot(_ c: Conversation, forExport: Bool = false, includeMessages: Bool = true) -> ConversationBackup {

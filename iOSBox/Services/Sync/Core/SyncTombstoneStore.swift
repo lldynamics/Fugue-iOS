@@ -66,6 +66,22 @@ struct SyncTombstone: Codable, Hashable, Sendable {
     }
 }
 
+/// Sync-only marker. Seconds preserve ordering across two actions within one ISO-8601 second.
+struct SyncRestoration: Codable, Hashable, Sendable {
+    let kind: SyncEntityKind
+    let id: UUID
+    let restoredTimestamp: Double
+
+    init(key: SyncTombstoneKey, at date: Date) {
+        kind = key.kind
+        id = key.id
+        restoredTimestamp = date.timeIntervalSince1970
+    }
+
+    var key: SyncTombstoneKey { .init(kind: kind, id: id) }
+    var restoredAt: Date { Date(timeIntervalSince1970: restoredTimestamp) }
+}
+
 /// Controls how `BackupService.apply` handles deletion tombstones.
 /// - `.ignore`: Manual backup restores must be able to bring back previously deleted items;
 ///   any restored item clears its stale local tombstone so subsequent syncs keep it.
@@ -189,13 +205,49 @@ final class SyncTombstoneStore: @unchecked Sendable {
                 let afterDeletion = deleted[key]?.addingTimeInterval(0.001) ?? .distantPast
                 restored[key] = max(restored[key] ?? .distantPast, max(now, afterDeletion))
             }
+            try persistRestorationsLocked(restored, now: now)
+        }
+    }
+
+    private func persistRestorationsLocked(_ values: [SyncTombstoneKey: Date], now: Date) throws {
+        var restored = values
+        pruneRestorationsLocked(&restored, now: now)
+        if let fileURL {
+            let file = fileURL.appendingPathExtension("restorations")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Self.makeEncoder().encode(Self.sortedList(from: restored)).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+        inMemoryRestorations = restored
+    }
+
+    func activeRestorations(now: Date = Date()) throws -> [SyncRestoration] {
+        try lock.withLock {
+            var restored = try readRestorationsLocked()
             pruneRestorationsLocked(&restored, now: now)
-            if let fileURL {
-                let file = fileURL.appendingPathExtension("restorations")
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Self.makeEncoder().encode(Self.sortedList(from: restored)).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            let deleted = try readableMapLocked(now: now)
+            return Self.sortedList(from: restored).compactMap { item in
+                guard item.deletedAt > (deleted[item.key] ?? .distantPast) else { return nil }
+                return SyncRestoration(key: item.key, at: item.deletedAt)
             }
-            inMemoryRestorations = restored
+        }
+    }
+
+    /// Replaying a peer event must never advance its timestamp beyond a later local deletion.
+    func mergeRestorations(_ events: [SyncRestoration], now: Date = Date()) throws {
+        guard !events.isEmpty else { return }
+        try lock.withLock {
+            var restored = try readRestorationsLocked()
+            var deleted = try readableMapLocked(now: now)
+            var changed = false, removed = false
+            for event in events where event.restoredAt > (deleted[event.key] ?? .distantPast) {
+                if event.restoredAt > (restored[event.key] ?? .distantPast) {
+                    restored[event.key] = event.restoredAt
+                    changed = true
+                }
+                if deleted.removeValue(forKey: event.key) != nil { removed = true }
+            }
+            if changed { try persistRestorationsLocked(restored, now: now) }
+            if removed { try persistLocked(deleted) }
         }
     }
 

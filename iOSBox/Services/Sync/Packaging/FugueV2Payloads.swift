@@ -22,6 +22,7 @@ struct FugueV2HotStatePayload: Codable {
     var personaProfiles: [GroupMember]?
     var shelfPositions: [ShelfReadingState.Position]?
     var tombstones: [SyncTombstone]?
+    var restorations: [SyncRestoration]? = nil
     var englishCoach: CoachPersistedState?
     var annotations: [ReadingAnnotation.Snapshot]?
     var workspaceDocuments: [WorkDocument]? = nil

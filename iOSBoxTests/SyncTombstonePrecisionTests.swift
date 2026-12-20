@@ -9,6 +9,45 @@ import FuguePersistence
 final class SyncTombstonePrecisionTests: XCTestCase {
     private let second: TimeInterval = 1_700_000_000
 
+    func testExplicitRestorationCrossesV2AndSurvivesStalePeerButNotLaterDeletion() throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = try makeContainer(), peer = try makeContainer()
+        let a = SyncTombstoneStore(fileURL: nil)
+        let file = dir.appendingPathComponent("peer.json")
+        let b = SyncTombstoneStore(fileURL: file)
+        let bindings = PresetKnowledgeStore(fileURL: nil)
+        let chat = Conversation(title: "Restored")
+        let id = chat.id
+        chat.createdAt = Date(timeIntervalSince1970: second - 100)
+        chat.updatedAt = chat.createdAt
+        source.mainContext.insert(chat)
+        try source.mainContext.save()
+        let deleted = Date(timeIntervalSince1970: second + 0.1)
+        let restored = Date(timeIntervalSince1970: second + 0.2)
+        for store in [a, b] { try store.recordDeletion(kind: .conversation, id: id, at: deleted) }
+        try a.recordRestorations([(.conversation, id)], now: restored)
+        try a.removeTombstone(kind: .conversation, id: id)
+        let published = try wireRoundTrip(BackupExportBuilder.makeArchive(context: source.mainContext,
+                                                                          knowledgeStore: bindings, tombstoneStore: a))
+        _ = try BackupService.apply(published, to: peer.mainContext, knowledgeStore: bindings, tombstonePolicy: .enforce(b))
+        let reopened = SyncTombstoneStore(fileURL: file)
+        XCTAssertEqual(try reopened.readableRestorations()[.init(kind: .conversation, id: id)], restored)
+        XCTAssertNil(reopened.latestDeletion(kind: .conversation, id: id))
+        func applyDeletion(at date: Date) throws {
+            let mark = SyncTombstone(kind: .conversation, id: id, deletedAt: date)
+            _ = try BackupService.apply(.full(archive(tombstones: [mark])), to: peer.mainContext,
+                                        knowledgeStore: bindings, tombstonePolicy: .enforce(reopened))
+        }
+        try applyDeletion(at: deleted)
+        XCTAssertEqual(try peer.mainContext.fetch(FetchDescriptor<Conversation>()).map(\.id), [id])
+        let later = restored.addingTimeInterval(0.1)
+        try applyDeletion(at: later)
+        _ = try BackupService.apply(published, to: peer.mainContext, knowledgeStore: bindings, tombstonePolicy: .enforce(reopened))
+        XCTAssertEqual(try peer.mainContext.fetchCount(FetchDescriptor<Conversation>()), 0)
+        XCTAssertEqual(reopened.latestDeletion(kind: .conversation, id: id), later)
+    }
+
     func testRestoredPresetSurvivesOldTombstoneButNotNewDeletion() throws {
         let dir = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

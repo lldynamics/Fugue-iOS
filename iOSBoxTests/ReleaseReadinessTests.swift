@@ -85,6 +85,33 @@ final class ReleaseReadinessTests: XCTestCase {
         XCTAssertTrue(orphan.hasWarnings)
     }
 
+    func testSearchCredentialFailureUsesInjectedWriterAndBlocksSuccessfulSummary() throws {
+        let db = try container()
+        var data = EncryptedBackupService.FullPayload(archive: archive, providerSecrets: [], tavilyAPIKey: "")
+        data.extraSearchSecrets = ["exa": "fixture", "brave": "fixture", "searxng": "fixture"]
+        data.searxngBaseURL = nil
+        var writes = [String]()
+        let summary = try EncryptedBackupService.applyDecryptedPayload(data, to: db.mainContext) { _, account in
+            writes.append(account)
+            return account == WebSearchEngine.exa.keychainAccount
+        }
+        XCTAssertEqual(writes.sorted(), ["search/brave", "search/exa"])
+        XCTAssertEqual(summary.confirmedCredentials, 1)
+        XCTAssertEqual(summary.failedCredentialWrites, 1)
+        XCTAssertTrue(summary.hasWarnings)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let endpoint = "https://example.test/search"
+        defaults.set(endpoint, forKey: WebSearchClient.searxngBaseURLDefaultsKey)
+        let retried = WebSearchClient.restoreExtraSearchSecrets(data.extraSearchSecrets, sourceSearXNG: endpoint,
+                                                                defaults: defaults) { _, account in
+            account != WebSearchEngine.searxng.keychainAccount
+        }
+        XCTAssertEqual(retried.confirmed, 2)
+        XCTAssertEqual(retried.failed, 1)
+    }
+
     func testCredentialWritesReportAllFailuresAndCanRetryWithoutOverwriting() throws {
         let db = try container()
         let local = ProviderConfig(name: "Account", protocolType: .openAICompatible, baseURL: "")

@@ -68,6 +68,30 @@ final class WorkspaceFeatureTests: XCTestCase {
         XCTAssertThrowsError(try original.save(replacing: copy, in: context))
     }
 
+    func testWorkspaceRecoveryPreviewAndSelectionAreIndependent() throws {
+        let target = try database()
+        let project = ChatProject(name: "Independent")
+        let doc = WorkDocument(title: "Notes", body: "private", projectID: project.id)
+        var archive = BackupArchive(formatVersion: BackupArchive.currentFormatVersion, exportedAt: .now,
+                                    appVersion: "", providers: [], presets: [], conversations: [])
+        archive.workspaceDocuments = [doc]
+        archive.standaloneProjects = [project]
+        let plan = try BackupRecoveryPlan(.encrypted(.init(archive: archive, providerSecrets: [], tavilyAPIKey: "")),
+                                          in: target.mainContext)
+        XCTAssertEqual(plan.groups.count, 2)
+        let skipped = BackupRecoveryPlan.filteredArchive(archive, selected: [.books])
+        XCTAssertNil(skipped.workspaceDocuments)
+        XCTAssertNil(skipped.standaloneProjects)
+        for group in plan.groups {
+            XCTAssertEqual(plan.counts[group], 1)
+            let filtered = BackupRecoveryPlan.filteredArchive(archive, selected: [group])
+            XCTAssertNotEqual(filtered.workspaceDocuments == nil, filtered.standaloneProjects == nil)
+            let summary = try plan.apply([group], in: target.mainContext, knowledgeStore: PresetKnowledgeStore(fileURL: nil))
+            XCTAssertEqual(summary.workspaceItems, 1)
+        }
+        XCTAssertEqual(try target.mainContext.fetchCount(FetchDescriptor<WorkspaceRecord>()), 2)
+    }
+
     func testWorkspaceBackupKeepsLocalChangesAndRestoresHistoryOnlyOnce() throws {
         let db = try database()
         let context = db.mainContext
