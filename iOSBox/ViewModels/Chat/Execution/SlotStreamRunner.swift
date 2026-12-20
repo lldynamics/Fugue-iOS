@@ -384,6 +384,12 @@ final class SlotStreamRunner {
                 meta.fallbackNotices.append(
                     String(localized: "备用切换：\(message.providerName) · \(message.modelDisplayName) → \(target.providerName) · \(target.modelDisplayName)")
                 )
+                if !slot.appendToExisting {
+                    message.promptTokens = nil
+                    message.completionTokens = nil
+                    message.cachedTokens = nil
+                    message.latencyMs = nil
+                }
                 message.assistanceMetadata = meta
                 message.providerID = target.providerID
                 message.providerName = target.providerName

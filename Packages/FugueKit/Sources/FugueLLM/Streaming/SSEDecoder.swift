@@ -87,7 +87,29 @@ public enum SSEDecoder {
                     }
                 }
                 ended = true
-                // SSE discards an event not terminated by a blank line.
+                if !fields.isEmpty {
+                    let event = fields.joined(separator: "\n")
+                    fields.removeAll(keepingCapacity: true)
+                    eventSize = 0
+                    emittedEvents += 1
+                    guard emittedEvents <= SSEDecoder.maximumEvents else { throw LLMError.interruptedStream }
+                    return event
+                }
+                if !line.isEmpty, let trailing = String(data: line, encoding: .utf8) {
+                    let trimmed = trailing.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.hasPrefix("data:") {
+                        var payload = String(trimmed.dropFirst(5))
+                        if payload.hasPrefix(" ") { payload.removeFirst() }
+                        let cleanPayload = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if cleanPayload == "[DONE]" || (
+                            cleanPayload.hasPrefix("{") && cleanPayload.hasSuffix("}") &&
+                            (try? JSONSerialization.jsonObject(with: Data(cleanPayload.utf8))) != nil
+                        ) {
+                            line.removeAll(keepingCapacity: true)
+                            return payload
+                        }
+                    }
+                }
                 return nil
             }
 

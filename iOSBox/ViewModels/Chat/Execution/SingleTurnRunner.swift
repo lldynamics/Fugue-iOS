@@ -119,6 +119,7 @@ enum SingleTurnRunner {
                 guard let message, let context = message.modelContext, !message.isDeleted, message.isStreaming else {
                     throw CancellationError()
                 }
+                guard PersistenceController.canCommitUserData(in: context) else { return }
                 message.content = content
                 message.reasoningContent = reasoning
                 if let thinkingMs, message.thinkingDurationMs == nil { message.thinkingDurationMs = thinkingMs }
@@ -151,7 +152,8 @@ enum SingleTurnRunner {
                     metrics = PendingRequestMetrics()
                     slotState.resetForRetry(
                         initialContent: ChatExecutionUtilities.isAlive(message) ? message.content : "",
-                        initialReasoning: ChatExecutionUtilities.isAlive(message) ? message.reasoningContent : ""
+                        initialReasoning: ChatExecutionUtilities.isAlive(message) ? message.reasoningContent : "",
+                        initialThinkingDurationMs: ChatExecutionUtilities.isAlive(message) ? message.thinkingDurationMs : nil
                     )
 
                 case .nonStreamingResponse:

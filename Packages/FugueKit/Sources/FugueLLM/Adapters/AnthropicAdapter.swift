@@ -71,7 +71,9 @@ public enum AnthropicAdapter {
                     newlyDisabled.insert(.nativeSearch)
                     return true
                 }
-                if !state.clampMaxTokensTo4096 && lower.contains("max_tokens") {
+                let requestedMax = request.maxOutputTokens ?? 0
+                let effectiveUnclamped = requestedMax > 0 ? requestedMax : defaultMaxTokens(for: request.modelID)
+                if !state.clampMaxTokensTo4096 && effectiveUnclamped > 4096 && lower.contains("max_tokens") {
                     state.clampMaxTokensTo4096 = true
                     return true
                 }
@@ -114,7 +116,7 @@ public enum AnthropicAdapter {
         var cachedTokens: Int?
         var cacheWriteTokens: Int?
         var pendingToolBlocks: [Int: (id: String, name: String, json: String, initialInput: Any?)] = [:]
-        var pendingThinkingBlocks: [Int: (thinking: String, signature: String)] = [:]
+        var pendingThinkingBlocks: [Int: (thinking: String, signature: String, truncated: Bool)] = [:]
 
         eventLoop: for try await dataPart in SSEDecoder.events(bytes, onActivity: onActivity) {
             try Task.checkCancellation()
@@ -169,7 +171,9 @@ public enum AnthropicAdapter {
                         if (0..<64).contains(index),
                            initialThinking.utf8.count <= 512 * 1024,
                            initialSig.utf8.count <= 64 * 1024 {
-                            pendingThinkingBlocks[index] = (thinking: initialThinking, signature: initialSig)
+                            pendingThinkingBlocks[index] = (thinking: initialThinking, signature: initialSig, truncated: false)
+                        } else if (0..<64).contains(index) {
+                            pendingThinkingBlocks[index] = (thinking: String(initialThinking.utf8.prefix(512 * 1024)) ?? "", signature: "", truncated: true)
                         }
                     } else if blockType == "redacted_thinking",
                               let data = block["data"] as? String, !data.isEmpty, data.utf8.count <= 256 * 1024 {
@@ -191,20 +195,26 @@ public enum AnthropicAdapter {
                     let blockIndex = obj["index"] as? Int
                     if deltaType == "thinking_delta", let thinking = delta["thinking"] as? String, !thinking.isEmpty {
                         if let blockIndex, (0..<64).contains(blockIndex) {
-                            var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "")
-                            if entry.thinking.utf8.count + thinking.utf8.count <= 512 * 1024 {
+                            var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "", truncated: false)
+                            if !entry.truncated && entry.thinking.utf8.count + thinking.utf8.count <= 512 * 1024 {
                                 entry.thinking += thinking
-                                pendingThinkingBlocks[blockIndex] = entry
+                            } else {
+                                entry.truncated = true
+                                entry.signature = ""
                             }
+                            pendingThinkingBlocks[blockIndex] = entry
                         }
                         continuation.yield(.reasoningDelta(thinking))
                     } else if deltaType == "signature_delta", let sig = delta["signature"] as? String, !sig.isEmpty {
                         if let blockIndex, (0..<64).contains(blockIndex) {
-                            var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "")
-                            if entry.signature.utf8.count + sig.utf8.count <= 64 * 1024 {
+                            var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "", truncated: false)
+                            if !entry.truncated && entry.signature.utf8.count + sig.utf8.count <= 64 * 1024 {
                                 entry.signature += sig
-                                pendingThinkingBlocks[blockIndex] = entry
+                            } else {
+                                entry.truncated = true
+                                entry.signature = ""
                             }
+                            pendingThinkingBlocks[blockIndex] = entry
                         }
                     } else if deltaType == "text_delta", let text = delta["text"] as? String, !text.isEmpty {
                         continuation.yield(.contentDelta(text))
@@ -225,7 +235,7 @@ public enum AnthropicAdapter {
                     if let thinkingEntry = pendingThinkingBlocks.removeValue(forKey: index) {
                         continuation.yield(.thinkingBlock(LLMThinkingBlock(
                             thinking: thinkingEntry.thinking,
-                            signature: thinkingEntry.signature.isEmpty ? nil : thinkingEntry.signature
+                            signature: (thinkingEntry.truncated || thinkingEntry.signature.isEmpty) ? nil : thinkingEntry.signature
                         )))
                     }
                     if let entry = pendingToolBlocks.removeValue(forKey: index) {
@@ -263,10 +273,10 @@ public enum AnthropicAdapter {
                 }
 
             case "error":
-                if let err = obj["error"] as? [String: Any],
-                   let msg = err["message"] as? String {
-                    throw LLMError.apiError(EndpointRedactor.redactSecrets(in: msg))
-                }
+                let nested = (obj["error"] as? [String: Any])?["message"] as? String
+                let topLevel = obj["message"] as? String
+                let rawMsg = [nested, topLevel].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? "Anthropic stream error"
+                throw LLMError.apiError(EndpointRedactor.redactSecrets(in: rawMsg))
 
             default:
                 break
@@ -278,7 +288,7 @@ public enum AnthropicAdapter {
             if let thinkingEntry = pendingThinkingBlocks.removeValue(forKey: index) {
                 continuation.yield(.thinkingBlock(LLMThinkingBlock(
                     thinking: thinkingEntry.thinking,
-                    signature: thinkingEntry.signature.isEmpty ? nil : thinkingEntry.signature
+                    signature: (thinkingEntry.truncated || thinkingEntry.signature.isEmpty) ? nil : thinkingEntry.signature
                 )))
             }
         }
@@ -398,7 +408,9 @@ public enum AnthropicAdapter {
         let useCache = includeCacheControl ?? request.enablePromptCaching
         let useNativeSearch = includeNativeSearch ?? request.enableNativeSearch
         let sanitizedMessages = LLMMessagePreprocessor.sanitizeToolHistory(request.messages)
-        let hasUnsignedAssistantToolTurn = sanitizedMessages.contains { msg in
+        let lastUserTextIndex = sanitizedMessages.lastIndex { $0.role == .user }
+        let activeToolChain = lastUserTextIndex.map { sanitizedMessages[$0...] } ?? sanitizedMessages[...]
+        let hasUnsignedAssistantToolTurn = activeToolChain.contains { msg in
             guard msg.role == .assistant && !msg.toolCalls.isEmpty else { return false }
             return !msg.thinkingBlocks.contains { block in
                 switch block.kind {
@@ -423,7 +435,7 @@ public enum AnthropicAdapter {
             } else {
                 unclampedMaxTokens = min(budget + 8192, thinkingOutputCap)
             }
-            budget = max(1024, min(budget, unclampedMaxTokens - 4096))
+            budget = max(1024, min(budget, unclampedMaxTokens - 1024))
         } else if requestedMax > 0 {
             unclampedMaxTokens = requestedMax
         } else {
@@ -549,7 +561,7 @@ public enum AnthropicAdapter {
                 if roleStr == "assistant" && incomingHasThinking && existingHasNonThinking {
                     wireMessages.append([
                         "role": "user",
-                        "content": [["type": "text", "text": String(localized: "继续")]]
+                        "content": [["type": "text", "text": "Continue"]]
                     ])
                     wireMessages.append([
                         "role": roleStr,
@@ -570,7 +582,7 @@ public enum AnthropicAdapter {
         if let firstRole = wireMessages.first?["role"] as? String, firstRole != "user" {
             wireMessages.insert([
                 "role": "user",
-                "content": [["type": "text", "text": String(localized: "继续")]]
+                "content": [["type": "text", "text": "Continue"]]
             ], at: 0)
         }
 

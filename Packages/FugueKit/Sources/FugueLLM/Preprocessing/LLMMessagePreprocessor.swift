@@ -153,6 +153,8 @@ public enum LLMMessagePreprocessor {
                         result.append(LLMPromptMessage(
                             role: .tool,
                             content: matched.content,
+                            responsesToolOutput: matched.responsesToolOutput,
+                            attachments: matched.attachments,
                             toolCallID: call.id,
                             toolName: call.name
                         ))

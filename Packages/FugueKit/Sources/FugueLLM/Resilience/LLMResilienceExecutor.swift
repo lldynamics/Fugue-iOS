@@ -57,7 +57,7 @@ public enum LLMResilienceExecutor {
 
     private static let hardQuotaPhrases = ["insufficient_quota", "insufficient balance", "余额不足", "billing"]
     private static let keyRotationStatusCodes: Set<Int> = [401, 402, 403, 429]
-    private static let transientRetryStatusCodes: Set<Int> = [408, 429, 500, 502, 503, 504, 529]
+    private static let transientRetryStatusCodes: Set<Int> = [429, 500, 502, 503, 529]
 
     public static func transientRetryDelay(
         statusCode: Int,
@@ -73,7 +73,7 @@ public enum LLMResilienceExecutor {
         switch statusCode {
         case 429:
             return 0.8
-        case 408, 500, 502, 503, 504, 529:
+        case 500, 502, 503, 529:
             return 0.5
         default:
             return nil
@@ -103,7 +103,7 @@ public enum LLMResilienceExecutor {
         AsyncThrowingStream { continuation in
             let outerTask = Task {
                 do {
-                    guard !NetworkLocation.isInsecureServiceURL(request.baseURL) else {
+                    guard !NetworkLocation.isInsecureModelServiceURL(request.baseURL) else {
                         throw LLMError.invalidURL(request.baseURL)
                     }
                     var state = initialState
@@ -157,6 +157,7 @@ public enum LLMResilienceExecutor {
 
                         let cancelBox = AttemptCancellationBox()
                         let acceptedFlag = AcceptedHTTPFlag()
+                        let attemptStartedAt = ContinuousClock.now
                         let watchdog = StreamIdleWatchdog(timeoutSeconds: idleTimeout) { cancelBox.cancel() }
 
                         do {
@@ -234,8 +235,10 @@ public enum LLMResilienceExecutor {
                             watchdog.stop()
                             if timedOut { throw URLError(.timedOut) }
                             if !acceptedFlag.isAccepted, !Task.isCancelled,
-                               transientRetriesUsed < 2, isTransientConnectionDrop(error) {
+                               transientRetriesUsed < 2, isTransientConnectionDrop(error),
+                               attemptStartedAt.duration(to: .now) < .seconds(2) {
                                 transientRetriesUsed += 1
+                                continuation.yield(.retrying(httpStatus: 0))
                                 try await Task.sleep(for: .milliseconds(200 * transientRetriesUsed))
                                 continue
                             }

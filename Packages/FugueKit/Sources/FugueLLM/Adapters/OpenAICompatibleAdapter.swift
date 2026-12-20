@@ -268,7 +268,8 @@ public enum OpenAICompatibleAdapter {
                               let matchedKey = pendingToolCalls.first(where: { $0.value.id == tcID })?.key {
                         index = matchedKey
                     } else if toolCalls.count > 1 {
-                        index = offset
+                        let base = pendingToolCalls.keys.max().map { $0 + 1 } ?? 0
+                        index = base + offset
                     } else if let tcID = tc["id"] as? String, !tcID.isEmpty,
                               let maxKey = pendingToolCalls.keys.max(),
                               !(pendingToolCalls[maxKey]?.id.isEmpty ?? true) {
@@ -282,10 +283,16 @@ public enum OpenAICompatibleAdapter {
                         entry.id = tcID
                     }
                     if let fn = tc["function"] as? [String: Any] {
-                        if let name = fn["name"] as? String { entry.name += name }
+                        if let name = fn["name"] as? String, !name.isEmpty {
+                            if entry.name.isEmpty {
+                                entry.name = name
+                            } else if entry.name != name && entry.args.isEmpty {
+                                entry.name += name
+                            }
+                        }
                         if let args = fn["arguments"] as? String { entry.args += args }
                     }
-                    guard entry.id.utf8.count <= 256, entry.name.utf8.count <= 128,
+                    guard entry.id.utf8.count <= 256, entry.name.utf8.count <= 256,
                           entry.args.utf8.count <= 64 * 1024 else { throw LLMError.unavailableTool }
                     pendingToolCalls[index] = entry
                 }
@@ -471,14 +478,14 @@ public enum OpenAICompatibleAdapter {
            (wireMessages[firstNonSystem]["role"] as? String) == "assistant" {
             wireMessages.insert([
                 "role": "user",
-                "content": String(localized: "继续")
+                "content": "Continue"
             ], at: firstNonSystem)
         }
 
         if useAnthropicRouterCache {
             let candidateIndices = wireMessages.indices.filter { idx in
                 let role = (wireMessages[idx]["role"] as? String) ?? ""
-                return role != "system" && wireMessages[idx]["tool_calls"] == nil
+                return role != "system" && role != "tool" && wireMessages[idx]["tool_calls"] == nil
             }
             for idx in candidateIndices.suffix(2) {
                 var parts = asContentParts(wireMessages[idx]["content"])

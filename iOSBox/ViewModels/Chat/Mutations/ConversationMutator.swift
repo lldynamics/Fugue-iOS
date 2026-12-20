@@ -80,13 +80,17 @@ final class ConversationMutator {
         )
     }
 
-    func saveNewTurn(in context: ModelContext) -> Bool {
+    func saveNewTurn(in context: ModelContext, revert: (() -> Void)? = nil) -> Bool {
         do {
             context.processPendingChanges()
             try persistNewTurn(context)
             return true
         } catch {
-            context.rollback()
+            if let revert {
+                revert()
+            } else {
+                context.rollback()
+            }
             return false
         }
     }
@@ -395,9 +399,17 @@ final class ConversationMutator {
         if inheritedMeta.hasPersistedContent {
             msg.assistanceMetadata = inheritedMeta
         }
+        let previousLeaf = conversation.activeLeafMessageID
+        let previousUpdatedAt = conversation.updatedAt
         attachMessage(msg, to: conversation, parentID: tree.parentID, updateActiveLeaf: tree.usesTree, context: context)
         conversation.updatedAt = Date()
-        return saveNewTurn(in: context)
+        let hasOtherActive = sessionStore.activeConversationIDs.contains { $0 != conversation.id }
+        return saveNewTurn(in: context, revert: hasOtherActive ? {
+            conversation.messages.removeAll { $0.id == msg.id }
+            context.delete(msg)
+            conversation.activeLeafMessageID = previousLeaf
+            conversation.updatedAt = previousUpdatedAt
+        } : nil)
     }
 
     private func nextTreeParent(in conversation: Conversation) -> (usesTree: Bool, parentID: UUID?) {
@@ -456,6 +468,7 @@ final class ConversationMutator {
     }
 
     func cleanupInterruptedGroupTail(in conversation: Conversation, context: ModelContext) {
+        guard PersistenceController.canCommitUserData(in: context) else { return }
         let active = ConversationTree.activeMessages(in: conversation)
         guard let last = active.last, last.role == .assistant, !last.isStreaming else { return }
         if last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -554,7 +567,9 @@ final class ConversationMutator {
         } else if sessionStore.isGenerating(in: conversation.id) {
             await sessionStore.stopGenerationAndWait(for: conversation.id)
         }
-        guard PersistenceController.canCommitUserData(in: context) else { return }
+        guard PersistenceController.canCommitUserData(in: context),
+              ChatExecutionUtilities.isAlive(conversation),
+              ChatExecutionUtilities.isAlive(message) else { return }
         if let session = sessionStore.existingSession(for: conversation.id), session.unsavedTurn != nil {
             // The shared context save below must not discard another unsaved reply.
             guard session.retrySavingTurn() else { return }
@@ -718,21 +733,30 @@ final class ConversationMutator {
 
     @discardableResult
     func acceptMemoryProposal(_ fact: String, on message: ChatMessage, context: ModelContext) -> Bool {
+        guard PersistenceController.canCommitUserData(in: context) else { return false }
         let trimmed = fact.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let existing = (try? context.fetch(FetchDescriptor<PersonalMemory>())) ?? []
         let alreadyStored = existing.contains(where: { $0.content.caseInsensitiveCompare(trimmed) == .orderedSame })
+        var insertedMemory: PersonalMemory?
         if !alreadyStored {
             guard existing.count < PersonalMemory.maximumCount else {
                 return false
             }
-            context.insert(PersonalMemory(content: String(trimmed.prefix(PersonalMemory.maximumCharacters))))
+            let memory = PersonalMemory(content: String(trimmed.prefix(PersonalMemory.maximumCharacters)))
+            context.insert(memory)
+            insertedMemory = memory
         }
-        dismissMemoryProposal(fact, on: message, context: context)
-        return true
+        let saved = dismissMemoryProposal(fact, on: message, context: context)
+        if !saved, let insertedMemory {
+            context.delete(insertedMemory)
+        }
+        return saved
     }
 
-    func dismissMemoryProposal(_ fact: String, on message: ChatMessage, context: ModelContext) {
+    @discardableResult
+    func dismissMemoryProposal(_ fact: String, on message: ChatMessage, context: ModelContext) -> Bool {
+        guard PersistenceController.canCommitUserData(in: context) else { return false }
         var meta = message.assistanceMetadata
         meta.proposedMemories.removeAll { $0 == fact }
         if !meta.handledMemories.contains(fact) {
@@ -742,9 +766,11 @@ final class ConversationMutator {
         persistMetadata(meta, on: message)
         do {
             try context.save()
+            return true
         } catch {
             message.assistanceMetadataData = previous
             FugueLog.persistence.error("Failed to save memory proposal dismissal (code \((error as NSError).code))")
+            return false
         }
     }
 }

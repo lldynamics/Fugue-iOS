@@ -19,7 +19,8 @@ public enum OpenAIResponsesAdapter {
         public var emittedToolCallIDs: Set<String> = []
         public var emittedImageIDs: Set<String> = []
         public var emittedGroundingURLs: Set<String> = []
-        public var emittedVisibleText = false
+        public var emittedVisibleItemKeys: Set<String> = []
+        public var emittedVisibleText: Bool { !emittedVisibleItemKeys.isEmpty }
         public var completed = false
         public var reportedFinish = false
         private let retainsToolOutput: Bool
@@ -245,11 +246,14 @@ public enum OpenAIResponsesAdapter {
                                 "filename": att.fileName,
                                 "file_data": "data:application/pdf;base64,\(b64)"
                             ])
-                        } else if let extracted = att.extractedText, !extracted.isEmpty {
-                            contentParts.append([
-                                "type": "input_text",
-                                "text": LLMMessagePreprocessor.composeTextWithDocuments(text: "", attachments: [att], includePDFText: true)
-                            ])
+                        } else if (att.extractedText?.isEmpty == false) || (att.dataBase64?.isEmpty == false) {
+                            let composed = LLMMessagePreprocessor.composeTextWithDocuments(text: "", attachments: [att], includePDFText: true)
+                            if !composed.isEmpty {
+                                contentParts.append([
+                                    "type": "input_text",
+                                    "text": composed
+                                ])
+                            }
                         }
                     }
                 }
@@ -506,24 +510,36 @@ public enum OpenAIResponsesAdapter {
         let eventType = obj["type"] as? String ?? ""
         var emitted: [LLMStreamEvent] = []
 
+        func visibleItemKey(from dict: [String: Any], fallbackIndex: Int? = nil) -> String {
+            if let itemID = dict["item_id"] as? String ?? dict["id"] as? String, !itemID.isEmpty {
+                return "id:\(itemID)"
+            }
+            if let outIdx = dict["output_index"] as? Int ?? fallbackIndex {
+                return "idx:\(outIdx)"
+            }
+            return "default"
+        }
+
         switch eventType {
         case "response.output_text.delta", "response.refusal.delta":
             if let delta = obj["delta"] as? String, !delta.isEmpty {
-                state.emittedVisibleText = true
+                state.emittedVisibleItemKeys.insert(visibleItemKey(from: obj))
                 emitted.append(.contentDelta(delta))
             }
 
         case "response.output_text.done":
-            if !state.emittedVisibleText,
+            let key = visibleItemKey(from: obj)
+            if !state.emittedVisibleItemKeys.contains(key),
                let text = obj["text"] as? String, !text.isEmpty {
-                state.emittedVisibleText = true
+                state.emittedVisibleItemKeys.insert(key)
                 emitted.append(.contentDelta(text))
             }
 
         case "response.refusal.done":
-            if !state.emittedVisibleText,
+            let key = visibleItemKey(from: obj)
+            if !state.emittedVisibleItemKeys.contains(key),
                let refusal = obj["refusal"] as? String, !refusal.isEmpty {
-                state.emittedVisibleText = true
+                state.emittedVisibleItemKeys.insert(key)
                 emitted.append(.contentDelta(refusal))
             }
 
@@ -617,15 +633,21 @@ public enum OpenAIResponsesAdapter {
             }
 
         case "response.completed", "response.incomplete":
+            let isIncomplete = eventType == "response.incomplete"
             state.completed = true
             if let resp = obj["response"] as? [String: Any] {
                 let outputs = resp["output"] as? [[String: Any]] ?? []
-                let allowTextFallback = !state.emittedVisibleText
+                let hadUntrackedVisible = state.emittedVisibleItemKeys.contains("default")
                 for (index, item) in outputs.enumerated() {
                     try state.retain(item, at: index)
                     if let image = generatedImage(item, state: &state) { emitted.append(image) }
                     emitted.append(contentsOf: extractAnnotations(from: item, state: &state))
                     let kind = item["type"] as? String ?? ""
+                    let itemKey = visibleItemKey(from: item, fallbackIndex: index)
+                    let idxKey = "idx:\(index)"
+                    let allowTextFallback = !hadUntrackedVisible
+                        && !state.emittedVisibleItemKeys.contains(itemKey)
+                        && !state.emittedVisibleItemKeys.contains(idxKey)
                     if kind == "function_call" {
                         let itemID = (item["id"] as? String) ?? (item["call_id"] as? String) ?? ""
                         let cached = state.activeFunctionCalls.removeValue(forKey: itemID)
@@ -651,19 +673,25 @@ public enum OpenAIResponsesAdapter {
                         for part in content {
                             let partType = part["type"] as? String ?? ""
                             if partType == "refusal", let refusal = part["refusal"] as? String, !refusal.isEmpty {
-                                state.emittedVisibleText = true
+                                state.emittedVisibleItemKeys.insert(itemKey)
+                                state.emittedVisibleItemKeys.insert(idxKey)
                                 emitted.append(.contentDelta(refusal))
                             } else if let text = part["text"] as? String, !text.isEmpty {
-                                state.emittedVisibleText = true
+                                state.emittedVisibleItemKeys.insert(itemKey)
+                                state.emittedVisibleItemKeys.insert(idxKey)
                                 emitted.append(.contentDelta(text))
                             }
                         }
                     } else if allowTextFallback && kind == "refusal", let refusal = item["refusal"] as? String, !refusal.isEmpty {
-                        state.emittedVisibleText = true
+                        state.emittedVisibleItemKeys.insert(itemKey)
+                        state.emittedVisibleItemKeys.insert(idxKey)
                         emitted.append(.contentDelta(refusal))
                     }
                 }
-                emitted.append(contentsOf: extractUsageAndFinishEvents(from: resp, state: &state))
+                emitted.append(contentsOf: extractUsageAndFinishEvents(from: resp, state: &state, isIncompleteEvent: isIncomplete))
+            } else if isIncomplete && !state.reportedFinish {
+                state.reportedFinish = true
+                emitted.append(.finished(.length))
             }
             if let replay = state.replayEvent() { emitted.append(replay) }
 
@@ -686,17 +714,18 @@ public enum OpenAIResponsesAdapter {
 
     private static func extractUsageAndFinishEvents(
         from resp: [String: Any],
-        state: inout StreamParserState
+        state: inout StreamParserState,
+        isIncompleteEvent: Bool = false
     ) -> [LLMStreamEvent] {
         var events: [LLMStreamEvent] = []
         if let usage = resp["usage"] as? [String: Any] {
-            let inputTokens = usage["input_tokens"] as? Int
-            let outputTokens = usage["output_tokens"] as? Int
+            let inputTokens = LLMUsage.valid(usage["input_tokens"] as? Int)
+            let outputTokens = LLMUsage.valid(usage["output_tokens"] as? Int)
             if inputTokens != nil || outputTokens != nil {
                 events.append(.usage(promptTokens: inputTokens, completionTokens: outputTokens))
             }
             if let details = usage["input_tokens_details"] as? [String: Any],
-               let cached = details["cached_tokens"] as? Int, cached > 0 {
+               let cached = LLMUsage.valid(details["cached_tokens"] as? Int), cached > 0 {
                 events.append(.cacheUsage(cachedTokens: cached, cacheWriteTokens: nil))
             }
         }
@@ -709,7 +738,13 @@ public enum OpenAIResponsesAdapter {
             } else if let mapped = LLMFinishReason.fromProviderValue(reasonRaw) {
                 state.reportedFinish = true
                 events.append(.finished(mapped))
+            } else if isIncompleteEvent {
+                state.reportedFinish = true
+                events.append(.finished(.length))
             }
+        } else if isIncompleteEvent && !state.reportedFinish {
+            state.reportedFinish = true
+            events.append(.finished(.length))
         }
         return events
     }

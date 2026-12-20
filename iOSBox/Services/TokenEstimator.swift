@@ -107,7 +107,7 @@ enum TokenEstimator {
             let messages = TurnRetry.prior(in: conversation, replyID: retryReplyID) + [draft]
             let history = PromptAssembler.buildPromptHistory(messages: messages, limit: conversation.contextMessageLimit,
                                                              conversation: conversation, loadBinaryPayloads: false, draftCost: draftCost)
-            return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role) + 4 }
+            return history.reduce(0) { $0 + estimateTokens(for: $1.content, attachments: $1.attachments, api: api, role: $1.role, estimateStoredDocumentText: true) + 4 }
                 - estimateTokens(for: sampleText, attachments: sampleMedia, api: api)
         }
         // Bound the number of manual message selections retained per live conversation.
@@ -242,7 +242,7 @@ enum TokenEstimator {
         if !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
             let hasTavilyKey = hasTavilySearchKey()
             let hasKB = !omitKnowledge && !conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty
-            for tool in AgentToolRunner.definitions(hasTavilyKey: hasTavilyKey, hasKnowledgeBase: hasKB) {
+            for tool in AgentToolRunner.definitions(hasTavilyKey: hasTavilyKey, hasKnowledgeBase: hasKB, mcpTools: MCPServerStore.shared.activeToolDefinitions()) {
                 tokens += estimateTokens(for: tool.name + " " + tool.description + " " + tool.parametersSchemaJSON)
             }
         }
@@ -258,7 +258,7 @@ enum TokenEstimator {
                                                             api: windowAPI, estimateStoredDocumentText: true) + 4) : nil
         let history = historyTokens(in: conversation, hasMedia: attachments.contains(where: \.hasBinaryPayload),
                                     hasBody: !body.isEmpty, api: api, selection: historySelection, draftCost: charge, retryReplyID: retryReplyID)
-        let payload = estimateTokens(for: body, attachments: attachments, api: api)
+        let payload = estimateTokens(for: body, attachments: attachments, api: api, estimateStoredDocumentText: true)
         tokens += history + payload
         var estimate = pricedEstimate(tokens: tokens, target: effectiveTarget, providers: providers)
         estimate.history = history

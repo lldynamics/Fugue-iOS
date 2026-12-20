@@ -188,7 +188,8 @@ struct FugueLLMArchitectureTests {
         ))
 
         #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 500, retryAfter: nil, message: "temporary") != nil)
-        #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 408, retryAfter: nil, message: "timeout") != nil)
+        #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 408, retryAfter: nil, message: "timeout") == nil)
+        #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 504, retryAfter: nil, message: "gateway timeout") == nil)
         #expect(LLMResilienceExecutor.transientRetryDelay(statusCode: 429, retryAfter: 0.2, message: "insufficient_quota") == nil)
 
         // Retry-After + Request-ID

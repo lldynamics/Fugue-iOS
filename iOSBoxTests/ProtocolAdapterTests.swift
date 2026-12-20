@@ -277,7 +277,7 @@ final class ProtocolAdapterTests: XCTestCase {
         )
         let wire = try XCTUnwrap(openAIBody["messages"] as? [[String: Any]])
         XCTAssertEqual(wire.compactMap { $0["role"] as? String }, ["system", "user", "assistant", "user"])
-        XCTAssertEqual(wire[1]["content"] as? String, String(localized: "继续"))
+        XCTAssertEqual(wire[1]["content"] as? String, "Continue")
         XCTAssertEqual(wire[2]["content"] as? String, "First answer\n\nSecond answer")
         XCTAssertEqual(wire[3]["content"] as? String, "Follow-up\n\nMore detail")
 
@@ -303,7 +303,7 @@ final class ProtocolAdapterTests: XCTestCase {
         let contents = try XCTUnwrap(geminiBody["contents"] as? [[String: Any]])
         XCTAssertEqual(contents.compactMap { $0["role"] as? String }, ["user", "model", "user"])
         let leadingParts = try XCTUnwrap(contents[0]["parts"] as? [[String: Any]])
-        XCTAssertEqual(leadingParts.first?["text"] as? String, String(localized: "继续"))
+        XCTAssertEqual(leadingParts.first?["text"] as? String, "Continue")
         XCTAssertEqual((contents[1]["parts"] as? [[String: Any]])?.count, 2)
         XCTAssertEqual((contents[2]["parts"] as? [[String: Any]])?.count, 2)
     }

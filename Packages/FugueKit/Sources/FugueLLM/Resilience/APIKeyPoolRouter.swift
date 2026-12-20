@@ -35,7 +35,7 @@ public final class APIKeyPoolRouter: Sendable {
         guard OpenAICompatibleAdapter.isOpenRouter(baseURL) else { return keys }
         var invalidSlots: [String] = []
         for (index, key) in keys.enumerated() where !key.isEmpty {
-            if key.wholeMatch(of: #/sk-or-v1-[0-9a-f]{64}/#) != nil || isOpenRouterAccessToken(key) {
+            if key.wholeMatch(of: #/sk-or-v1-[0-9a-fA-F]{64}/#) != nil || isOpenRouterAccessToken(key) {
                 continue
             }
             invalidSlots.append(index == 0 ? String(localized: "主 Key") : String(localized: "备用 Key #\(index)"))

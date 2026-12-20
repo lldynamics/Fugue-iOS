@@ -116,6 +116,8 @@ public enum GeminiAdapter {
         var completed = false
         var reportedFinish = false
         var accumulatedThought = ""
+        var thoughtTruncated = false
+        var emittedToolCalls = 0
 
         for try await dataPart in SSEDecoder.events(bytes, maximumBytes: 20 * 1024 * 1024, onActivity: onActivity) {
             try Task.checkCancellation()
@@ -125,6 +127,8 @@ public enum GeminiAdapter {
             let outcome = try parsePayloadChunk(
                 obj,
                 accumulatedThought: &accumulatedThought,
+                thoughtTruncated: &thoughtTruncated,
+                emittedToolCalls: &emittedToolCalls,
                 reportedFinish: &reportedFinish
             ) { event in
                 continuation.yield(event)
@@ -150,11 +154,15 @@ public enum GeminiAdapter {
         var events: [LLMStreamEvent] = []
         var reportedFinish = false
         var accumulatedThought = ""
+        var thoughtTruncated = false
+        var emittedToolCalls = 0
 
         for obj in objects {
             _ = try parsePayloadChunk(
                 obj,
                 accumulatedThought: &accumulatedThought,
+                thoughtTruncated: &thoughtTruncated,
+                emittedToolCalls: &emittedToolCalls,
                 reportedFinish: &reportedFinish
             ) { event in
                 events.append(event)
@@ -166,6 +174,8 @@ public enum GeminiAdapter {
     private static func parsePayloadChunk(
         _ obj: [String: Any],
         accumulatedThought: inout String,
+        thoughtTruncated: inout Bool,
+        emittedToolCalls: inout Int,
         reportedFinish: inout Bool,
         emit: (LLMStreamEvent) -> Void
     ) throws -> Bool {
@@ -188,9 +198,14 @@ public enum GeminiAdapter {
                 for part in parts {
                     if let fnCall = part["functionCall"] as? [String: Any],
                        let name = fnCall["name"] as? String, !name.isEmpty {
+                        guard emittedToolCalls < 64, name.utf8.count <= 256 else {
+                            throw LLMError.unavailableTool
+                        }
+                        emittedToolCalls += 1
+                        let callID = (fnCall["id"] as? String).flatMap { $0.isEmpty || $0.utf8.count > 256 ? nil : $0 } ?? UUID().uuidString
                         let argsJSON = try LLMMessagePreprocessor.toolArgumentsJSON(fnCall["args"])
                         emit(.toolCall(LLMToolCall(
-                            id: UUID().uuidString,
+                            id: callID,
                             name: name,
                             argumentsJSON: argsJSON,
                             thoughtSignature: part["thoughtSignature"] as? String
@@ -231,6 +246,7 @@ public enum GeminiAdapter {
                                 if text.utf8.count <= remaining {
                                     accumulatedThought += text
                                 } else {
+                                    thoughtTruncated = true
                                     let prefix = text.utf8.prefix(remaining)
                                     for trim in 0...min(3, prefix.count) {
                                         if let chunk = String(bytes: prefix.dropLast(trim), encoding: .utf8) {
@@ -239,23 +255,27 @@ public enum GeminiAdapter {
                                         }
                                     }
                                 }
+                            } else {
+                                thoughtTruncated = true
                             }
                             emit(.reasoningDelta(text))
                         }
                         if let sig, !sig.isEmpty {
                             emit(.thinkingBlock(LLMThinkingBlock(
                                 thinking: accumulatedThought,
-                                signature: sig
+                                signature: thoughtTruncated ? nil : sig
                             )))
                             accumulatedThought = ""
+                            thoughtTruncated = false
                         }
                     } else {
                         if let sig, !sig.isEmpty {
                             emit(.thinkingBlock(LLMThinkingBlock(
                                 thinking: accumulatedThought,
-                                signature: sig
+                                signature: thoughtTruncated ? nil : sig
                             )))
                             accumulatedThought = ""
+                            thoughtTruncated = false
                         }
                         if !text.isEmpty {
                             emit(.contentDelta(text))
@@ -389,7 +409,7 @@ public enum GeminiAdapter {
         if let firstRole = contents.first?["role"] as? String, firstRole != "user" {
             contents.insert([
                 "role": "user",
-                "parts": [["text": String(localized: "继续")]]
+                "parts": [["text": "Continue"]]
             ], at: 0)
         }
 

@@ -70,6 +70,9 @@ final class TurnExecutionCoordinator {
             await sessionStore.stopGenerationAndWait(for: conversation.id)
         }
 
+        guard ChatExecutionUtilities.isAlive(conversation),
+              ChatExecutionUtilities.isAlive(userMessage) else { return .emptyInput }
+
         let active = ConversationTree.activeMessages(in: conversation)
         guard let idx = active.firstIndex(where: { $0.id == userMessage.id }) else { return .emptyInput }
 
@@ -114,6 +117,9 @@ final class TurnExecutionCoordinator {
         let requested = overrideTarget ?? SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers)
         guard let requested, let resolvedTarget = AssistancePolicy.resolve(requested, providers: providers) else { return }
         guard assistantMessage.comparisonGroupID == nil, !assistantMessage.isSynthesis else { return }
+
+        guard ChatExecutionUtilities.isAlive(conversation),
+              ChatExecutionUtilities.isAlive(assistantMessage) else { return }
 
         let active = ConversationTree.activeMessages(in: conversation)
         guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
@@ -238,6 +244,9 @@ final class TurnExecutionCoordinator {
               !assistantMessage.content.isEmpty else {
             return
         }
+
+        guard ChatExecutionUtilities.isAlive(conversation),
+              ChatExecutionUtilities.isAlive(assistantMessage) else { return }
 
         let active = ConversationTree.activeMessages(in: conversation)
         guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
@@ -506,12 +515,20 @@ final class TurnExecutionCoordinator {
         )
         slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: options.omitMemory,
             selectedIDs: options.selectedMemoryIDs, topic: trimmed, expected: memoryInfo, context: context)
+        let previousLeafBeforeTurn = conversation.activeLeafMessageID
+        let hasOtherActive = sessionStore.activeConversationIDs.contains { $0 != conversation.id }
         if turn.shouldUseTree { conversation.activeLeafMessageID = replyMsg.id }
         let incrementalAppend = original == nil && !turn.shouldUseTree
             && (turn.priorBranchMessages.last?.createdAt ?? .distantPast) <= turn.userMessage.createdAt
             && conversation.summarizeLinearAppend(user: turn.userMessage, reply: replyMsg, previousCount: turn.priorBranchMessages.count)
         if !incrementalAppend { conversation.recomputeSummary() }
-        guard mutator.saveNewTurn(in: context) else { return .saveFailed }
+        guard mutator.saveNewTurn(in: context, revert: (hasOtherActive && original == nil) ? {
+            conversation.messages.removeAll { $0.id == replyMsg.id || $0.id == turn.userMessage.id }
+            context.delete(replyMsg)
+            context.delete(turn.userMessage)
+            conversation.activeLeafMessageID = previousLeafBeforeTurn
+            conversation.recomputeSummary()
+        } : nil) else { return .saveFailed }
         sessionStore.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
         if incrementalAppend {
             mutator.searchIndexer.markMessagesChanged([turn.userMessage.id, replyMsg.id], conversationID: conversation.id, in: context.container)

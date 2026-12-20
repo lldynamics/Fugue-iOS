@@ -105,6 +105,8 @@ final class StreamingSlotState {
     @ObservationIgnored private var lastPublishedAt: ContinuousClock.Instant
     @ObservationIgnored private var lastCheckpointAt: ContinuousClock.Instant
     @ObservationIgnored private var dirtyForCheckpoint: Bool = false
+    @ObservationIgnored private var dirtyForUI: Bool = false
+    @ObservationIgnored private var lastDeltaWasReasoning: Bool = false
     @ObservationIgnored private var coalesceTask: Task<Void, Never>?
     @ObservationIgnored private var checkpointHandler: (@MainActor (String, String, Int?) throws -> Void)?
     @ObservationIgnored private var liveActivityHandler: (@MainActor (String, Bool) -> Void)?
@@ -153,7 +155,9 @@ final class StreamingSlotState {
 
     var currentStagedContent: String { stagedContent }
     var currentStagedReasoning: String { stagedReasoning }
-    private var isCurrentlyReasoning: Bool { stagedContent.isEmpty && !stagedReasoning.isEmpty }
+    private var isCurrentlyReasoning: Bool {
+        lastDeltaWasReasoning || (stagedContent.isEmpty && !stagedReasoning.isEmpty)
+    }
 
     private func cancelCoalesceTask() {
         coalesceTask?.cancel()
@@ -179,6 +183,8 @@ final class StreamingSlotState {
         guard !delta.isEmpty else { return }
         stagedReasoning.append(delta)
         dirtyForCheckpoint = true
+        dirtyForUI = true
+        lastDeltaWasReasoning = true
         scheduleFramePublish(isReasoning: true)
     }
 
@@ -190,6 +196,8 @@ final class StreamingSlotState {
         }
         stagedContent.append(delta)
         dirtyForCheckpoint = true
+        dirtyForUI = true
+        lastDeltaWasReasoning = false
         mathParagraphs.append(delta) { paragraph in
             let baseSize = UIFont.preferredFont(forTextStyle: .body).pointSize * AppPreferences.shared.fontScale
             MathRenderer.prewarmAsync(
@@ -210,16 +218,22 @@ final class StreamingSlotState {
         }
     }
 
-    func resetForRetry(initialContent: String = "", initialReasoning: String = "") {
+    func resetForRetry(
+        initialContent: String = "",
+        initialReasoning: String = "",
+        initialThinkingDurationMs: Int? = nil
+    ) {
         cancelCoalesceTask()
         stagedContent = initialContent
         stagedReasoning = initialReasoning
-        stagedThinkingDurationMs = nil
+        stagedThinkingDurationMs = initialThinkingDurationMs
         mathParagraphs = StreamingMathParagraphs(initialText: initialContent)
         liveContent = initialContent
         liveReasoning = initialReasoning
-        thinkingDurationMs = nil
+        thinkingDurationMs = initialThinkingDurationMs
         dirtyForCheckpoint = false
+        dirtyForUI = false
+        lastDeltaWasReasoning = false
         lastCheckpointAt = .now
     }
 
@@ -228,6 +242,8 @@ final class StreamingSlotState {
         mathParagraphs = StreamingMathParagraphs(initialText: content)
         liveContent = content
         dirtyForCheckpoint = true
+        dirtyForUI = false
+        lastDeltaWasReasoning = false
     }
 
     /// Publishes staged strings immediately to SwiftUI and writes a SwiftData checkpoint only when
@@ -248,6 +264,8 @@ final class StreamingSlotState {
         liveContent = stagedContent
         liveReasoning = stagedReasoning
         if let stagedThinkingDurationMs { self.thinkingDurationMs = stagedThinkingDurationMs }
+        dirtyForUI = false
+        lastDeltaWasReasoning = false
         finishStreamingObserver()
         persistCheckpointIfDirty(force: true)
     }
@@ -257,16 +275,21 @@ final class StreamingSlotState {
         finishStreamingObserver()
     }
 
+    private var effectiveFrameBudget: Duration {
+        stagedContent.utf8.count > 8_192 ? max(frameBudget, .milliseconds(48)) : frameBudget
+    }
+
     private func scheduleFramePublish(isReasoning: Bool) {
         let now = ContinuousClock.now
         let elapsed = lastPublishedAt.duration(to: now)
-        if elapsed >= frameBudget && coalesceTask == nil {
+        let budget = effectiveFrameBudget
+        if elapsed >= budget && coalesceTask == nil {
             publishStagedToUI(isReasoning: isReasoning)
             persistCheckpointIfDirty(force: false)
             return
         }
         guard coalesceTask == nil else { return }
-        let remaining = max(.milliseconds(4), frameBudget - elapsed)
+        let remaining = max(.milliseconds(4), budget - elapsed)
         coalesceTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: remaining) } catch { return }
             guard let self, !Task.isCancelled else { return }
@@ -278,8 +301,8 @@ final class StreamingSlotState {
 
     private func publishStagedToUI(isReasoning: Bool) {
         // A checkpoint retry may have no new tokens to display.
-        guard liveContent != stagedContent || liveReasoning != stagedReasoning ||
-                thinkingDurationMs != stagedThinkingDurationMs else { return }
+        guard dirtyForUI || thinkingDurationMs != stagedThinkingDurationMs else { return }
+        dirtyForUI = false
         liveContent = stagedContent
         liveReasoning = stagedReasoning
         thinkingDurationMs = stagedThinkingDurationMs
