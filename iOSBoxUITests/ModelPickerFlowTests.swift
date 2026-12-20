@@ -273,17 +273,7 @@ final class ModelPickerFlowTests: XCTestCase {
     }
 
     private func tapWhenSettled(_ button: XCUIElement, in app: XCUIApplication) {
-        var previous: CGRect?
-        let ready = NSPredicate { _, _ in
-            guard button.exists && button.isHittable && button.isEnabled else {
-                previous = nil
-                return false
-            }
-            let frame = button.frame
-            defer { previous = frame }
-            return !frame.isEmpty && frame == previous && app.frame.contains(frame)
-        }
-        wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 8)
+        wait(for: [app.settledPosition(of: button)], timeout: 8)
         button.tap()
     }
 

@@ -86,8 +86,32 @@ extension XCUIApplication {
             return
         }
         openWorkspaceFriends(file: file, line: line)
-        if title == "学习" { buttons["friends.coach"].tap() }
+        if title == "学习" {
+            let coach = buttons["friends.coach"]
+            // On iPad the transition to Friends can collapse the sidebar.
+            // The row appears in the hierarchy before it has finished moving.
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                let ready = XCTWaiter.wait(for: [settledPosition(of: coach)], timeout: 5)
+                XCTAssertEqual(ready, .completed, debugDescription, file: file, line: line)
+                guard ready == .completed else { return }
+            }
+            coach.tap()
+        }
         if title == "圆桌" { buttons["friends.roundtables"].tap() }
+    }
+
+    func settledPosition(of button: XCUIElement) -> XCTNSPredicateExpectation {
+        var previous: CGRect?
+        let ready = NSPredicate { [self] _, _ in
+            guard button.exists && button.isHittable && button.isEnabled else {
+                previous = nil
+                return false
+            }
+            let rect = button.frame
+            defer { previous = rect }
+            return !rect.isEmpty && rect == previous && frame.contains(rect)
+        }
+        return XCTNSPredicateExpectation(predicate: ready, object: nil)
     }
 
     func openWorkspaceFriends(file: StaticString = #filePath, line: UInt = #line) {

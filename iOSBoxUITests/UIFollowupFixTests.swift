@@ -115,9 +115,7 @@ final class UIFollowupFixTests: XCTestCase {
         let isPhone = UIDevice.current.userInterfaceIdiom == .phone
         XCTAssertFalse(app.buttons[isPhone ? "workspace.usage" : "用量"].exists)
         app.openWorkspaceSettings()
-        let usage = app.buttons["用量与费用账本"]
-        reveal(usage, in: app)
-        XCTAssertTrue(usage.isHittable, app.debugDescription)
+        _ = settingsButton("用量与费用账本", in: app)
         if isPhone { app.navigationBars["服务商与设置"].buttons["完成"].tap() }
         openHistoryChat("读书小组", in: app)
         XCTAssertTrue(app.staticTexts["chat.archivedRoundtable"].waitForExistence(timeout: 8), app.debugDescription)
@@ -138,15 +136,19 @@ final class UIFollowupFixTests: XCTestCase {
         XCTAssertFalse(full.buttons["邀请 旅人 进群"].exists)
     }
 
-    private func openWebDAV(in app: XCUIApplication) {
-        app.openWorkspaceSettings()
+    private func settingsButton(_ name: String, in app: XCUIApplication) -> XCUIElement {
         // On iPad, swiping the window scrolls the overview instead of the settings sidebar.
         let directory = app.collectionViews["settings.providerList"]
         XCTAssertTrue(directory.waitForExistence(timeout: 5), app.debugDescription)
-        let webDAV = directory.buttons["settings.webDAV"]
-        reveal(webDAV, in: directory)
-        XCTAssertTrue(webDAV.isHittable, app.debugDescription)
-        webDAV.tap()
+        let button = directory.buttons[name]
+        reveal(button, in: directory)
+        XCTAssertTrue(button.isHittable, app.debugDescription)
+        return button
+    }
+
+    private func openWebDAV(in app: XCUIApplication) {
+        app.openWorkspaceSettings()
+        settingsButton("settings.webDAV", in: app).tap()
     }
 
     func testWebDAVExplainsDisabledSyncAndKeepsFieldLabels() {
@@ -176,11 +178,24 @@ final class UIFollowupFixTests: XCTestCase {
         let app = launch(["-iosbox.pref.webDAVAutoSyncEnabled", "YES"])
         openWebDAV(in: app)
         let toggle = app.switches["开启自动静默同步"]
-        reveal(toggle, in: app)
+        let form = app.collectionViews.containing(.textField, identifier: "远端文件路径").firstMatch
+        XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        // A sliver of the row may be hittable while the switch itself is offscreen.
+        let window = app.windows.firstMatch.frame
+        for _ in 0..<4 {
+            if toggle.exists && window.contains(toggle.frame) && toggle.isHittable { break }
+            form.swipeUp(velocity: .slow)
+        }
         XCTAssertTrue(toggle.isHittable && toggle.isEnabled, app.debugDescription)
         XCTAssertEqual(toggle.value as? String, "1")
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let nested = toggle.switches.firstMatch
+        let control = nested.exists ? nested : toggle
+        XCTAssertTrue(control.isHittable && window.contains(control.frame), app.debugDescription)
+        control.tap()
+        let off = NSPredicate(format: "value == %@", "0")
+        wait(for: [XCTNSPredicateExpectation(predicate: off, object: toggle)], timeout: 5)
         XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertFalse(toggle.isEnabled)
     }
 
     func testVoiceModelPresetsAreLabeledAndEasyToTap() {

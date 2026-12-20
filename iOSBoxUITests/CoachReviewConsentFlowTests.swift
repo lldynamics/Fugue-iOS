@@ -19,8 +19,17 @@ final class CoachReviewConsentFlowTests: XCTestCase {
     }
 
     private func reveal(_ button: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<12 where !button.isHittable { app.swipeUp() }
+        let lesson = app.scrollViews.containing(.staticText, identifier: "Bookshop conversation").firstMatch
+        XCTAssertTrue(lesson.exists, app.debugDescription)
+        // A sliver above the home indicator can be hittable while the tap
+        // lands outside the lesson. Scroll until the whole action is exposed.
+        let viewport = lesson.frame.intersection(app.frame).insetBy(dx: 0, dy: 8)
+        for _ in 0..<12 {
+            if button.exists && viewport.contains(button.frame) && button.isHittable { break }
+            lesson.swipeUp()
+        }
         XCTAssertTrue(button.isHittable, app.debugDescription)
+        XCTAssertTrue(!button.frame.isEmpty && viewport.contains(button.frame), app.debugDescription)
     }
 
     private func assertArchivedPractice(in app: XCUIApplication) {

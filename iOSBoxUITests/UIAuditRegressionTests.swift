@@ -156,12 +156,25 @@ final class UIAuditRegressionTests: XCTestCase {
         XCTAssertTrue(model.label.contains("语音输出"))
         model.tap()
         XCTAssertTrue(app.navigationBars["模型详情与测速"].waitForExistence(timeout: 8))
-        func status(_ feature: String) -> String? {
-            app.descendants(matching: .any).matching(identifier: "model.media." + feature).firstMatch.value as? String
+        func capability(_ feature: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "model.media." + feature).firstMatch
         }
-        XCTAssertEqual(status("imageOutput"), "不支持")
-        XCTAssertEqual(status("audioInput"), "支持")
-        XCTAssertEqual(status("audioOutput"), "支持")
+        let imageOutput = capability("imageOutput")
+        let audioInput = capability("audioInput")
+        let audioOutput = capability("audioOutput")
+        XCTAssertTrue(imageOutput.waitForExistence(timeout: 5))
+        XCTAssertEqual(imageOutput.value as? String, "不支持")
+        // On short landscape screens the medium sheet ends between the two audio rows.
+        // Scroll the inspector itself, leaving the provider list behind it in place.
+        let form = app.collectionViews.containing(.other, identifier: "model.media.imageOutput").firstMatch
+        for _ in 0..<3 where !audioOutput.exists || !audioOutput.isHittable {
+            XCTAssertTrue(form.exists, app.debugDescription)
+            form.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(audioInput.waitForExistence(timeout: 5))
+        XCTAssertEqual(audioInput.value as? String, "支持")
+        XCTAssertTrue(audioOutput.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(audioOutput.value as? String, "支持")
         capture("Model media capabilities", app: app)
     }
 

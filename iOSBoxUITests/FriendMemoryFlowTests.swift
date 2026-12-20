@@ -81,6 +81,11 @@ final class FriendMemoryFlowTests: XCTestCase {
         raw.tap()
         raw.typeText(article)
         XCTAssertTrue(preview.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        // On iPad the sheet and its toolbar move together as the keyboard opens.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            waitForSettledKeyboard(in: app, nextTo: preview)
+        }
+        XCTAssertEqual(raw.value as? String, article)
         preview.tap()
         let excerpt = app.textViews["参考片段"]
         XCTAssertTrue(excerpt.waitForExistence(timeout: 5), app.debugDescription)
