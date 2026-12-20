@@ -20,20 +20,32 @@ final class LiveVoicePlaybackTracker {
     private(set) var outputAudioFrames = 0
 
     private var playbackItem: String?
-    private var discardedItem: String?
+    private var discardedItems: Set<String> = []
+    private var discardedOrder: [String] = []
+    private static let maxDiscardedItems = 32
     private var playbackStart: AVAudioFramePosition = 0
     private var playbackFrames: AVAudioFramePosition = 0
     private var receivedPlaybackEnd = false
     private var playbackContentIndex = 0
 
     func isDiscarded(_ itemID: String) -> Bool {
-        itemID == discardedItem
+        discardedItems.contains(itemID)
+    }
+
+    private func recordDiscarded(_ itemID: String) {
+        guard discardedItems.insert(itemID).inserted else { return }
+        discardedOrder.append(itemID)
+        if discardedOrder.count > Self.maxDiscardedItems {
+            let evicted = discardedOrder.removeFirst()
+            discardedItems.remove(evicted)
+        }
     }
 
     func reset() {
         outputAudioFrames = 0
         playbackItem = nil
-        discardedItem = nil
+        discardedItems.removeAll()
+        discardedOrder.removeAll()
         playbackStart = 0
         playbackFrames = 0
         receivedPlaybackEnd = false
@@ -47,7 +59,7 @@ final class LiveVoicePlaybackTracker {
         pipeline: (any LiveVoicePlaybackOutput)?,
         meters: LiveVoiceAudioMeters
     ) {
-        guard itemID != discardedItem else { return }
+        guard !discardedItems.contains(itemID) else { return }
         if playbackItem != itemID {
             pipeline?.beginPlaybackItem()
             receivedPlaybackEnd = false
@@ -114,7 +126,7 @@ final class LiveVoicePlaybackTracker {
             transcript.markInterrupted(item: item)
         }
         if cutShort {
-            discardedItem = item
+            recordDiscarded(item)
         }
         pipeline?.stopAndDiscardPlayback(resumePlayer: resumePlayer)
         playbackItem = nil

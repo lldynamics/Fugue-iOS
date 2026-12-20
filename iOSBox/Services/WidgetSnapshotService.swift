@@ -83,15 +83,9 @@ final class WidgetSnapshotService {
         if let suppliedBookmarkedCount {
             bookmarkedCount = suppliedBookmarkedCount
         } else {
-            let metadataMessages = (try? context.fetch(
-                FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.assistanceMetadataData != nil })
-            )) ?? []
-            bookmarkedCount = metadataMessages.reduce(into: 0) { count, message in
-                guard message.conversation?.isDeleted != true else { return }
-                if Self.isBookmarkedMetadataPayload(message.assistanceMetadataData) {
-                    count += 1
-                }
-            }
+            bookmarkedCount = (try? context.fetchCount(
+                FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.isBookmarked && !$0.isContextDivider })
+            )) ?? 0
         }
 
         let snapshot = Self.makeSnapshot(

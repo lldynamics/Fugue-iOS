@@ -182,7 +182,7 @@ final class LiveVoiceTurnController {
         state: LiveVoiceCallState,
         isSessionManagedTurns: Bool,
         transport: LiveVoiceTransport,
-        adapter: (any RealtimeVoiceProtocolAdapter)?,
+        adapterProvider: @MainActor () -> (any RealtimeVoiceProtocolAdapter)?,
         updateAdapter: @MainActor (any RealtimeVoiceProtocolAdapter) -> Void,
         rotateSocket: @MainActor (_ tapToTalk: Bool, _ generationID: UUID) async throws -> Void,
         onFail: @MainActor (Error) -> Void
@@ -193,7 +193,7 @@ final class LiveVoiceTurnController {
               !state.changingTurnMode, !state.sendingText,
               !state.isFinishing,
               let socket = transport.socket,
-              var currentAdapter = adapter,
+              let initialAdapter = adapterProvider(),
               let id = state.phase.generation else {
             return
         }
@@ -201,7 +201,7 @@ final class LiveVoiceTurnController {
         do {
             try transport.validateOutbound()
             if automaticUtterance != nil {
-                try await flushAutomaticTurn(config: config, adapter: currentAdapter, socket: socket, transport: transport)
+                try await flushAutomaticTurn(config: config, adapter: initialAdapter, socket: socket, transport: transport)
                 guard try await waitWhile(ticks: 25, generationID: id, state: state, { automaticUtterance != nil }) else { return }
                 guard automaticUtterance == nil else {
                     state.changingTurnMode = false
@@ -209,7 +209,8 @@ final class LiveVoiceTurnController {
                     return
                 }
             }
-            guard state.phase.generation == id, !state.isFinishing else { return }
+            guard state.phase.generation == id, !state.isFinishing,
+                  var currentAdapter = adapterProvider() else { return }
 
             if currentAdapter.supportsInPlaceTurnModeSwitch {
                 let frames = currentAdapter.prepareSwitchToTapTurnsFrames()

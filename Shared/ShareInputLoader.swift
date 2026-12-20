@@ -138,15 +138,49 @@ enum ShareInputLoader {
     private static func loadSharedPDF(from provider: NSItemProvider) async throws -> MessageAttachment {
         let suggestedName = provider.suggestedName
         return try await loadFile(from: provider, type: UTType.pdf.identifier) { url in
-            let (fileURL, data) = try readBoundedRegularFile(at: url, maxBytes: maximumSharedPDFBytes, requireExactNonEmpty: true, limitError: .pdfLimit)
-            guard data.prefix(1024).range(of: pdfHeaderMagic) != nil else { throw SystemEntryError.invalidInput }
-            let name = suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? fileURL.lastPathComponent
-            let stem = String((((name as NSString).lastPathComponent as NSString).deletingPathExtension).prefix(240))
-            let filename = (stem.isEmpty ? "Document" : stem) + ".pdf"
-            return MessageAttachment(
-                kind: .document, fileName: filename, mimeType: "application/pdf",
-                dataBase64: data.base64EncodedString(), byteSize: data.count, sendOriginalPDF: true
-            )
+            guard let fileURL = url, fileURL.isFileURL else { throw SystemEntryError.invalidInput }
+            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values?.isRegularFile == true, values?.isSymbolicLink == false else { throw SystemEntryError.invalidInput }
+            if let reportedSize = values?.fileSize {
+                guard reportedSize > 0 else { throw SystemEntryError.invalidInput }
+                guard reportedSize <= maximumSharedPDFBytes else { throw SystemEntryError.pdfLimit }
+            }
+            let reader = try FileHandle(forReadingFrom: fileURL)
+            defer { try? reader.close() }
+            let stagedURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("share-staged-\(UUID().uuidString).pdf")
+            FileManager.default.createFile(atPath: stagedURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            do {
+                let writer = try FileHandle(forWritingTo: stagedURL)
+                defer { try? writer.close() }
+                var totalBytes = 0
+                var headerSample = Data()
+                let chunkSize = 256 * 1024
+                while true {
+                    let chunk = try reader.read(upToCount: chunkSize) ?? Data()
+                    if chunk.isEmpty { break }
+                    totalBytes += chunk.count
+                    if totalBytes > maximumSharedPDFBytes { throw SystemEntryError.pdfLimit }
+                    if headerSample.count < 1024 {
+                        headerSample.append(chunk.prefix(1024 - headerSample.count))
+                    }
+                    try writer.write(contentsOf: chunk)
+                }
+                guard totalBytes > 0, headerSample.range(of: pdfHeaderMagic) != nil else {
+                    throw SystemEntryError.invalidInput
+                }
+                let name = suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? fileURL.lastPathComponent
+                let stem = String((((name as NSString).lastPathComponent as NSString).deletingPathExtension).prefix(240))
+                let filename = (stem.isEmpty ? "Document" : stem) + ".pdf"
+                return MessageAttachment(
+                    kind: .document, fileName: filename, mimeType: "application/pdf",
+                    dataBase64: "\(SystemEntryStore.stagedFilePrefix)\(stagedURL.path)",
+                    byteSize: totalBytes, sendOriginalPDF: true
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: stagedURL)
+                throw error
+            }
         }
     }
 

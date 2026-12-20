@@ -4,8 +4,9 @@ var ExtensionPreprocessingJS = {
         try {
             var maxChars = 60000;
             var maxURLChars = 8192;
-            var remainingNodeBudget = 20000;
+            var passNodeBudget = 12000;
             var wasTruncated = false;
+            var hiddenCache = typeof WeakMap === "function" ? new WeakMap() : null;
 
             var excludedTags = {
                 SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, NAV: 1, HEADER: 1,
@@ -20,29 +21,79 @@ var ExtensionPreprocessingJS = {
                 return el && el.tagName ? String(el.tagName).toUpperCase() : "";
             }
 
+            function isTransparentColor(value) {
+                if (typeof value !== "string") return false;
+                var normalized = value.trim().toLowerCase();
+                if (!normalized) return false;
+                if (normalized === "transparent") return true;
+                var m = /^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(normalized);
+                if (m) return parseFloat(m[1]) < 0.01;
+                return false;
+            }
+
+            function isZeroDimension(value) {
+                return typeof value === "string" && /^\s*0(?:\.0+)?(?:px)?\s*$/i.test(value);
+            }
+
             function isNodeSelfHidden(el) {
                 if (!el || el.nodeType !== 1) return false;
-                if (el.hidden) return true;
-                if (el.getAttribute) {
+                if (hiddenCache && hiddenCache.has(el)) return hiddenCache.get(el);
+                var hidden = false;
+                if (el.hidden) {
+                    hidden = true;
+                } else if (el.getAttribute) {
                     var ariaHidden = el.getAttribute("aria-hidden");
-                    if (ariaHidden && String(ariaHidden).toLowerCase() === "true") return true;
-                    var inlineStyle = el.getAttribute("style");
-                    if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?(?:\s*!important)?\s*(?:;|$))/i.test(inlineStyle)) {
-                        return true;
+                    if (ariaHidden && String(ariaHidden).toLowerCase() === "true") {
+                        hidden = true;
+                    } else {
+                        var inlineStyle = el.getAttribute("style");
+                        if (inlineStyle && /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+[0-4]?\d*)?(?:\s*!important)?\s*(?:;|$)|clip-path\s*:\s*inset\(\s*100%)/i.test(inlineStyle)) {
+                            hidden = true;
+                        }
                     }
                 }
-                if (el.style && (el.style.display === "none" || el.style.visibility === "hidden" || el.style.opacity === "0")) {
-                    return true;
+                if (!hidden && el.style) {
+                    if (el.style.display === "none" || el.style.visibility === "hidden") {
+                        hidden = true;
+                    } else if (typeof el.style.opacity === "string" && el.style.opacity.length > 0) {
+                        var inlineOpacity = parseFloat(el.style.opacity);
+                        if (!isNaN(inlineOpacity) && inlineOpacity < 0.05) hidden = true;
+                    }
                 }
-                if (typeof window !== "undefined" && window.getComputedStyle) {
+                if (!hidden && typeof window !== "undefined" && window.getComputedStyle) {
                     try {
                         var cs = window.getComputedStyle(el);
-                        if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) {
-                            return true;
+                        if (cs) {
+                            if (cs.display === "none" || cs.visibility === "hidden") {
+                                hidden = true;
+                            } else if (typeof cs.opacity === "string" && cs.opacity.length > 0) {
+                                var computedOpacity = parseFloat(cs.opacity);
+                                if (!isNaN(computedOpacity) && computedOpacity < 0.05) hidden = true;
+                            }
+                            if (!hidden && isTransparentColor(cs.color)) {
+                                hidden = true;
+                            }
+                            if (!hidden) {
+                                var clipPath = cs.clipPath || cs.webkitClipPath || "";
+                                if (typeof clipPath === "string" && /inset\(\s*100%/i.test(clipPath)) {
+                                    hidden = true;
+                                }
+                            }
+                            if (!hidden) {
+                                var ov = String(cs.overflow || "").toLowerCase();
+                                var ovX = String(cs.overflowX || "").toLowerCase();
+                                var ovY = String(cs.overflowY || "").toLowerCase();
+                                var clipsX = ov === "hidden" || ov === "clip" || ovX === "hidden" || ovX === "clip";
+                                var clipsY = ov === "hidden" || ov === "clip" || ovY === "hidden" || ovY === "clip";
+                                if ((clipsX && isZeroDimension(cs.width)) || (clipsY && isZeroDimension(cs.height))) {
+                                    hidden = true;
+                                }
+                            }
                         }
                     } catch (_) {}
                 }
-                return false;
+                if (hiddenCache) hiddenCache.set(el, hidden);
+                return hidden;
             }
 
             function isZeroFontForText(el) {
@@ -51,7 +102,8 @@ var ExtensionPreprocessingJS = {
                     try {
                         var cs = window.getComputedStyle(el);
                         if (cs && typeof cs.fontSize === "string" && cs.fontSize.length > 0) {
-                            return parseFloat(cs.fontSize) === 0;
+                            var size = parseFloat(cs.fontSize);
+                            return !isNaN(size) && size < 1;
                         }
                     } catch (_) {}
                 }
@@ -59,12 +111,16 @@ var ExtensionPreprocessingJS = {
                 var parentBudget = 128;
                 while (cur && cur.nodeType === 1 && parentBudget-- > 0) {
                     if (cur.style && typeof cur.style.fontSize === "string" && cur.style.fontSize.length > 0) {
-                        return parseFloat(cur.style.fontSize) === 0;
+                        var s = parseFloat(cur.style.fontSize);
+                        return !isNaN(s) && s < 1;
                     }
                     if (cur.getAttribute) {
                         var st = cur.getAttribute("style");
                         var m = st && /(?:^|;)\s*font-size\s*:\s*([^;]+)/i.exec(st);
-                        if (m) return parseFloat(m[1]) === 0;
+                        if (m) {
+                            var parsed = parseFloat(m[1]);
+                            return !isNaN(parsed) && parsed < 1;
+                        }
                     }
                     cur = cur.parentElement || cur.parentNode;
                 }
@@ -107,7 +163,8 @@ var ExtensionPreprocessingJS = {
                     });
             }
 
-            function extractFromNode(rootNode) {
+            function extractFromNode(rootNode, budget) {
+                var activeBudget = budget || { remaining: passNodeBudget };
                 if (!rootNode || isNodeSelfHidden(rootNode)) {
                     return { text: "", truncated: false };
                 }
@@ -145,7 +202,7 @@ var ExtensionPreprocessingJS = {
                     }
                     var node = item.node;
                     if (!node) continue;
-                    if (remainingNodeBudget-- <= 0) {
+                    if (activeBudget.remaining-- <= 0) {
                         hitLimit = true;
                         break;
                     }
@@ -194,7 +251,7 @@ var ExtensionPreprocessingJS = {
 
                         var kids = node.childNodes;
                         if (kids && kids.length) {
-                            var remainingNodes = Math.max(0, remainingNodeBudget - stack.length);
+                            var remainingNodes = Math.max(0, activeBudget.remaining - stack.length);
                             if (kids.length > remainingNodes) hitLimit = true;
                             for (var k = Math.min(kids.length, remainingNodes) - 1; k >= 0; k--) {
                                 stack.push({
@@ -259,8 +316,9 @@ var ExtensionPreprocessingJS = {
                 var cumulativeSubstantiveLen = 0;
                 var bestArticleText = "";
                 var articleTruncated = false;
+                var articleBudget = { remaining: passNodeBudget };
                 for (var m = 0; m < topArticles.length; m++) {
-                    var extracted = extractFromNode(topArticles[m]);
+                    var extracted = extractFromNode(topArticles[m], articleBudget);
                     if (extracted.truncated) articleTruncated = true;
                     if (extracted.text.length > bestArticleText.length) {
                         bestArticleText = extracted.text;
@@ -289,9 +347,9 @@ var ExtensionPreprocessingJS = {
                 if (!chosenText || chosenText.length < 120) {
                     var fallbackRoot = mainEl || bodyEl;
                     if (fallbackRoot) {
-                        var fb = extractFromNode(fallbackRoot);
+                        var fb = extractFromNode(fallbackRoot, { remaining: passNodeBudget });
                         if (fb.text.length === 0 && fallbackRoot !== bodyEl && bodyEl) {
-                            fb = extractFromNode(bodyEl);
+                            fb = extractFromNode(bodyEl, { remaining: passNodeBudget });
                         }
                         if (fb.text.length > chosenText.length) {
                             chosenText = fb.text;
@@ -299,7 +357,7 @@ var ExtensionPreprocessingJS = {
                         }
                     }
                 } else if (mainEl) {
-                    var mainExtracted = extractFromNode(mainEl);
+                    var mainExtracted = extractFromNode(mainEl, { remaining: passNodeBudget });
                     if (mainExtracted.text.length > chosenText.length * 2.5) {
                         chosenText = mainExtracted.text;
                         chosenTruncated = mainExtracted.truncated;

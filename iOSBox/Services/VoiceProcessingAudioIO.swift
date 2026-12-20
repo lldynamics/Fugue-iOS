@@ -83,7 +83,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let captured = Atomic(0)
     private let captureRead = Atomic(0)
     private let captureWrite = Atomic(0)
-    private let captureBuffer = PCMByteBuffer(capacity: 96_000)
+    private let captureBuffer: PCMByteBuffer
     private let playbackBuffer = PCMByteBuffer(capacity: maxQueuedBytes)
     private let lifecycleLock = NSLock()
     private let activeUnit = Atomic<UInt>(0)
@@ -92,7 +92,7 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
     private var unit: AudioUnit?
     private let sampleCapacity = 8192
-    private static let maxQueuedBytes = 24_000 * 2 * 180
+    private static let maxQueuedBytes = 24_000 * 2 * 60
     private let input: UnsafeMutablePointer<Int16>
     var isRunning: Bool { running.load(ordering: .acquiring) }
     var microphone: AsyncStream<Data> { stream.stream }
@@ -112,9 +112,10 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     init(coaching: Bool = false, captureMuted: VoiceCaptureMute = VoiceCaptureMute(), immediatePlayback: Bool = false) {
         self.captureMuted = captureMuted
         self.immediatePlayback = immediatePlayback
+        self.captureBuffer = PCMByteBuffer(capacity: immediatePlayback ? 0 : 96_000)
         minimumReserve = immediatePlayback ? 2 : (coaching ? 160 : 240) * Self.bytesPerMillisecond
         output = OSAllocatedUnfairLock(initialState: Playback(reserveBytes: minimumReserve))
-        input = .allocate(capacity: sampleCapacity)
+        input = .allocate(capacity: immediatePlayback ? 0 : sampleCapacity)
     }
     deinit { stop(); input.deallocate() }
 

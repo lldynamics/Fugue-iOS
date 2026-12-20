@@ -114,11 +114,9 @@ private struct QuickLaunchWidgetEntryView: View {
     }
 
     @Environment(\.widgetFamily) private var family
-    @AppStorage(WidgetSnapshotStore.sharedLockKey, store: UserDefaults(suiteName: WidgetSnapshotStore.groupID)) private var appLockEnabled = true
-    @AppStorage(WidgetSnapshotStore.recentTitlesKey, store: UserDefaults(suiteName: WidgetSnapshotStore.groupID)) private var allowsRecentTitles = false
     let entry: QuickLaunchTimelineEntry
 
-    private var showRecentTitles: Bool { !appLockEnabled && allowsRecentTitles && entry.snapshot.showRecentTitles }
+    private var showRecentTitles: Bool { entry.snapshot.showRecentTitles }
 
     @ViewBuilder
     private func quickActionButton<Label: View>(
@@ -252,7 +250,7 @@ private struct QuickLaunchWidgetEntryView: View {
                     .lineLimit(1)
             }
 
-            if !appLockEnabled && entry.snapshot.bookmarkedCount > 0 {
+            if entry.snapshot.bookmarkedCount > 0 {
                 Text("收藏 \(entry.snapshot.bookmarkedCount) 条")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.cyan.opacity(0.9))
@@ -418,7 +416,7 @@ private struct QuickLaunchWidgetEntryView: View {
 
     @ViewBuilder
     private var statusBadge: some View {
-        if !appLockEnabled && entry.snapshot.bookmarkedCount > 0 {
+        if entry.snapshot.bookmarkedCount > 0 {
             statusBadgePill(Text("已就绪 \(entry.snapshot.readyModelCount) 模型 · 收藏 \(entry.snapshot.bookmarkedCount)"))
         } else if entry.snapshot.readyModelCount > 0 {
             statusBadgePill(Text("已就绪 \(entry.snapshot.readyModelCount) 模型"))
@@ -521,7 +519,7 @@ private struct QuickLaunchWidgetEntryView: View {
         if let url = URL(string: "iosbox://conversation/\(item.id.uuidString)") {
             let prominent = style == .prominentCard
             let isInline = style == .inline
-            let stamp = isInline ? "" : relativeTimeText(for: item.updatedAt)
+            let showTimestamp = !isInline && item.updatedAt > Date.distantPast.addingTimeInterval(86400)
             Link(destination: url) {
                 HStack(spacing: isInline ? 6 : 8) {
                     Image(systemName: item.isPinned ? "pin.fill" : "bubble.left")
@@ -546,11 +544,12 @@ private struct QuickLaunchWidgetEntryView: View {
                             .background(.cyan.opacity(0.16), in: Capsule())
                     }
 
-                    if !stamp.isEmpty {
-                        Text(verbatim: stamp)
+                    if showTimestamp {
+                        Text(item.updatedAt, style: .relative)
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.54))
                             .lineLimit(1)
+                            .multilineTextAlignment(.trailing)
                             .privacySensitive()
                     }
 
@@ -612,16 +611,5 @@ private struct QuickLaunchWidgetEntryView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(.white.opacity(0.08), lineWidth: 1)
         )
-    }
-
-    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-
-    private func relativeTimeText(for date: Date) -> String {
-        guard date > Date.distantPast.addingTimeInterval(86400) else { return "" }
-        return Self.relativeDateFormatter.localizedString(for: date, relativeTo: entry.date)
     }
 }

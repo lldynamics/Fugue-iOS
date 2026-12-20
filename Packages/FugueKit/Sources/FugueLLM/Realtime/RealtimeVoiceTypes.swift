@@ -86,7 +86,7 @@ public enum RealtimeVoiceHostPolicy {
             append(defaultOpenAIModel)
             for id in discoveredModelIDs {
                 let lower = id.lowercased()
-                if lower.contains("realtime") && !lower.contains("transcribe") {
+                if lower.contains("realtime") && !lower.contains("transcribe") && !lower.contains("preview") {
                     append(id)
                 }
             }

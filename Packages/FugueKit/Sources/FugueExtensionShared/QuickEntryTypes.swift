@@ -223,7 +223,7 @@ public struct WidgetSnapshotStore: Sendable {
             guard data.count <= Self.maxSnapshotBytes else { return .empty }
             var value = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
             let shared = UserDefaults(suiteName: Self.groupID)
-            let locked = appLockEnabled ?? (shared?.bool(forKey: Self.sharedLockKey) ?? true)
+            let locked = appLockEnabled ?? ((shared?.object(forKey: Self.sharedLockKey) as? Bool) ?? true)
             // Older snapshots predate the shared preference and already contain the user's opt-in.
             let titlesEnabled = recentTitlesEnabled ?? (shared?.object(forKey: Self.recentTitlesKey) as? Bool ?? value.showRecentTitles)
             if locked {

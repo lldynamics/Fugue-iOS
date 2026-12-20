@@ -74,6 +74,10 @@ final class LiveActivityCoordinator {
         dismissUntrackedActivities()
     }
 
+    func reconcileOnLaunch() {
+        dismissUntrackedActivities()
+    }
+
     // Dismiss previews left visible by an earlier process or a just-finished turn.
     private func dismissUntrackedActivities(in conversationID: UUID? = nil) {
         let runningIDs = Set(activities.values.map(\.id))

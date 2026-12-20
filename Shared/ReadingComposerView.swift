@@ -95,7 +95,7 @@ struct ReadingComposerView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
                                     ForEach(input.attachments) { att in
-                                        if let uiImg = att.cachedImage {
+                                        if let uiImg = att.cachedThumbnail(maxPixelSize: 216) {
                                             Image(uiImage: uiImg)
                                                 .resizable()
                                                 .scaledToFill()
@@ -197,8 +197,9 @@ struct ReadingComposerView: View {
                             }
                             if let deepLink = URL(string: "iosbox://conversation/\(receipt.id.uuidString)") {
                                 Button {
-                                    openURL(deepLink)
-                                    close(receipt.id)
+                                    openURL(deepLink) { _ in
+                                        close(receipt.id)
+                                    }
                                 } label: {
                                     Label("在「夜奔」中继续对话", systemImage: "arrow.up.forward.app")
                                 }

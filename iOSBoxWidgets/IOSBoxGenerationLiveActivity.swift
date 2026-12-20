@@ -8,7 +8,8 @@ struct IOSBoxGenerationLiveActivity: Widget {
         ActivityConfiguration(for: IOSBoxGenerationAttributes.self) { context in
             LockScreenLiveActivityView(
                 attributes: context.attributes,
-                state: context.state
+                state: context.state,
+                isStale: context.isStale
             )
             .widgetURL(deepLinkURL(for: context.attributes.conversationID))
             .activityBackgroundTint(.black.opacity(0.82))
@@ -51,9 +52,9 @@ struct IOSBoxGenerationLiveActivity: Widget {
                                     .privacySensitive()
                             }
                             Spacer(minLength: 8)
-                            Text(context.state.phaseText)
+                            Text(context.isStale ? String(localized: "已暂停 · 轻点查看") : context.state.phaseText)
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(context.isStale ? .orange : .cyan)
                                 .lineLimit(1)
                         }
                         if let snippet = context.state.visibleSnippet {
@@ -101,6 +102,7 @@ struct IOSBoxGenerationLiveActivity: Widget {
 private struct LockScreenLiveActivityView: View {
     let attributes: IOSBoxGenerationAttributes
     let state: IOSBoxGenerationAttributes.ContentState
+    let isStale: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -130,9 +132,9 @@ private struct LockScreenLiveActivityView: View {
                         .privacySensitive()
                 }
                 Spacer(minLength: 8)
-                Text(state.phaseText)
+                Text(isStale ? String(localized: "已暂停 · 轻点查看") : state.phaseText)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(isStale ? .orange : .cyan)
                     .lineLimit(1)
             }
 

@@ -180,7 +180,9 @@ final class LiveVoiceTranscriptStore {
     func persistChanges(to writer: ConversationVoiceWriter) throws {
         guard let dirtyIndex else { return }
         try writer.save(lines, changedFrom: dirtyIndex)
-        self.dirtyIndex = nil
+        self.dirtyIndex = lines.indices.contains(dirtyIndex)
+            ? lines[dirtyIndex...].firstIndex(where: { !$0.isFinal })
+            : nil
     }
 
     private func changed(at index: Int) {

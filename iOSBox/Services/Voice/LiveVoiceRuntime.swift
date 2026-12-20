@@ -246,6 +246,12 @@ final class LiveVoiceRuntime {
                 config: config,
                 generationID: id
             )
+            recoveryTask?.cancel()
+            recoveryTask = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard let self, self.state.phase == .connecting(generation: id) else { return }
+                self.fail(URLError(.timedOut).localizedDescription)
+            }
         } catch {
             if state.phase.generation == id {
                 fail(error.localizedDescription)
@@ -552,6 +558,11 @@ final class LiveVoiceRuntime {
             guard let self, self.state.phase.generation == id else { return }
             self.pauseForInterruption()
         }
+        pipeline.onSystemInterruptionEnded = { [weak self] shouldResume in
+            guard let self, shouldResume, case .paused = self.state.phase,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.resumePausedCall(delay: .milliseconds(300))
+        }
         // The old graph is about to drop queued audio and restart its frame clock.
         // Measure the heard prefix before teardown and detach the old playback item.
         pipeline.onPlaybackGraphWillRebuild = { [weak self] in
@@ -614,6 +625,7 @@ final class LiveVoiceRuntime {
         guard case .connecting(let id) = state.phase, !state.isFinishing else { return }
         recoveryTask?.cancel()
         recoveryTask = nil
+        reconnectAttempts = 0
         state.phase = .active(generation: id)
         state.resumeClock()
         if state.connectedAt == nil { state.connectedAt = Date() }
@@ -665,7 +677,7 @@ final class LiveVoiceRuntime {
             state: state,
             isSessionManagedTurns: coaching || inChat,
             transport: transport,
-            adapter: activeAdapter,
+            adapterProvider: { [weak self] in self?.activeAdapter },
             updateAdapter: { [weak self] updated in self?.activeAdapter = updated },
             rotateSocket: { [weak self] tapMode, genID in
                 try await self?.rotateSocketForTurnMode(tapToTalk: tapMode, generationID: genID)
@@ -794,8 +806,11 @@ final class LiveVoiceRuntime {
         recoveryTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.state.phase == .connecting(generation: id) else { return }
-            guard UIApplication.shared.applicationState == .active || self.pcmInput != nil,
-                  let provider = self.activeProviderRef else { self.stop(); return }
+            guard let provider = self.activeProviderRef else { self.stop(); return }
+            guard UIApplication.shared.applicationState == .active || self.pcmInput != nil else {
+                self.state.phase = .paused(generation: id)
+                return
+            }
             do {
                 try self.transport.validateOutbound()
                 let config = self.continuationConfig(tapToTalk: self.state.usesTapTurns)
@@ -983,6 +998,9 @@ final class LiveVoiceRuntime {
         state.status = String(localized: "通话已结束")
         if practiceCall == nil {
             usageRecorder.finalizeActiveRecords()
+        }
+        if inChat, !transcript.lines.isEmpty {
+            try? checkpoint?(transcript.lines)
         }
         do { try savePracticeIfNeeded() }
         catch { state.lastFailure = error.localizedDescription }

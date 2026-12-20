@@ -65,7 +65,10 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     @ObservationIgnored private var activeRecordingHandler: ((String) -> Void)?
     @ObservationIgnored private var onSpeechFinished: (@MainActor () -> Void)?
     @ObservationIgnored private var interruptionObserver: NotificationObserverToken?
+    @ObservationIgnored private var dictationRouteObserver: NotificationObserverToken?
+    @ObservationIgnored private var dictationEngineObserver: NotificationObserverToken?
     @ObservationIgnored private var audioSessionToken: UUID?
+    @ObservationIgnored private var isPlaybackSessionActive = false
 
     private override init() {
         super.init()
@@ -170,7 +173,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         activePlayerID = playerID
         cloudSpeechTask = nil
         isSynthesizingCloudSpeech = false
-        activateAudioSession(forRecording: false) { [weak self] err in
+        let startPlayback: @MainActor (Error?) -> Void = { [weak self] err in
             guard let self,
                   self.activePlayerID == playerID,
                   self.cloudChunkState === state else { return }
@@ -186,6 +189,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             } else {
                 state.startPrefetchIfNeeded()
             }
+        }
+        if isPlaybackSessionActive && audioSessionToken != nil {
+            startPlayback(nil)
+        } else {
+            activateAudioSession(forRecording: false, completion: startPlayback)
         }
     }
 
@@ -403,11 +411,16 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     private func activateAudioSession(forRecording: Bool, completion: @escaping @MainActor (Error?) -> Void) {
         let token = UUID()
         audioSessionToken = token
+        isPlaybackSessionActive = false
         VoiceAudioSession.shared.activate(owner: token,
                                           category: forRecording ? .record : .playback,
                                           mode: forRecording ? .measurement : .spokenAudio,
-                                          options: forRecording ? [.allowBluetoothHFP] : [.duckOthers],
-                                          completion: completion)
+                                          options: forRecording ? [.allowBluetoothHFP] : [.duckOthers]) { [weak self] error in
+            if let self, self.audioSessionToken == token, error == nil, !forRecording {
+                self.isPlaybackSessionActive = true
+            }
+            completion(error)
+        }
     }
 
     private func deactivateAudioSessionIfIdle() {
@@ -418,6 +431,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
               activePlayerID == nil,
               cloudSpeechTask == nil else { return }
         audioSessionToken = nil
+        isPlaybackSessionActive = false
         VoiceAudioSession.shared.release(owner: token)
     }
 
@@ -467,6 +481,10 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
 
     func stopDictation(deactivateAudioSession: Bool = true) {
         dictationToken = nil
+        dictationRouteObserver?.invalidate()
+        dictationRouteObserver = nil
+        dictationEngineObserver?.invalidate()
+        dictationEngineObserver = nil
         audioEngine?.stop()
         audioEngine?.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
@@ -546,6 +564,28 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             }
             self.audioEngine = engine
             self.recognitionRequest = request
+            dictationRouteObserver = NotificationObserverToken(
+                name: AVAudioSession.routeChangeNotification,
+                queue: .main
+            ) { [weak self] note in
+                let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.dictationToken == token else { return }
+                    self.stopDictation()
+                }
+            }
+            dictationEngineObserver = NotificationObserverToken(
+                name: .AVAudioEngineConfigurationChange,
+                object: engine,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.dictationToken == token else { return }
+                    self.stopDictation()
+                }
+            }
             engine.prepare()
             try engine.start()
 
@@ -558,8 +598,10 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                         self.activeRecordingHandler?(result.bestTranscription.formattedString)
                         if result.isFinal {
                             self.stopDictation()
+                            return
                         }
-                    } else if let error {
+                    }
+                    if let error {
                         if (error as NSError).code != 216 { // ignore user cancellation
                             self.speechError = error.localizedDescription
                         }
