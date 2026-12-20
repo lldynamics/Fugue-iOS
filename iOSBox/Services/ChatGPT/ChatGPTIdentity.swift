@@ -26,18 +26,24 @@ enum ChatGPTIdentity {
               let items = jwks["keys"] as? [[String: Any]],
               let jwk = items.first(where: { $0["kid"] as? String == kid && $0["kty"] as? String == "RSA" }),
               (jwk["alg"] as? String ?? "RS256") == "RS256", (jwk["use"] as? String ?? "sig") == "sig",
-              let n = jwk["n"] as? String, let modulus = decode(n), modulus.count >= 256,
-              let e = jwk["e"] as? String, let exponent = decode(e), !exponent.isEmpty else { throw ChatGPTPlanError.authorization }
+              let n = jwk["n"] as? String, let rawModulus = decode(n),
+              let e = jwk["e"] as? String, let rawExponent = decode(e) else { throw ChatGPTPlanError.authorization }
+        let modulus = stripLeadingZeros(rawModulus)
+        let exponent = stripLeadingZeros(rawExponent)
+        guard modulus.count >= 256, !exponent.isEmpty else { throw ChatGPTPlanError.authorization }
         let keyBytes = der(0x30, integer(modulus) + integer(exponent))
         let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary
         guard let key = SecKeyCreateWithData(keyBytes as CFData, attributes, nil),
+              SecKeyGetBlockSize(key) >= 256,
               SecKeyVerifySignature(key, .rsaSignatureMessagePKCS1v15SHA256,
                                     Data(parts.prefix(2).joined(separator: ".").utf8) as CFData, signature as CFData, nil),
               let claims = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
               claims["iss"] as? String == "https://auth.openai.com", claims["nonce"] as? String == nonce,
-              let exp = claims["exp"] as? Double, exp > now.timeIntervalSince1970,
-              let issued = claims["iat"] as? Double, issued <= latestValidStartTime,
-              (claims["nbf"] as? Double ?? 0) <= latestValidStartTime else { throw ChatGPTPlanError.authorization }
+              let exp = numericClaim(claims["exp"]), exp > now.timeIntervalSince1970,
+              let issued = numericClaim(claims["iat"]), issued <= latestValidStartTime else { throw ChatGPTPlanError.authorization }
+        if let rawNbf = claims["nbf"] {
+            guard let nbf = numericClaim(rawNbf), nbf <= latestValidStartTime else { throw ChatGPTPlanError.authorization }
+        }
         let audiences = claims["aud"] as? [String] ?? [claims["aud"] as? String ?? ""]
         guard audiences.contains(clientID), (audiences.count == 1 || claims["azp"] as? String == clientID),
               (claims["azp"] as? String ?? clientID) == clientID else { throw ChatGPTPlanError.authorization }
@@ -51,9 +57,21 @@ enum ChatGPTIdentity {
         return Data(base64Encoded: value + String(repeating: "=", count: (4 - value.count % 4) % 4))
     }
 
+    private static func numericClaim(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let result = number.doubleValue
+        return result.isFinite ? result : nil
+    }
+
+    private static func stripLeadingZeros(_ data: Data) -> Data {
+        Data(data.drop(while: { $0 == 0 }))
+    }
+
     // Security imports RSA public keys in PKCS#1 DER form.
     private static func integer(_ bytes: Data) -> Data {
-        der(0x02, bytes.first.map { $0 >= 128 } == true ? Data([0]) + bytes : bytes)
+        let stripped = stripLeadingZeros(bytes)
+        guard !stripped.isEmpty else { return der(0x02, Data([0])) }
+        return der(0x02, stripped.first.map { $0 >= 128 } == true ? Data([0]) + stripped : stripped)
     }
 
     private static func der(_ tag: UInt8, _ value: Data) -> Data {

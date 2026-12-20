@@ -26,7 +26,8 @@ public enum BookChapterSplitter {
                 let line = raw.trimmingCharacters(in: .whitespaces)
                 if heading.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil {
                     flush()
-                    title = line.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+                    let stripped = line.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+                    title = stripped.isEmpty ? (line.isEmpty ? String(localized: "正文") : line) : stripped
                     guard result.count < BookManuscript.maximumChapters else { throw BookImportError.textLimit }
                     continue
                 }

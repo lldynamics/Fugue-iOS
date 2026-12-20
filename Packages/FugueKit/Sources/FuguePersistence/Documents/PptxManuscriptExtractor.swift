@@ -44,7 +44,8 @@ public enum PptxManuscriptExtractor {
         for (index, slidePath) in slidePaths.enumerated() {
             try Task.checkCancellation()
             guard let slideBytes = try package.readOptional(slidePath) else { continue }
-            let slideBody = try parsePresentationTextXML(slideBytes, ignoreSlideNumbers: false)
+            let remainingAfterSlide = max(0, BookManuscript.maximumTextBytes - totalBytes)
+            let slideBody = try parsePresentationTextXML(slideBytes, ignoreSlideNumbers: false, maxOutputBytes: remainingAfterSlide)
 
             let slideDir = slidePath.contains("/") ? String(slidePath[..<slidePath.lastIndex(of: "/")!]) : ""
             let slideFile = slidePath.split(separator: "/").last.map(String.init) ?? slidePath
@@ -55,9 +56,10 @@ public enum PptxManuscriptExtractor {
                 }?.target
             }
 
+            let remainingForNotes = max(0, BookManuscript.maximumTextBytes - totalBytes - slideBody.utf8.count)
             let notesText = try noteTarget.flatMap { target in
                 try package.readOptional(target).map {
-                    try parsePresentationTextXML($0, ignoreSlideNumbers: true)
+                    try parsePresentationTextXML($0, ignoreSlideNumbers: true, maxOutputBytes: remainingForNotes)
                 }
             } ?? ""
 
@@ -82,24 +84,40 @@ public enum PptxManuscriptExtractor {
 
     public static func parsePresentationSlideRelIds(_ data: Data) throws -> [String] {
         var ids: [String] = []
-        try OOXMLBoundedXMLParser.parse(data) { name, attrs in
+        var elementCount = 0
+        let control = OOXMLParseControl()
+        try OOXMLBoundedXMLParser.parse(data, control: control) { name, attrs in
+            elementCount += 1
+            guard elementCount <= OOXMLPackageLimits.maxWordElements else { control.abort(with: .textLimit); return }
             if name == "sldid", let id = attrs["r:id"] ?? attrs.first(where: { $0.key.hasSuffix(":id") })?.value {
+                guard ids.count < BookManuscript.maximumChapters else { control.abort(with: .textLimit); return }
                 ids.append(id)
             }
         }
         return ids
     }
 
-    public static func parsePresentationTextXML(_ data: Data, ignoreSlideNumbers: Bool) throws -> String {
+    public static func parsePresentationTextXML(
+        _ data: Data,
+        ignoreSlideNumbers: Bool,
+        maxOutputBytes: Int = BookManuscript.maximumTextBytes
+    ) throws -> String {
         var paragraphs: [String] = []
         var inPara = false
         var inText = false
         var suppressedFieldDepth = 0
         var buf = ""
+        var elementCount = 0
+        var textBytes = 0
+        var outputBytes = 0
+        let control = OOXMLParseControl()
 
         try OOXMLBoundedXMLParser.parse(
             data,
+            control: control,
             onStart: { name, attrs in
+                elementCount += 1
+                guard elementCount <= OOXMLPackageLimits.maxWordElements else { control.abort(with: .textLimit); return }
                 switch name {
                 case "p":
                     inPara = true
@@ -111,14 +129,27 @@ public enum PptxManuscriptExtractor {
                 case "t":
                     if inPara && suppressedFieldDepth == 0 { inText = true }
                 case "br":
-                    if inPara && suppressedFieldDepth == 0 { buf.append("\n") }
+                    if inPara && suppressedFieldDepth == 0 {
+                        guard 1 <= maxOutputBytes - textBytes else { control.abort(with: .textLimit); return }
+                        textBytes += 1
+                        buf.append("\n")
+                    }
                 case "tab":
-                    if inPara && suppressedFieldDepth == 0 { buf.append(" ") }
+                    if inPara && suppressedFieldDepth == 0 {
+                        guard 1 <= maxOutputBytes - textBytes else { control.abort(with: .textLimit); return }
+                        textBytes += 1
+                        buf.append(" ")
+                    }
                 default: break
                 }
             },
             onChars: { str in
-                if inPara && inText && suppressedFieldDepth == 0 { buf += str }
+                if inPara && inText && suppressedFieldDepth == 0 {
+                    let bytes = str.utf8.count
+                    guard bytes <= maxOutputBytes - textBytes else { control.abort(with: .textLimit); return }
+                    textBytes += bytes
+                    buf += str
+                }
             },
             onEnd: { name in
                 switch name {
@@ -126,7 +157,12 @@ public enum PptxManuscriptExtractor {
                 case "fld": if suppressedFieldDepth > 0 { suppressedFieldDepth -= 1 }
                 case "p":
                     let clean = buf.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !clean.isEmpty { paragraphs.append(clean) }
+                    if !clean.isEmpty {
+                        let bytes = clean.utf8.count + (paragraphs.isEmpty ? 0 : 1)
+                        guard bytes <= maxOutputBytes - outputBytes else { control.abort(with: .textLimit); return }
+                        outputBytes += bytes
+                        paragraphs.append(clean)
+                    }
                     inPara = false
                     inText = false
                 default: break

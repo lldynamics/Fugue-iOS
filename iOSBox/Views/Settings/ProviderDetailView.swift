@@ -113,7 +113,7 @@ struct ProviderDetailView: View {
         guard provider.isEnabled, !provider.enabledModels.isEmpty,
               let url = try? EndpointResolver.chatEndpoint(baseURL: provider.baseURL, protocolType: provider.protocolType),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              !NetworkLocation.isInsecureServiceURL(provider.baseURL) else { return false }
+              !NetworkLocation.isInsecureModelServiceURL(provider.baseURL) else { return false }
         return activePoolKeyCount > 0
     }
 

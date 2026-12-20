@@ -115,7 +115,14 @@ final class MCPServerStore {
 
     private static func normalizedServer(_ server: MCPServerConfig) -> MCPServerConfig {
         var copy = server
-        let tools = server.discoveredTools.filter { RemoteMCPClient.isSafeToolName($0.name) }
+        var usedSchemaBytes = 0
+        let tools: [MCPDiscoveredTool] = server.discoveredTools.compactMap { tool in
+            guard RemoteMCPClient.isSafeToolName(tool.name) else { return nil }
+            var clean = tool
+            clean.description = String(tool.description.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
+            clean.inputSchemaJSON = RemoteMCPClient.sanitizedInputSchemaJSON(from: tool.inputSchemaJSON, usedServerBytes: &usedSchemaBytes)
+            return clean
+        }
         let disabled = Set((server.disabledToolNames ?? []).filter(RemoteMCPClient.isSafeToolName))
             .union(tools.filter { !$0.isEnabled }.map(\.name))
         copy.disabledToolNames = disabled.sorted()

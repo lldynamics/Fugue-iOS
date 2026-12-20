@@ -170,7 +170,7 @@ public final class LLMTransportRuntime: Sendable {
     ) async throws -> [ModelSpec] {
         let endpoint = try EndpointResolver.modelsEndpoint(baseURL: baseURL, protocolType: protocolType)
         let scheme = endpoint.scheme?.lowercased()
-        guard (scheme == "http" || scheme == "https"), !NetworkLocation.isInsecureServiceURL(baseURL) else {
+        guard (scheme == "http" || scheme == "https"), !NetworkLocation.isInsecureModelServiceURL(baseURL) else {
             throw LLMError.invalidURL(baseURL)
         }
         let router = customKeyRouter ?? self.keyRouter

@@ -62,13 +62,16 @@ public enum SearchTokenizer {
         return output
     }
 
+    public static let maximumQueryPartLength = 64
+    public static let maximumQueryClauses = 32
+
     public static func queryHighlightTerms(for rawQuery: String) -> [String] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         var seen = Set<String>()
         var terms: [String] = []
         for rawPart in trimmed.split(whereSeparator: \.isWhitespace) {
-            let clean = String(rawPart).trimmingCharacters(in: queryTrimCharacters)
+            let clean = String(rawPart.prefix(maximumQueryPartLength)).trimmingCharacters(in: queryTrimCharacters)
             guard !clean.isEmpty else { continue }
             let key = clean.lowercased()
             if seen.insert(key).inserted {
@@ -76,7 +79,7 @@ public enum SearchTokenizer {
             }
             if terms.count >= 12 { break }
         }
-        return terms.isEmpty ? [trimmed] : terms
+        return terms.isEmpty ? [String(trimmed.prefix(maximumQueryPartLength))] : terms
     }
 
     public static func parseQuery(_ rawQuery: String, useOR: Bool = false) -> ParsedQuery {
@@ -87,18 +90,26 @@ public enum SearchTokenizer {
 
         let joiner = useOR ? " OR " : " AND "
         var groupClauses: [String] = []
+        var totalClauses = 0
         for term in highlightTerms {
+            guard totalClauses < maximumQueryClauses else { break }
             let folded = term.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             var subClauses: [String] = []
             scanTokenRuns(in: folded) { latinWord in
+                guard totalClauses < maximumQueryClauses else { return }
                 let escaped = ftsQuoted(latinWord)
                 subClauses.append(latinWord.count >= 2 ? "\(escaped)*" : escaped)
+                totalClauses += 1
             } onCJK: { cjkRun in
                 if cjkRun.count == 1 {
+                    guard totalClauses < maximumQueryClauses else { return }
                     subClauses.append(ftsQuoted(String(cjkRun[0])))
+                    totalClauses += 1
                 } else {
                     for i in 0..<(cjkRun.count - 1) {
+                        guard totalClauses < maximumQueryClauses else { break }
                         subClauses.append(ftsQuoted(String([cjkRun[i], cjkRun[i + 1]])))
+                        totalClauses += 1
                     }
                 }
             }

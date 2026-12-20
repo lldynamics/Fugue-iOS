@@ -310,11 +310,13 @@ public actor SearchIndexRuntime {
     }
 
     public func resetGlobalSearchTables() throws {
+        snapshot.withLock { $0 = nil }
         try globalFTS.resetGlobalSearchTables()
         rebuild?.invalidated = true
     }
 
     public func resetAll() throws {
+        snapshot.withLock { $0 = nil }
         try database.resetAll()
         rebuild?.invalidated = true
     }

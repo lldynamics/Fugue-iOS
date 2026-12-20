@@ -110,6 +110,8 @@ public enum WebDAVSyncService {
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 120
         config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
         config.urlCache = nil
         return URLSession(configuration: config, delegate: redirectGuard, delegateQueue: nil)
     }()
@@ -386,7 +388,8 @@ public enum WebDAVSyncService {
         request.setValue("*", forHTTPHeaderField: "If-Match") // Never create a lock-null resource.
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(#"<lockinfo xmlns="DAV:"><lockscope><exclusive/></lockscope><locktype><write/></locktype></lockinfo>"#.utf8)
-        let (_, http) = try await boundedResponse(to: request, session: session)
+        let (_, http) = try await boundedResponse(to: request, session: session, allowsRedirects: false)
+        guard http.url == nil || http.url == url else { throw WebDAVSyncError.missingRemoteValidator }
         switch http.statusCode {
         case 200: break
         case 404, 412: throw WebDAVSyncError.preconditionFailed
@@ -413,7 +416,8 @@ public enum WebDAVSyncService {
             requireCredentials: false
         )
         request.setValue(lock.token, forHTTPHeaderField: "Lock-Token")
-        let (_, http) = try await boundedResponse(to: request, session: session)
+        let (_, http) = try await boundedResponse(to: request, session: session, allowsRedirects: false)
+        guard http.url == nil || http.url == lock.url else { throw WebDAVSyncError.missingRemoteValidator }
         if http.statusCode == 404 || http.statusCode == 409 { return } // Already expired or removed.
         try validateStatusCode(http.statusCode, allow207: false)
     }

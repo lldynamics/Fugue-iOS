@@ -126,6 +126,59 @@ public enum RemoteMCPClient {
     public static let maximumResponseBytes = 2 * 1024 * 1024
     public static let maximumToolOutputCharacters = 16_000
     public static let maximumToolsPerServer = 64
+    public static let maximumToolSchemaBytes = 16 * 1024
+    public static let maximumServerSchemaBytes = 256 * 1024
+    public static let maximumToolSchemaDepth = 8
+    public static let fallbackEmptySchemaJSON = #"{"properties":{},"type":"object"}"#
+
+    public static func isValidSessionID(_ value: String) -> Bool {
+        let count = value.utf8.count
+        guard (1...512).contains(count) else { return false }
+        return value.utf8.allSatisfy { (0x21...0x7E).contains($0) }
+    }
+
+    public static func sanitizedInputSchemaJSON(from rawObject: Any, usedServerBytes: inout Int) -> String {
+        guard JSONSerialization.isValidJSONObject(rawObject),
+              jsonDepth(of: rawObject, maxDepth: maximumToolSchemaDepth) <= maximumToolSchemaDepth,
+              let data = try? JSONSerialization.data(withJSONObject: rawObject, options: [.sortedKeys]),
+              data.count <= maximumToolSchemaBytes,
+              usedServerBytes + data.count <= maximumServerSchemaBytes else {
+            return fallbackEmptySchemaJSON
+        }
+        usedServerBytes += data.count
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public static func sanitizedInputSchemaJSON(from rawJSON: String, usedServerBytes: inout Int) -> String {
+        guard rawJSON.utf8.count <= maximumToolSchemaBytes,
+              usedServerBytes + rawJSON.utf8.count <= maximumServerSchemaBytes,
+              let data = rawJSON.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) else {
+            return fallbackEmptySchemaJSON
+        }
+        return sanitizedInputSchemaJSON(from: object, usedServerBytes: &usedServerBytes)
+    }
+
+    private static func jsonDepth(of value: Any, maxDepth: Int, current: Int = 1) -> Int {
+        if current > maxDepth { return current }
+        if let dict = value as? [String: Any] {
+            var deepest = current
+            for child in dict.values {
+                deepest = max(deepest, jsonDepth(of: child, maxDepth: maxDepth, current: current + 1))
+                if deepest > maxDepth { return deepest }
+            }
+            return deepest
+        }
+        if let array = value as? [Any] {
+            var deepest = current
+            for child in array {
+                deepest = max(deepest, jsonDepth(of: child, maxDepth: maxDepth, current: current + 1))
+                if deepest > maxDepth { return deepest }
+            }
+            return deepest
+        }
+        return current
+    }
 
     public static func isSafeToolName(_ name: String) -> Bool {
         guard !name.isEmpty, name.utf8.count <= 128,
@@ -273,15 +326,15 @@ public enum RemoteMCPClient {
                   let rawTools = result["tools"] as? [[String: Any]] else {
                 throw RemoteMCPError.invalidResponse
             }
+            var totalSchemaBytes = collected.reduce(0) { $0 + $1.inputSchemaJSON.utf8.count }
             for item in rawTools {
                 guard collected.count < maximumToolsPerServer else { break }
                 guard let rawName = item["name"] as? String, isSafeToolName(rawName) else { continue }
                 let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let desc = String((item["description"] as? String ?? name).trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000))
                 let schemaObj = (item["inputSchema"] as? [String: Any]) ?? ["type": "object", "properties": [String: Any]()]
-                let schemaData = (try? JSONSerialization.data(withJSONObject: schemaObj, options: [.sortedKeys])) ?? Data(#"{"type":"object","properties":{}}"#.utf8)
-                let schemaJSON = String(decoding: schemaData, as: UTF8.self)
                 if !collected.contains(where: { $0.name == name }) {
+                    let schemaJSON = Self.sanitizedInputSchemaJSON(from: schemaObj, usedServerBytes: &totalSchemaBytes)
                     collected.append(MCPDiscoveredTool(
                         name: name,
                         description: desc,
@@ -467,7 +520,7 @@ public enum RemoteMCPClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue(protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
-        if let sessionID, !sessionID.isEmpty {
+        if let sessionID, Self.isValidSessionID(sessionID) {
             request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
         }
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
@@ -533,7 +586,8 @@ public enum RemoteMCPClient {
             )
             throw RemoteMCPError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
         }
-        let nextSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
+        let rawSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
+        let nextSessionID = rawSessionID.flatMap { Self.isValidSessionID($0) ? $0 : nil }
         let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
         let isSSE = contentType.lowercased().contains("text/event-stream")
         guard isSSE || http.expectedContentLength <= Int64(maximumResponseBytes) else { throw RemoteMCPError.payloadTooLarge }

@@ -119,7 +119,7 @@ enum ProviderBalanceService {
         guard !trimmed.isEmpty,
               !trimmed.localizedCaseInsensitiveContains("api.example.com"),
               !NetworkLocation.isLocalOrPrivate(baseURL: trimmed),
-              !NetworkLocation.isInsecureServiceURL(trimmed) else {
+              !NetworkLocation.isInsecureModelServiceURL(trimmed) else {
             return false
         }
         let clean = trimmed.hasSuffix("#") ? String(trimmed.dropLast()) : trimmed

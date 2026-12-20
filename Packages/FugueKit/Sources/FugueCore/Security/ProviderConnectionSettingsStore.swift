@@ -24,9 +24,13 @@ public final class ProviderConnectionSettingsStore: Sendable {
 
     private let entries: Mutex<[String: Settings]>
     private nonisolated(unsafe) let defaults: UserDefaults
+    private let credentialsStore: any CredentialsStore
+    private static let hmacKeyAccount = "provider-connection-settings-hmac-v1"
+    private let cachedHMACKey = Mutex<SymmetricKey?>(nil)
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, credentialsStore: any CredentialsStore = KeychainService.shared) {
         self.defaults = defaults
+        self.credentialsStore = credentialsStore
         let initial: [String: Settings]
         if let data = defaults.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([String: Settings].self, from: data) {
@@ -42,6 +46,40 @@ public final class ProviderConnectionSettingsStore: Sendable {
         guard !clean.isEmpty else { return "" }
         let digest = SHA256.hash(data: Data(clean.utf8))
         return digest.prefix(16).lowercaseHexString()
+    }
+
+    private func loadOrCreateHMACKey() -> SymmetricKey? {
+        cachedHMACKey.withLock { cached in
+            if let cached { return cached }
+            let existing = credentialsStore.loadSecret(account: Self.hmacKeyAccount)
+            if let data = Data(base64Encoded: existing), data.count == 32 {
+                let key = SymmetricKey(data: data)
+                cached = key
+                return key
+            }
+            let generated = SymmetricKey(size: .bits256)
+            let encoded = generated.withUnsafeBytes { Data($0).base64EncodedString() }
+            if credentialsStore.restoreSecretIfMissing(encoded, account: Self.hmacKeyAccount) {
+                let stored = credentialsStore.loadSecret(account: Self.hmacKeyAccount)
+                if let data = Data(base64Encoded: stored), data.count == 32 {
+                    let key = SymmetricKey(data: data)
+                    cached = key
+                    return key
+                }
+            }
+            return nil
+        }
+    }
+
+    private func storageKeyDigest(for rawKey: String) -> (primary: String, legacy: String)? {
+        let clean = EndpointRedactor.sanitizedAPIKey(rawKey)
+        guard !clean.isEmpty else { return nil }
+        let legacy = Self.keyDigest(for: clean)
+        guard let hmacKey = loadOrCreateHMACKey() else {
+            return (legacy, legacy)
+        }
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(clean.utf8), using: hmacKey)
+        return ("h1:" + mac.prefix(16).lowercaseHexString(), legacy)
     }
 
     public func idleTimeoutSeconds(for providerID: UUID) -> Int {
@@ -67,26 +105,28 @@ public final class ProviderConnectionSettingsStore: Sendable {
     }
 
     public func keyLabel(for rawKey: String, providerID: UUID) -> String? {
-        let digest = Self.keyDigest(for: rawKey)
-        guard !digest.isEmpty else { return nil }
+        guard let keys = storageKeyDigest(for: rawKey) else { return nil }
         return entries.withLock { map in
-            let stored = map[providerID.uuidString]?.keyLabels?[digest]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let labels = map[providerID.uuidString]?.keyLabels
+            let stored = (labels?[keys.primary] ?? labels?[keys.legacy])?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (stored?.isEmpty == false) ? stored : nil
         }
     }
 
     public func setKeyLabel(_ label: String?, for rawKey: String, providerID: UUID) {
-        let digest = Self.keyDigest(for: rawKey)
-        guard !digest.isEmpty else { return }
+        guard let keys = storageKeyDigest(for: rawKey) else { return }
         let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let idKey = providerID.uuidString
         entries.withLock { map in
             var current = map[idKey] ?? Settings()
             var labels = current.keyLabels ?? [:]
+            if keys.primary != keys.legacy {
+                labels.removeValue(forKey: keys.legacy)
+            }
             if cleanLabel.isEmpty {
-                labels.removeValue(forKey: digest)
+                labels.removeValue(forKey: keys.primary)
             } else {
-                labels[digest] = String(cleanLabel.prefix(40))
+                labels[keys.primary] = String(cleanLabel.prefix(40))
             }
             current.keyLabels = labels.isEmpty ? nil : labels
             if current.isEmpty {

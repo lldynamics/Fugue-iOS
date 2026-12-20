@@ -39,6 +39,21 @@ public enum NetworkLocation {
         })
     }
 
+    /// True when `raw` uses plaintext `http://` targeting a non-loopback private LAN or `.local` host
+    /// (e.g. `http://192.168.1.100:11434/v1` for Ollama / LM Studio).
+    public static func isPlainHTTPToLocalNetwork(_ raw: String) -> Bool {
+        guard isInsecureServiceURL(raw),
+              let host = components(of: raw)?.host, !host.isEmpty else { return false }
+        return isLocalOrPrivate(host: normalized(host))
+    }
+
+    /// Model/LLM/audio/embedding endpoints permit HTTPS, loopback HTTP, and private LAN/mDNS HTTP
+    /// (with an explicit UI risk notice), while still rejecting plaintext public HTTP and malformed `http://` URLs.
+    /// WebDAV, MCP, and other credential-bearing services must continue using `isInsecureServiceURL(_:)`.
+    public static func isInsecureModelServiceURL(_ raw: String) -> Bool {
+        isInsecureServiceURL(raw) && !isPlainHTTPToLocalNetwork(raw)
+    }
+
     public static func isLocalOrPrivate(host rawHost: String) -> Bool {
         let host = normalized(rawHost)
         guard !host.isEmpty else { return false }

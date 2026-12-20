@@ -443,7 +443,7 @@ struct GlobalFTSRepository {
             database.bindText(stmt, paramIdx, folderTag)
             paramIdx += 1
         }
-        sqlite3_bind_int(stmt, paramIdx, Int32(max(1, limit)))
+        sqlite3_bind_int(stmt, paramIdx, Int32(clamping: max(1, limit)))
 
         var hits: [FTSHitRecord] = []
         while true {

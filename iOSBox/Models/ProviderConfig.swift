@@ -200,7 +200,7 @@ final class ProviderConfig {
               let url = try? EndpointResolver.chatEndpoint(baseURL: baseURL, protocolType: protocolType),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               url.host?.lowercased() != "api.example.com",
-              !NetworkLocation.isInsecureServiceURL(baseURL) else { return false }
+              !NetworkLocation.isInsecureModelServiceURL(baseURL) else { return false }
         if usesChatGPTPlan { return hasAuthentication }
         return NetworkLocation.isLocalOrPrivate(baseURL: baseURL) || hasAuthentication
     }

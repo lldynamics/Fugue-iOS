@@ -101,13 +101,11 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = allowsJavaScript
-        if allowsJavaScript {
-            config.userContentController.addUserScript(WKUserScript(
-                source: ArtifactDocumentBuilder.webrtcGuardJS,
-                injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
-            ))
-        }
+        config.userContentController.addUserScript(WKUserScript(
+            source: ArtifactDocumentBuilder.webrtcGuardJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        ))
         let coordinator = context.coordinator
         if let precompiled = ArtifactContentRuleListProvider.cachedList {
             config.userContentController.add(precompiled)
@@ -116,6 +114,7 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 380, height: 480), configuration: config)
         webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
         webView.allowsLinkPreview = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -162,7 +161,7 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var exportHandle: ArtifactWebViewExportHandle?
         var ruleListInstalled = false
         var loadedHTML: String?
@@ -207,6 +206,40 @@ struct SandboxedArtifactWebView: UIViewRepresentable {
             Task { @MainActor in
                 handle?.markReady()
             }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            loadedHTML = nil
+            let handle = exportHandle
+            Task { @MainActor in
+                handle?.markFailed()
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType
+        ) async -> WKPermissionDecision {
+            .deny
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo
+        ) async -> WKPermissionDecision {
+            .deny
         }
     }
 }

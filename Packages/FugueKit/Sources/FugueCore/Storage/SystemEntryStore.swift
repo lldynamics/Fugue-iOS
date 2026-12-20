@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import FugueExtensionShared
 import Security
@@ -298,49 +299,96 @@ public struct SystemEntryStore: Sendable {
     }
 
     private static let sidecarPrefix = "__SIDECAR__:"
+    public static let stagedFilePrefix = "__STAGED_FILE__:"
     private var draftInbox: URL { directory.appendingPathComponent("PendingDrafts", isDirectory: true) }
     private var resultsDirectory: URL { directory.appendingPathComponent("Results", isDirectory: true) }
+
+    private func withAdvisoryLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lockURL = directory.appendingPathComponent(".entries.lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { throw SystemEntryError.storage }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw SystemEntryError.storage }
+        }
+        return try body()
+    }
 
     private func sidecarURL(draftID: UUID, attachmentID: UUID) -> URL {
         draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString).blob")
     }
 
+    private func receiptSidecarURL(receiptID: UUID, attachmentID: UUID) -> URL {
+        resultsDirectory.appendingPathComponent("\(receiptID.uuidString)-\(attachmentID.uuidString).blob")
+    }
+
     public func removeDraftFiles(for draftFile: URL) {
-        let stem = draftFile.deletingPathExtension().lastPathComponent
-        try? FileManager.default.removeItem(at: draftFile)
-        guard let all = try? FileManager.default.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil) else { return }
-        for candidate in all where candidate.pathExtension == "blob" && candidate.lastPathComponent.hasPrefix(stem + "-") {
-            try? FileManager.default.removeItem(at: candidate)
+        _ = try? withAdvisoryLock {
+            let stem = draftFile.deletingPathExtension().lastPathComponent
+            try? FileManager.default.removeItem(at: draftFile)
+            guard let all = try? FileManager.default.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil) else { return }
+            for candidate in all where candidate.pathExtension == "blob" && candidate.lastPathComponent.hasPrefix(stem + "-") {
+                try? FileManager.default.removeItem(at: candidate)
+            }
         }
     }
 
     public func saveDraft(_ draft: SharedDraftEntry) throws {
-        var slimAttachments: [MessageAttachment] = []
-        var writtenSidecars: [URL] = []
-        do {
-            for var att in draft.attachments {
-                if let b64 = att.dataBase64, b64.utf8.count > 512 * 1024,
-                   let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
-                    guard rawBytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
-                    let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
-                    try write(rawBytes, to: blobURL)
-                    writtenSidecars.append(blobURL)
-                    att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
+        try withAdvisoryLock {
+            let fm = FileManager.default
+            try fm.createDirectory(at: draftInbox, withIntermediateDirectories: true)
+            markDirectoryExcludedFromBackup()
+            var slimAttachments: [MessageAttachment] = []
+            var writtenSidecars: [URL] = []
+            var stagedFilesToCleanup: [URL] = []
+            let draftFile = draftInbox.appendingPathComponent(draft.id.uuidString + ".json")
+            do {
+                for var att in draft.attachments {
+                    if let marker = att.dataBase64, marker.hasPrefix(Self.stagedFilePrefix) {
+                        let path = String(marker.dropFirst(Self.stagedFilePrefix.count))
+                        let stagedURL = URL(fileURLWithPath: path)
+                        guard fm.fileExists(atPath: stagedURL.path),
+                              let size = try? stagedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                              size >= 0, size <= ShareLimits.maximumSharedPDFBytes else {
+                            throw SystemEntryError.storage
+                        }
+                        let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
+                        try? fm.removeItem(at: blobURL)
+                        do {
+                            try fm.moveItem(at: stagedURL, to: blobURL)
+                        } catch {
+                            try fm.copyItem(at: stagedURL, to: blobURL)
+                            stagedFilesToCleanup.append(stagedURL)
+                        }
+                        try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: blobURL.path)
+                        writtenSidecars.append(blobURL)
+                        att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
+                    } else if let b64 = att.dataBase64, b64.utf8.count > 512 * 1024,
+                              let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
+                        guard rawBytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
+                        let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
+                        try write(rawBytes, to: blobURL)
+                        writtenSidecars.append(blobURL)
+                        att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
+                    }
+                    slimAttachments.append(att)
                 }
-                slimAttachments.append(att)
+                let slimDraft = SharedDraftEntry(
+                    id: draft.id, createdAt: draft.createdAt, title: draft.title,
+                    text: draft.text, attachments: slimAttachments
+                )
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.withoutEscapingSlashes]
+                let data = try encoder.encode(slimDraft)
+                guard data.count <= 32 * 1024 * 1024 else { throw SystemEntryError.storage }
+                try write(data, to: draftFile)
+                stagedFilesToCleanup.forEach { try? fm.removeItem(at: $0) }
+            } catch {
+                try? fm.removeItem(at: draftFile)
+                writtenSidecars.forEach { try? fm.removeItem(at: $0) }
+                throw error
             }
-            let slimDraft = SharedDraftEntry(
-                id: draft.id, createdAt: draft.createdAt, title: draft.title,
-                text: draft.text, attachments: slimAttachments
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.withoutEscapingSlashes]
-            let data = try encoder.encode(slimDraft)
-            guard data.count <= 32 * 1024 * 1024 else { throw SystemEntryError.storage }
-            try write(data, to: draftInbox.appendingPathComponent(draft.id.uuidString + ".json"))
-        } catch {
-            writtenSidecars.forEach { try? FileManager.default.removeItem(at: $0) }
-            throw error
         }
     }
 
@@ -349,50 +397,80 @@ public struct SystemEntryStore: Sendable {
     }
 
     public func sweepOrphanedDraftBlobs(now: Date = Date(), minimumAge: TimeInterval = 180) {
-        guard let all = try? FileManager.default.contentsOfDirectory(
-            at: draftInbox,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else { return }
-        let activeStems = all.compactMap { $0.pathExtension == "json" ? $0.deletingPathExtension().lastPathComponent : nil }
-        let uuidStems = Set(activeStems.filter { $0.count == 36 })
-        let otherPrefixes = activeStems.filter { $0.count != 36 }.map { $0 + "-" }
-        for candidate in all where candidate.pathExtension == "blob" {
-            let name = candidate.deletingPathExtension().lastPathComponent
-            let hasUUIDParent = name.count > 36 && name[name.index(name.startIndex, offsetBy: 36)] == "-"
-                && uuidStems.contains(String(name.prefix(36)))
-            guard !hasUUIDParent && !otherPrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
-            let modified = (try? candidate.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if now.timeIntervalSince(modified) > minimumAge {
-                try? FileManager.default.removeItem(at: candidate)
+        _ = try? withAdvisoryLock {
+            for folder in [draftInbox, resultsDirectory] {
+                guard let all = try? FileManager.default.contentsOfDirectory(
+                    at: folder,
+                    includingPropertiesForKeys: [.contentModificationDateKey]
+                ) else { continue }
+                let activeStems = all.compactMap { $0.pathExtension == "json" ? $0.deletingPathExtension().lastPathComponent : nil }
+                let uuidStems = Set(activeStems.filter { $0.count == 36 })
+                let otherPrefixes = activeStems.filter { $0.count != 36 }.map { $0 + "-" }
+                for candidate in all where candidate.pathExtension == "blob" {
+                    let name = candidate.deletingPathExtension().lastPathComponent
+                    let hasUUIDParent = name.count > 36 && name[name.index(name.startIndex, offsetBy: 36)] == "-"
+                        && uuidStems.contains(String(name.prefix(36)))
+                    guard !hasUUIDParent && !otherPrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
+                    let modified = (try? candidate.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    if now.timeIntervalSince(modified) > minimumAge {
+                        try? FileManager.default.removeItem(at: candidate)
+                    }
+                }
             }
         }
     }
 
     public func readDraft(_ file: URL) throws -> SharedDraftEntry {
-        let entry = try JSONDecoder().decode(SharedDraftEntry.self, from: boundedData(file, limit: 32 * 1024 * 1024))
-        guard file.deletingPathExtension().lastPathComponent == entry.id.uuidString else { throw SystemEntryError.importFailed }
-        var hydrated: [MessageAttachment] = []
-        for var att in entry.attachments {
-            if let marker = att.dataBase64, marker.hasPrefix(Self.sidecarPrefix) {
-                let rawID = String(marker.dropFirst(Self.sidecarPrefix.count))
-                guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
-                let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID)
-                let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
-                att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
+        try withAdvisoryLock {
+            let entry = try JSONDecoder().decode(SharedDraftEntry.self, from: boundedData(file, limit: 32 * 1024 * 1024))
+            guard file.deletingPathExtension().lastPathComponent == entry.id.uuidString else { throw SystemEntryError.importFailed }
+            var hydrated: [MessageAttachment] = []
+            for var att in entry.attachments {
+                if let marker = att.dataBase64, marker.hasPrefix(Self.sidecarPrefix) {
+                    let rawID = String(marker.dropFirst(Self.sidecarPrefix.count))
+                    guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
+                    let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID)
+                    let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
+                    att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
+                }
+                hydrated.append(att)
             }
-            hydrated.append(att)
+            return SharedDraftEntry(
+                id: entry.id, createdAt: entry.createdAt, title: entry.title, text: entry.text, attachments: hydrated
+            )
         }
-        return SharedDraftEntry(
-            id: entry.id, createdAt: entry.createdAt, title: entry.title, text: entry.text, attachments: hydrated
-        )
     }
 
     public static let maximumReceiptBytes = 12_000_000
 
     public func save(_ receipt: ExternalRunReceipt) throws {
-        let data = try JSONEncoder().encode(receipt)
-        guard data.count <= Self.maximumReceiptBytes else { throw SystemEntryError.storage }
-        try write(data, to: resultsDirectory.appendingPathComponent(receipt.id.uuidString + ".json"))
+        try withAdvisoryLock {
+            let fm = FileManager.default
+            try fm.createDirectory(at: resultsDirectory, withIntermediateDirectories: true)
+            markDirectoryExcludedFromBackup()
+            var slim = receipt
+            if let attachments = slim.attachments, !attachments.isEmpty {
+                var updated: [MessageAttachment] = []
+                for var att in attachments {
+                    if let b64 = att.dataBase64, !b64.hasPrefix(Self.sidecarPrefix), b64.utf8.count > 64 * 1024 {
+                        let blobURL = receiptSidecarURL(receiptID: receipt.id, attachmentID: att.id)
+                        if !fm.fileExists(atPath: blobURL.path),
+                           let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
+                            guard rawBytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
+                            try write(rawBytes, to: blobURL)
+                        }
+                        if fm.fileExists(atPath: blobURL.path) {
+                            att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
+                        }
+                    }
+                    updated.append(att)
+                }
+                slim.attachments = updated
+            }
+            let data = try JSONEncoder().encode(slim)
+            guard data.count <= Self.maximumReceiptBytes else { throw SystemEntryError.storage }
+            try write(data, to: resultsDirectory.appendingPathComponent(receipt.id.uuidString + ".json"))
+        }
     }
 
     public func receiptFiles() throws -> [URL] {
@@ -406,16 +484,32 @@ public struct SystemEntryStore: Sendable {
     }
 
     public func readReceipt(_ url: URL, now: Date = Date()) throws -> ExternalRunReceipt? {
-        // Earlier writers did not cap the serialized envelope. Recover one such receipt at a time.
-        let data = try boundedData(url, limit: 2 * Self.maximumReceiptBytes)
-        var receipt = try JSONDecoder().decode(ExternalRunReceipt.self, from: data)
-        if receipt.isRunning {
-            guard now.timeIntervalSince(receipt.updatedAt) > 180 else { return nil }
-            receipt.isRunning = false
-            receipt.error = String(localized: "分享处理被系统中断，已保留收到的内容。")
-            if let last = receipt.records.indices.last { receipt.records[last].statusRaw = RequestStatus.interrupted.rawValue }
+        try withAdvisoryLock {
+            // Earlier writers did not cap the serialized envelope. Recover one such receipt at a time.
+            let data = try boundedData(url, limit: 2 * Self.maximumReceiptBytes)
+            var receipt = try JSONDecoder().decode(ExternalRunReceipt.self, from: data)
+            if receipt.isRunning {
+                guard now.timeIntervalSince(receipt.updatedAt) > 180 else { return nil }
+                receipt.isRunning = false
+                receipt.error = String(localized: "分享处理被系统中断，已保留收到的内容。")
+                if let last = receipt.records.indices.last { receipt.records[last].statusRaw = RequestStatus.interrupted.rawValue }
+            }
+            if let attachments = receipt.attachments, !attachments.isEmpty {
+                var hydrated: [MessageAttachment] = []
+                for var att in attachments {
+                    if let marker = att.dataBase64, marker.hasPrefix(Self.sidecarPrefix) {
+                        let rawID = String(marker.dropFirst(Self.sidecarPrefix.count))
+                        guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
+                        let blobURL = receiptSidecarURL(receiptID: receipt.id, attachmentID: attID)
+                        let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
+                        att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
+                    }
+                    hydrated.append(att)
+                }
+                receipt.attachments = hydrated
+            }
+            return receipt
         }
-        return receipt
     }
 
     public func receiptBatch(now: Date = Date()) throws -> (entries: [(URL, ExternalRunReceipt)], failed: [URL]) {
@@ -443,12 +537,16 @@ public struct SystemEntryStore: Sendable {
         return data
     }
 
-    private func write(_ data: Data, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        var directory = directory
+    private func markDirectoryExcludedFromBackup() {
+        var dir = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
-        try directory.setResourceValues(values)
+        try? dir.setResourceValues(values)
+    }
+
+    private func write(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        markDirectoryExcludedFromBackup()
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

@@ -21,8 +21,12 @@ public enum BoundedHTTPRedirectPolicy: Sendable {
                   let srcScheme = source.scheme?.lowercased(),
                   let dstScheme = next.scheme?.lowercased(),
                   srcScheme == dstScheme,
-                  source.host?.lowercased() == next.host?.lowercased(),
-                  Self.effectivePort(of: source) == Self.effectivePort(of: next) else {
+                  let srcHost = source.host?.lowercased(), !srcHost.isEmpty,
+                  let dstHost = next.host?.lowercased(), !dstHost.isEmpty,
+                  srcHost == dstHost,
+                  let srcPort = Self.effectivePort(of: source),
+                  let dstPort = Self.effectivePort(of: next),
+                  srcPort == dstPort else {
                 return false
             }
             return true
@@ -32,8 +36,8 @@ public enum BoundedHTTPRedirectPolicy: Sendable {
     private static func effectivePort(of url: URL) -> Int? {
         if let port = url.port { return port }
         switch url.scheme?.lowercased() {
-        case "https": return 443
-        case "http": return 80
+        case "https", "wss": return 443
+        case "http", "ws": return 80
         default: return nil
         }
     }

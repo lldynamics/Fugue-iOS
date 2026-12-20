@@ -13,6 +13,8 @@ public final class BackgroundFilePersistenceQueue: Sendable {
     private struct PendingWrite {
         var generation: UInt64
         var data: Data
+        var options: Data.WritingOptions
+        var failed: Bool = false
     }
 
     private struct State {
@@ -36,7 +38,7 @@ public final class BackgroundFilePersistenceQueue: Sendable {
         let canonical = url.standardizedFileURL
         let token: UInt64 = state.withLock { s in
             s.generation &+= 1
-            s.pendingByURL[canonical] = PendingWrite(generation: s.generation, data: data)
+            s.pendingByURL[canonical] = PendingWrite(generation: s.generation, data: data, options: options)
             return s.generation
         }
 
@@ -54,14 +56,18 @@ public final class BackgroundFilePersistenceQueue: Sendable {
                     withIntermediateDirectories: true
                 )
                 try snapshot.write(to: canonical, options: options)
-            } catch {
-                onError?(error)
-            }
-
-            self.state.withLock { s in
-                if s.pendingByURL[canonical]?.generation == token {
-                    s.pendingByURL.removeValue(forKey: canonical)
+                self.state.withLock { s in
+                    if s.pendingByURL[canonical]?.generation == token {
+                        s.pendingByURL.removeValue(forKey: canonical)
+                    }
                 }
+            } catch {
+                self.state.withLock { s in
+                    if s.pendingByURL[canonical]?.generation == token {
+                        s.pendingByURL[canonical]?.failed = true
+                    }
+                }
+                onError?(error)
             }
         }
     }
@@ -75,6 +81,26 @@ public final class BackgroundFilePersistenceQueue: Sendable {
     }
 
     public func flush() {
-        queue.sync {}
+        queue.sync {
+            let retries = self.state.withLock { s -> [(URL, PendingWrite)] in
+                s.pendingByURL.filter { $0.value.failed }.map { ($0.key, $0.value) }
+            }
+            for (canonical, pending) in retries {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: canonical.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try pending.data.write(to: canonical, options: pending.options)
+                    self.state.withLock { s in
+                        if s.pendingByURL[canonical]?.generation == pending.generation {
+                            s.pendingByURL.removeValue(forKey: canonical)
+                        }
+                    }
+                } catch {
+                    // Keep pending entry marked failed so readData remains consistent and later retries can succeed.
+                }
+            }
+        }
     }
 }

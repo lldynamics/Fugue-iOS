@@ -165,7 +165,7 @@ struct QuickKeySetupSheet: View {
     }
 
     private static func isValidEndpointURL(_ cleanURL: String) -> Bool {
-        !cleanURL.isEmpty && !cleanURL.localizedCaseInsensitiveContains("api.example.com") && !NetworkLocation.isInsecureServiceURL(cleanURL)
+        !cleanURL.isEmpty && !cleanURL.localizedCaseInsensitiveContains("api.example.com") && !NetworkLocation.isInsecureModelServiceURL(cleanURL)
     }
 
     private static func trimmedInputs(from draft: ProviderSetupDraft) -> (name: String, url: String, key: String, manual: String) {

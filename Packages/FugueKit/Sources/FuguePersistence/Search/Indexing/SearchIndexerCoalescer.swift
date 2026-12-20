@@ -29,6 +29,7 @@ public actor SearchIndexerCoalescer {
     private var handler: Handler?
     private var pending = SearchIndexerBatch()
     private var flushTask: Task<Void, Never>?
+    private var flushGeneration: UInt64 = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var isProcessing = false
     private var isProcessingFullRebuild = false
@@ -89,6 +90,7 @@ public actor SearchIndexerCoalescer {
         if allowReadsDuringRebuild && (pending.fullRebuild || isProcessingFullRebuild) { return }
         flushTask?.cancel()
         flushTask = nil
+        flushGeneration &+= 1
         await drainPending()
         await waitUntilIdle()
     }
@@ -105,14 +107,17 @@ public actor SearchIndexerCoalescer {
     private func scheduleFlush() {
         guard handler != nil, flushTask == nil else { return }
         let delay = debounceDuration
+        flushGeneration &+= 1
+        let generation = flushGeneration
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            await self?.runScheduledFlush()
+            await self?.runScheduledFlush(generation: generation)
         }
     }
 
-    private func runScheduledFlush() async {
+    private func runScheduledFlush(generation: UInt64) async {
+        guard generation == flushGeneration else { return }
         flushTask = nil
         await drainPending()
     }

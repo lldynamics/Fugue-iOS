@@ -48,7 +48,7 @@ enum AudioHTTPExecutor {
         buildURLRequest: (String) throws -> URLRequest
     ) async throws -> (Data, String?) {
         try AppCompliance.requireConsent(defaults: consentDefaults)
-        guard !NetworkLocation.isInsecureServiceURL(baseURL) else {
+        guard !NetworkLocation.isInsecureModelServiceURL(baseURL) else {
             throw LLMError.invalidURL(baseURL)
         }
 

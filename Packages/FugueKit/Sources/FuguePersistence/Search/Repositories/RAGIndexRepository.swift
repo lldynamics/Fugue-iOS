@@ -62,10 +62,10 @@ struct RAGIndexRepository {
                 database.bindText(insChunk, 1, chunk.chunkID)
                 database.bindText(insChunk, 2, volStr)
                 database.bindText(insChunk, 3, chunk.documentTitle)
-                sqlite3_bind_int(insChunk, 4, Int32(chunk.sectionIndex))
+                sqlite3_bind_int(insChunk, 4, Int32(clamping: chunk.sectionIndex))
                 database.bindText(insChunk, 5, chunk.sectionTitle)
-                sqlite3_bind_int(insChunk, 6, Int32(chunk.utf16Offset))
-                sqlite3_bind_int(insChunk, 7, Int32(chunk.utf16Length))
+                sqlite3_bind_int(insChunk, 6, Int32(clamping: chunk.utf16Offset))
+                sqlite3_bind_int(insChunk, 7, Int32(clamping: chunk.utf16Length))
                 database.bindText(insChunk, 8, SQLiteSearchDatabase.textHashHex(chunk.rawText))
                 try database.stepDone(handle, insChunk)
 
@@ -92,7 +92,7 @@ struct RAGIndexRepository {
             database.bindText(upsertVol, 1, volStr)
             database.bindText(upsertVol, 2, title)
             database.bindText(upsertVol, 3, contentHash)
-            sqlite3_bind_int(upsertVol, 4, Int32(chunks.count))
+            sqlite3_bind_int(upsertVol, 4, Int32(clamping: chunks.count))
             sqlite3_bind_double(upsertVol, 5, Date().timeIntervalSince1970)
             try database.stepDone(handle, upsertVol)
         }
@@ -122,62 +122,71 @@ struct RAGIndexRepository {
         guard !parsed.isEmpty else { return [] }
         let handle = try database.ensureOpen()
 
-        let volumeClauses = volumeIDs.map { vid -> String in
-            chapterLimits[vid] != nil ? "(c.volume_id = ? AND c.section_index <= ?)" : "(c.volume_id = ?)"
-        }.joined(separator: " OR ")
-        let sql = """
-        SELECT
-            c.chunk_id, c.volume_id, c.document_title, c.section_index, c.section_title,
-            c.utf16_offset, c.utf16_length, c.text_hash,
-            bm25(rag_chunks_fts, 2.5, 1.0) AS rank_score
-        FROM rag_chunks_fts
-        JOIN rag_chunks c ON c.rowid = rag_chunks_fts.rowid
-        WHERE rag_chunks_fts MATCH ?
-          AND (\(volumeClauses))
-        ORDER BY rank_score ASC
-        LIMIT ?;
-        """
-        let stmt = try database.prepare(handle, sql)
-        defer { sqlite3_finalize(stmt) }
-
-        var idx: Int32 = 1
-        database.bindText(stmt, idx, parsed.ftsMatchExpression)
-        idx += 1
-        for vid in volumeIDs {
-            database.bindText(stmt, idx, vid.uuidString)
-            idx += 1
-            if let cap = chapterLimits[vid] {
-                sqlite3_bind_int(stmt, idx, Int32(cap))
-                idx += 1
-            }
-        }
-        sqlite3_bind_int(stmt, idx, Int32(max(1, limit)))
-
+        let effectiveLimit = max(1, limit)
+        let batchSize = 400
         var candidates: [RAGLexicalCandidate] = []
-        while true {
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW {
-                guard let vid = UUID(uuidString: database.columnString(stmt, 1)) else { continue }
-                let secIdx = Int(sqlite3_column_int(stmt, 3))
-                if let cap = chapterLimits[vid], secIdx > cap { continue }
-                candidates.append(RAGLexicalCandidate(
-                    chunkID: database.columnString(stmt, 0),
-                    volumeID: vid,
-                    documentTitle: database.columnString(stmt, 2),
-                    sectionIndex: secIdx,
-                    sectionTitle: database.columnString(stmt, 4),
-                    utf16Offset: Int(sqlite3_column_int(stmt, 5)),
-                    utf16Length: Int(sqlite3_column_int(stmt, 6)),
-                    textHash: database.columnString(stmt, 7),
-                    bm25Rank: sqlite3_column_double(stmt, 8)
-                ))
-                if candidates.count >= limit { break }
-            } else {
-                try database.checkStepTerminal(handle, rc)
-                break
+        var offset = 0
+        while offset < volumeIDs.count {
+            let batch = Array(volumeIDs[offset..<min(offset + batchSize, volumeIDs.count)])
+            offset += batchSize
+            let volumeClauses = batch.map { vid -> String in
+                chapterLimits[vid] != nil ? "(c.volume_id = ? AND c.section_index <= ?)" : "(c.volume_id = ?)"
+            }.joined(separator: " OR ")
+            let sql = """
+            SELECT
+                c.chunk_id, c.volume_id, c.document_title, c.section_index, c.section_title,
+                c.utf16_offset, c.utf16_length, c.text_hash,
+                bm25(rag_chunks_fts, 2.5, 1.0) AS rank_score
+            FROM rag_chunks_fts
+            JOIN rag_chunks c ON c.rowid = rag_chunks_fts.rowid
+            WHERE rag_chunks_fts MATCH ?
+              AND (\(volumeClauses))
+            ORDER BY rank_score ASC
+            LIMIT ?;
+            """
+            let stmt = try database.prepare(handle, sql)
+            defer { sqlite3_finalize(stmt) }
+
+            var idx: Int32 = 1
+            database.bindText(stmt, idx, parsed.ftsMatchExpression)
+            idx += 1
+            for vid in batch {
+                database.bindText(stmt, idx, vid.uuidString)
+                idx += 1
+                if let cap = chapterLimits[vid] {
+                    sqlite3_bind_int(stmt, idx, Int32(clamping: cap))
+                    idx += 1
+                }
+            }
+            sqlite3_bind_int(stmt, idx, Int32(clamping: effectiveLimit))
+
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_ROW {
+                    guard let vid = UUID(uuidString: database.columnString(stmt, 1)) else { continue }
+                    let secIdx = Int(sqlite3_column_int(stmt, 3))
+                    if let cap = chapterLimits[vid], secIdx > cap { continue }
+                    candidates.append(RAGLexicalCandidate(
+                        chunkID: database.columnString(stmt, 0),
+                        volumeID: vid,
+                        documentTitle: database.columnString(stmt, 2),
+                        sectionIndex: secIdx,
+                        sectionTitle: database.columnString(stmt, 4),
+                        utf16Offset: Int(sqlite3_column_int(stmt, 5)),
+                        utf16Length: Int(sqlite3_column_int(stmt, 6)),
+                        textHash: database.columnString(stmt, 7),
+                        bm25Rank: sqlite3_column_double(stmt, 8)
+                    ))
+                } else {
+                    try database.checkStepTerminal(handle, rc)
+                    break
+                }
             }
         }
-        return candidates
+        if volumeIDs.count > batchSize {
+            candidates.sort { $0.bm25Rank < $1.bm25Rank }
+        }
+        return candidates.count > effectiveLimit ? Array(candidates.prefix(effectiveLimit)) : candidates
     }
 
     func passageVectors(ids: [String], model: String) throws -> [String: RAGStoredVector] {
@@ -252,45 +261,58 @@ struct RAGIndexRepository {
     ) throws -> [RAGLexicalCandidate] {
         guard !volumeIDs.isEmpty else { return [] }
         let handle = try database.ensureOpen()
-        let placeholders = volumeIDs.map { _ in "?" }.joined(separator: ",")
-        let sql = """
-        SELECT
-            chunk_id, volume_id, document_title, section_index, section_title,
-            utf16_offset, utf16_length, text_hash
-        FROM rag_chunks
-        WHERE volume_id IN (\(placeholders))
-        ORDER BY volume_id, section_index, utf16_offset;
-        """
-        let stmt = try database.prepare(handle, sql)
-        defer { sqlite3_finalize(stmt) }
-
-        var idx: Int32 = 1
-        for vid in volumeIDs {
-            database.bindText(stmt, idx, vid.uuidString)
-            idx += 1
-        }
-
+        let batchSize = 400
         var result: [RAGLexicalCandidate] = []
-        while true {
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW {
-                guard let vid = UUID(uuidString: database.columnString(stmt, 1)) else { continue }
-                let secIdx = Int(sqlite3_column_int(stmt, 3))
-                if let cap = chapterLimits[vid], secIdx > cap { continue }
-                result.append(RAGLexicalCandidate(
-                    chunkID: database.columnString(stmt, 0),
-                    volumeID: vid,
-                    documentTitle: database.columnString(stmt, 2),
-                    sectionIndex: secIdx,
-                    sectionTitle: database.columnString(stmt, 4),
-                    utf16Offset: Int(sqlite3_column_int(stmt, 5)),
-                    utf16Length: Int(sqlite3_column_int(stmt, 6)),
-                    textHash: database.columnString(stmt, 7),
-                    bm25Rank: 0
-                ))
-            } else {
-                try database.checkStepTerminal(handle, rc)
-                break
+        var offset = 0
+        while offset < volumeIDs.count {
+            let batch = Array(volumeIDs[offset..<min(offset + batchSize, volumeIDs.count)])
+            offset += batchSize
+            let placeholders = batch.map { _ in "?" }.joined(separator: ",")
+            let sql = """
+            SELECT
+                chunk_id, volume_id, document_title, section_index, section_title,
+                utf16_offset, utf16_length, text_hash
+            FROM rag_chunks
+            WHERE volume_id IN (\(placeholders))
+            ORDER BY volume_id, section_index, utf16_offset;
+            """
+            let stmt = try database.prepare(handle, sql)
+            defer { sqlite3_finalize(stmt) }
+
+            var idx: Int32 = 1
+            for vid in batch {
+                database.bindText(stmt, idx, vid.uuidString)
+                idx += 1
+            }
+
+            while true {
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_ROW {
+                    guard let vid = UUID(uuidString: database.columnString(stmt, 1)) else { continue }
+                    let secIdx = Int(sqlite3_column_int(stmt, 3))
+                    if let cap = chapterLimits[vid], secIdx > cap { continue }
+                    result.append(RAGLexicalCandidate(
+                        chunkID: database.columnString(stmt, 0),
+                        volumeID: vid,
+                        documentTitle: database.columnString(stmt, 2),
+                        sectionIndex: secIdx,
+                        sectionTitle: database.columnString(stmt, 4),
+                        utf16Offset: Int(sqlite3_column_int(stmt, 5)),
+                        utf16Length: Int(sqlite3_column_int(stmt, 6)),
+                        textHash: database.columnString(stmt, 7),
+                        bm25Rank: 0
+                    ))
+                } else {
+                    try database.checkStepTerminal(handle, rc)
+                    break
+                }
+            }
+        }
+        if volumeIDs.count > batchSize {
+            result.sort {
+                if $0.volumeID.uuidString != $1.volumeID.uuidString { return $0.volumeID.uuidString < $1.volumeID.uuidString }
+                if $0.sectionIndex != $1.sectionIndex { return $0.sectionIndex < $1.sectionIndex }
+                return $0.utf16Offset < $1.utf16Offset
             }
         }
         return result

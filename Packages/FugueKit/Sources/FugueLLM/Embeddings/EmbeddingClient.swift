@@ -112,7 +112,7 @@ public enum EmbeddingClient {
         let raw = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty,
               EndpointResolver.isSafeProviderAddress(raw),
-              !NetworkLocation.isInsecureServiceURL(raw) else {
+              !NetworkLocation.isInsecureModelServiceURL(raw) else {
             throw EmbeddingError.invalidEndpoint
         }
         let forceRaw = raw.hasSuffix("#")

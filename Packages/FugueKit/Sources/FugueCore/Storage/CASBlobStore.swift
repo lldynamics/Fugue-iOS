@@ -88,14 +88,31 @@ public final class CASBlobStore: Sendable {
     }
 
     private func writeVerified(_ data: Data, to url: URL) throws {
-        try withFileLock {
-            let fm = FileManager.default
-            if let current = try? Data(contentsOf: url, options: [.mappedIfSafe]), current == data {
+        let fm = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Fast-path byte check outside the global flock; verify inode/size under lock before touching mtime.
+        if let beforeAttrs = try? fm.attributesOfItem(atPath: url.path),
+           let beforeInode = (beforeAttrs[.systemFileNumber] as? NSNumber)?.uint64Value,
+           let beforeSize = (beforeAttrs[.size] as? NSNumber)?.int64Value,
+           let current = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+           current == data {
+            let touched = try withFileLock { () -> Bool in
+                guard let afterAttrs = try? fm.attributesOfItem(atPath: url.path),
+                      (afterAttrs[.systemFileNumber] as? NSNumber)?.uint64Value == beforeInode,
+                      (afterAttrs[.size] as? NSNumber)?.int64Value == beforeSize else { return false }
                 try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-            } else {
-                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                return true
             }
+            if touched { return }
+        }
+        // Write payload to a private staging sibling outside the global lock, then rename atomically under lock.
+        let temporary = directory.appendingPathComponent(".publish-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: temporary) }
+        try data.write(to: temporary, options: [.completeFileProtectionUntilFirstUserAuthentication])
+        try withFileLock {
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
+            guard rename(temporary.path, url.path) == 0 else { throw CASBlobStoreError.writeFailed }
         }
     }
 
@@ -154,10 +171,23 @@ public final class CASBlobStore: Sendable {
     public func retainVerifiedBlob(digest: String) throws -> Bool {
         let url = try fileURL(forDigest: digest)
         let normalizedDigest = digest.lowercased()
+        let fm = FileManager.default
+        // Hash outside the global lock; capture inode/mtime to confirm the file was not replaced before touching.
+        guard let beforeAttrs = try? fm.attributesOfItem(atPath: url.path),
+              let beforeInode = (beforeAttrs[.systemFileNumber] as? NSNumber)?.uint64Value,
+              let beforeSize = (beforeAttrs[.size] as? NSNumber)?.int64Value,
+              let current = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+              Self.sha256Hex(of: current) == normalizedDigest else { return false }
         return try withFileLock {
-            guard let current = try? Data(contentsOf: url, options: [.mappedIfSafe]),
-                  Self.sha256Hex(of: current) == normalizedDigest else { return false }
-            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            guard let afterAttrs = try? fm.attributesOfItem(atPath: url.path),
+                  (afterAttrs[.systemFileNumber] as? NSNumber)?.uint64Value == beforeInode,
+                  (afterAttrs[.size] as? NSNumber)?.int64Value == beforeSize else {
+                guard let latest = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+                      Self.sha256Hex(of: latest) == normalizedDigest else { return false }
+                try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+                return true
+            }
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
             return true
         }
     }
@@ -181,7 +211,7 @@ public final class CASBlobStore: Sendable {
               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maximumBytes,
               let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        guard let bytes = try? handle.read(upToCount: maximumBytes + 1), bytes.count <= maximumBytes else { return nil }
+        guard let bytes = try? (handle.read(upToCount: maximumBytes + 1) ?? Data()), bytes.count <= maximumBytes else { return nil }
         return bytes
     }
 
@@ -261,7 +291,7 @@ public final class CASBlobStore: Sendable {
               let enumerator = fm.enumerator(
                   at: blobsDirectory,
                   includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey],
-                  options: [.skipsHiddenFiles]
+                  options: []
               ) else {
             return CASGarbageCollectionReport(scannedCount: 0, deletedCount: 0, reclaimedBytes: 0)
         }
@@ -277,8 +307,20 @@ public final class CASBlobStore: Sendable {
             ), values.isRegularFile == true else {
                 continue
             }
+            let fileName = fileURL.lastPathComponent
+            if fileName.hasPrefix(".publish-") {
+                if let ts = values.contentModificationDate ?? values.creationDate, now.timeIntervalSince(ts) >= gracePeriod {
+                    let size = Int64(values.fileSize ?? 0)
+                    if (try? fm.removeItem(at: fileURL)) != nil {
+                        deleted += 1
+                        reclaimed += size
+                    }
+                }
+                continue
+            }
+            guard !fileName.hasPrefix(".") else { continue }
             scanned += 1
-            let digest = fileURL.lastPathComponent.lowercased()
+            let digest = fileName.lowercased()
             guard Self.isValidDigest(digest), !normalizedRefs.contains(digest) else { continue }
             guard let firstTimestamp = values.contentModificationDate ?? values.creationDate,
                   now.timeIntervalSince(firstTimestamp) >= gracePeriod else { continue }
@@ -293,6 +335,25 @@ public final class CASBlobStore: Sendable {
             if let removedBytes {
                 deleted += 1
                 reclaimed += removedBytes
+            }
+        }
+        // Sweep stale `.prepared-*` staging files left in `rootDirectory` after crashes.
+        if let rootEntries = try? fm.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey],
+            options: []
+        ) {
+            for entry in rootEntries where entry.lastPathComponent.hasPrefix(".prepared-") {
+                guard let values = try? entry.resourceValues(
+                    forKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey]
+                ), values.isRegularFile == true,
+                      let ts = values.contentModificationDate ?? values.creationDate,
+                      now.timeIntervalSince(ts) >= gracePeriod else { continue }
+                let size = Int64(values.fileSize ?? 0)
+                if (try? fm.removeItem(at: entry)) != nil {
+                    deleted += 1
+                    reclaimed += size
+                }
             }
         }
         return CASGarbageCollectionReport(scannedCount: scanned, deletedCount: deleted, reclaimedBytes: reclaimed)

@@ -430,7 +430,7 @@ final class SQLiteSearchDatabase {
 
     func bindOptionalInt(_ stmt: OpaquePointer, _ index: Int32, _ value: Int?) {
         if let value {
-            sqlite3_bind_int(stmt, index, Int32(value))
+            sqlite3_bind_int64(stmt, index, Int64(value))
         } else {
             sqlite3_bind_null(stmt, index)
         }

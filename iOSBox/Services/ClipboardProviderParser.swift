@@ -46,7 +46,7 @@ enum ClipboardProviderParser {
         }
 
         let rawURLs = extractURLs(from: trimmed)
-        let hasExplicitPublicHTTP = rawURLs.contains { NetworkLocation.isInsecureServiceURL($0) }
+        let hasExplicitPublicHTTP = rawURLs.contains { NetworkLocation.isInsecureModelServiceURL($0) }
         let safeURLs = rawURLs.filter(isSafeServiceURL)
         if hasExplicitPublicHTTP && safeURLs.isEmpty {
             return nil
@@ -346,7 +346,7 @@ enum ClipboardProviderParser {
     private static func isSafeServiceURL(_ url: String) -> Bool {
         let scheme = URL(string: strippingTrailingHash(url))?.scheme?.lowercased()
         return (scheme == "https" || scheme == "http")
-            && !NetworkLocation.isInsecureServiceURL(url)
+            && !NetworkLocation.isInsecureModelServiceURL(url)
             && !url.localizedCaseInsensitiveContains("api.example.com")
     }
 
