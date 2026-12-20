@@ -24,6 +24,10 @@ extension MessageRowView {
         let currentContent = displayContent
         let currentReasoning = displayReasoning
         let meta = message.assistanceMetadataData != nil ? message.assistanceMetadata : AssistanceMetadata()
+        let displayedToolCalls: [ToolCallRecord] = {
+            if let live = liveSlot?.liveToolCalls, !live.isEmpty { return live }
+            return meta.toolCalls
+        }()
         let attachments = message.attachments
         let totalRevisions = meta.activeRevisionIndex == nil ? (meta.revisions.count + 1) : meta.revisions.count
         let currentRevision = meta.activeRevisionIndex ?? (totalRevisions - 1)
@@ -69,6 +73,10 @@ extension MessageRowView {
                 AssistanceEvidenceView(metadata: meta, message: message, showsKnowledge: actions.onOpenCitation == nil)
             }
 
+            if speaker == nil, !displayedToolCalls.isEmpty {
+                toolTimelineCard(displayedToolCalls)
+            }
+
             if speaker == nil || (message.isStreaming && currentContent.isEmpty) {
                 reasoningCard
             }
@@ -111,20 +119,26 @@ extension MessageRowView {
                         .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
                 }
             } else if message.isStreaming && currentReasoning.isEmpty && attachments.isEmpty {
-                let loadingLabel: String = {
-                    if meta.requestedSearchQuery != nil && meta.search == nil {
-                        return String(localized: "正在搜索网页…")
+                let hasActiveTool = displayedToolCalls.contains { $0.effectiveStatus.isActive }
+                if !hasActiveTool {
+                    let loadingLabel: String = {
+                        if !displayedToolCalls.isEmpty {
+                            return String(localized: "正在整理工具结果…")
+                        }
+                        if meta.requestedSearchQuery != nil && meta.search == nil {
+                            return String(localized: "正在搜索网页…")
+                        }
+                        return groupPersona != nil ? String(localized: "正在组织发言…") : String(localized: "正在连接模型生成回复…")
+                    }()
+                    HStack(spacing: DS.Spacing.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(loadingLabel)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
-                    return groupPersona != nil ? String(localized: "正在组织发言…") : String(localized: "正在连接模型生成回复…")
-                }()
-                HStack(spacing: DS.Spacing.sm) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(loadingLabel)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    .padding(.vertical, DS.Spacing.xxs)
                 }
-                .padding(.vertical, DS.Spacing.xxs)
             }
 
             // Keep a reliable route to saved evidence even when markers render as code or ordinary links.
@@ -135,6 +149,9 @@ extension MessageRowView {
             if speaker != nil {
                 if message.assistanceMetadataData != nil {
                     AssistanceEvidenceView(metadata: meta, message: message, showsKnowledge: actions.onOpenCitation == nil)
+                }
+                if !displayedToolCalls.isEmpty {
+                    toolTimelineCard(displayedToolCalls)
                 }
                 if !(message.isStreaming && message.content.isEmpty) { reasoningCard }
             }
@@ -431,6 +448,25 @@ extension MessageRowView {
                 assistantHeaderTrailing(meta: meta)
             }
         }
+    }
+
+    @ViewBuilder
+    func toolTimelineCard(_ calls: [ToolCallRecord]) -> some View {
+        ToolTimelineCardView(
+            toolCalls: calls,
+            isStreaming: message.isStreaming,
+            onSelectStep: { callID in
+                actions.onPresentSheet?(.toolTimeline(
+                    message: message,
+                    selectedCallID: callID,
+                    onRegenerate: actions.onRegenerate
+                ))
+            },
+            onSkipStep: message.isStreaming ? { callID in
+                let targetConversationID = message.conversation?.id ?? conversationID
+                (injectedAppEnvironment ?? .shared).chat.tools.cancelOrSkipToolCall(id: callID, in: targetConversationID)
+            } : nil
+        )
     }
 }
 

@@ -278,6 +278,20 @@ final class MCPServerStore {
         }
     }
 
+    static func ledgerTarget(for server: MCPServerConfig, tool: MCPDiscoveredTool) -> ResolvedModelTarget {
+        let serverDisplay = server.name.isEmpty ? "MCP" : server.name
+        return ResolvedModelTarget(
+            providerID: server.id,
+            providerName: serverDisplay,
+            protocolType: .openAICompatible,
+            modelID: tool.name,
+            modelDisplayName: "\(serverDisplay) · \(tool.name)",
+            accentHex: "#6366F1",
+            supportsVision: false,
+            supportsReasoning: false
+        )
+    }
+
     func resolveTool(named namespacedName: String) -> (server: MCPServerConfig, tool: MCPDiscoveredTool)? {
         activeTools.first { $0.server.namespacedToolName(for: $0.tool.name) == namespacedName }
     }
@@ -366,6 +380,8 @@ final class MCPServerStore {
             let summary = result.isError
                 ? String(localized: "工具返回错误")
                 : String(result.contentText.prefix(60).replacingOccurrences(of: "\n", with: " "))
+            let sanitizedArgs = ToolCallPayloadSanitizer.sanitizeArguments(argumentsJSON)
+            let sanitizedOut = ToolCallPayloadSanitizer.sanitizeOutput(result.contentText)
             return AgentToolRunner.ExecutionOutput(
                 toolOutputJSON: envelope,
                 record: ToolCallRecord(
@@ -373,16 +389,35 @@ final class MCPServerStore {
                     name: "\(server.name) · \(tool.name)",
                     argumentsSummary: String(argumentsJSON.prefix(120)),
                     resultSummary: summary.isEmpty ? String(localized: "已完成") : summary,
-                    succeeded: !result.isError
+                    succeeded: !result.isError,
+                    rawToolName: call.name,
+                    kind: .mcp,
+                    serverName: server.name,
+                    status: result.isError ? .failed : .succeeded,
+                    argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                    argumentsTruncated: sanitizedArgs.truncated,
+                    outputPreview: sanitizedOut.text.isEmpty ? nil : sanitizedOut.text,
+                    outputTruncated: sanitizedOut.truncated,
+                    errorDetail: result.isError ? ToolCallPayloadSanitizer.sanitizeError(result.contentText) : nil
                 )
             )
         } catch {
             let encoded = try? JSONEncoder().encode(["error": error.localizedDescription])
+            let httpStatus: Int?
+            if case RemoteMCPError.httpError(let code, _) = error {
+                httpStatus = code
+            } else {
+                httpStatus = nil
+            }
+            let status: ToolCallStatus = (error as? RemoteMCPError) == .userDeclined ? .denied : .failed
             return Self.failedOutput(
                 for: call,
                 name: "\(server.name) · \(tool.name)",
+                serverName: server.name,
                 json: encoded.map { String(decoding: $0, as: UTF8.self) } ?? #"{"error":"MCP request failed"}"#,
                 summary: error.localizedDescription,
+                status: status,
+                httpStatus: httpStatus,
                 error: error
             )
         }
@@ -406,10 +441,34 @@ final class MCPServerStore {
         return try result.get()
     }
 
-    private static func failedOutput(for call: LLMToolCall, name: String, json: String, summary: String, error: Error? = nil) -> AgentToolRunner.ExecutionOutput {
-        AgentToolRunner.ExecutionOutput(
+    private static func failedOutput(
+        for call: LLMToolCall,
+        name: String,
+        serverName: String? = nil,
+        json: String,
+        summary: String,
+        status: ToolCallStatus = .failed,
+        httpStatus: Int? = nil,
+        error: Error? = nil
+    ) -> AgentToolRunner.ExecutionOutput {
+        let sanitizedArgs = ToolCallPayloadSanitizer.sanitizeArguments(call.argumentsJSON)
+        return AgentToolRunner.ExecutionOutput(
             toolOutputJSON: json,
-            record: ToolCallRecord(id: call.id, name: name, argumentsSummary: String(call.argumentsJSON.prefix(80)), resultSummary: summary, succeeded: false),
+            record: ToolCallRecord(
+                id: call.id,
+                name: name,
+                argumentsSummary: String(call.argumentsJSON.prefix(80)),
+                resultSummary: summary,
+                succeeded: false,
+                rawToolName: call.name,
+                kind: .mcp,
+                serverName: serverName,
+                status: status,
+                argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                argumentsTruncated: sanitizedArgs.truncated,
+                errorDetail: ToolCallPayloadSanitizer.sanitizeError(summary),
+                httpStatus: httpStatus
+            ),
             error: error
         )
     }

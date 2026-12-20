@@ -213,6 +213,7 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
     var search: SearchEvidence?
     var requestedSearchQuery: String?
     var bookReply: BookReplyEvidence?
+    var toolCalls: [ToolCallRecord]?
     var isPersonaSimulation = false
     var finishReason: String?
     var createdAt: Date
@@ -229,7 +230,9 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         // than timestamps so an import cannot duplicate the same reply.
         search?.query == other.search?.query && search?.sources == other.search?.sources &&
         search?.tavilyQueries == other.search?.tavilyQueries && requestedSearchQuery == other.requestedSearchQuery &&
-        bookReply == other.bookReply && personaExcerpts == other.personaExcerpts && isPersonaSimulation == other.isPersonaSimulation
+        bookReply == other.bookReply && personaExcerpts == other.personaExcerpts &&
+        (toolCalls == nil || other.toolCalls == nil || toolCalls == other.toolCalls) &&
+        isPersonaSimulation == other.isPersonaSimulation
     }
 
     init(
@@ -255,6 +258,7 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         knowledgeEvidence: KnowledgeEvidence? = nil,
         search: SearchEvidence? = nil,
         requestedSearchQuery: String? = nil,
+        toolCalls: [ToolCallRecord]? = nil,
         claimChecks: [ClaimCheckRecord]? = nil, createdAt: Date
     ) {
         self.id = id
@@ -280,6 +284,7 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         self.knowledgeEvidence = knowledgeEvidence
         self.search = search
         self.requestedSearchQuery = requestedSearchQuery
+        self.toolCalls = toolCalls
         self.createdAt = createdAt
     }
 
@@ -304,6 +309,7 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
         knowledgeEvidence = try c.decodeIfPresent(KnowledgeEvidence.self, forKey: .knowledgeEvidence)
         search = try c.decodeIfPresent(SearchEvidence.self, forKey: .search)
         requestedSearchQuery = try c.decodeIfPresent(String.self, forKey: .requestedSearchQuery)
+        toolCalls = c.decodeLossyArrayIfPresent(ToolCallRecord.self, forKey: .toolCalls)
         personaExcerpts = try c.decodeIfPresent([PersonaExcerpt].self, forKey: .personaExcerpts)
         bookReply = try c.decodeIfPresent(BookReplyEvidence.self, forKey: .bookReply)
         isPersonaSimulation = try c.decodeIfPresent(Bool.self, forKey: .isPersonaSimulation) ?? false
@@ -312,12 +318,143 @@ struct MessageRevision: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+enum ToolCallStatus: String, Codable, Equatable, Sendable {
+    case queued
+    case awaitingApproval
+    case running
+    case succeeded
+    case failed
+    case denied
+    case cancelled
+
+    var isActive: Bool {
+        switch self {
+        case .queued, .awaitingApproval, .running:
+            return true
+        case .succeeded, .failed, .denied, .cancelled:
+            return false
+        }
+    }
+
+    var isTerminal: Bool { !isActive }
+}
+
+enum ToolCallKind: String, Codable, Equatable, Sendable {
+    case webSearch
+    case searchDocuments
+    case proposeMemory
+    case mcp
+    case other
+}
+
 struct ToolCallRecord: Codable, Equatable, Sendable, Identifiable {
     var id: String
     var name: String
     var argumentsSummary: String
     var resultSummary: String
     var succeeded: Bool
+    var rawToolName: String? = nil
+    var kind: ToolCallKind? = nil
+    var serverName: String? = nil
+    var round: Int? = nil
+    var status: ToolCallStatus? = nil
+    var durationMs: Int? = nil
+    var argumentsPreview: String? = nil
+    var argumentsTruncated: Bool? = nil
+    var outputPreview: String? = nil
+    var outputTruncated: Bool? = nil
+    var errorDetail: String? = nil
+    var httpStatus: Int? = nil
+    var requestRecordID: UUID? = nil
+    var startedAt: Date? = nil
+
+    var effectiveStatus: ToolCallStatus {
+        status ?? (succeeded ? .succeeded : .failed)
+    }
+
+    var effectiveRound: Int {
+        max(1, round ?? 1)
+    }
+
+    var effectiveKind: ToolCallKind {
+        if let kind { return kind }
+        let candidate = rawToolName ?? name
+        switch candidate {
+        case "web_search": return .webSearch
+        case "search_documents": return .searchDocuments
+        case "propose_memory": return .proposeMemory
+        default:
+            if candidate.hasPrefix("mcp__") || serverName != nil || name.contains(" · ") {
+                return .mcp
+            }
+            return .other
+        }
+    }
+
+    init(
+        id: String,
+        name: String,
+        argumentsSummary: String,
+        resultSummary: String,
+        succeeded: Bool,
+        rawToolName: String? = nil,
+        kind: ToolCallKind? = nil,
+        serverName: String? = nil,
+        round: Int? = nil,
+        status: ToolCallStatus? = nil,
+        durationMs: Int? = nil,
+        argumentsPreview: String? = nil,
+        argumentsTruncated: Bool? = nil,
+        outputPreview: String? = nil,
+        outputTruncated: Bool? = nil,
+        errorDetail: String? = nil,
+        httpStatus: Int? = nil,
+        requestRecordID: UUID? = nil,
+        startedAt: Date? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.argumentsSummary = argumentsSummary
+        self.resultSummary = resultSummary
+        self.succeeded = succeeded
+        self.rawToolName = rawToolName
+        self.kind = kind
+        self.serverName = serverName
+        self.round = round
+        self.status = status
+        self.durationMs = durationMs
+        self.argumentsPreview = argumentsPreview
+        self.argumentsTruncated = argumentsTruncated
+        self.outputPreview = outputPreview
+        self.outputTruncated = outputTruncated
+        self.errorDetail = errorDetail
+        self.httpStatus = httpStatus
+        self.requestRecordID = requestRecordID
+        self.startedAt = startedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        argumentsSummary = try c.decodeIfPresent(String.self, forKey: .argumentsSummary) ?? ""
+        resultSummary = try c.decodeIfPresent(String.self, forKey: .resultSummary) ?? ""
+        succeeded = try c.decodeIfPresent(Bool.self, forKey: .succeeded) ?? false
+        rawToolName = try? c.decodeIfPresent(String.self, forKey: .rawToolName)
+        kind = try? c.decodeIfPresent(ToolCallKind.self, forKey: .kind)
+        serverName = try? c.decodeIfPresent(String.self, forKey: .serverName)
+        round = try? c.decodeIfPresent(Int.self, forKey: .round)
+        status = try? c.decodeIfPresent(ToolCallStatus.self, forKey: .status)
+        durationMs = try? c.decodeIfPresent(Int.self, forKey: .durationMs)
+        argumentsPreview = try? c.decodeIfPresent(String.self, forKey: .argumentsPreview)
+        argumentsTruncated = try? c.decodeIfPresent(Bool.self, forKey: .argumentsTruncated)
+        outputPreview = try? c.decodeIfPresent(String.self, forKey: .outputPreview)
+        outputTruncated = try? c.decodeIfPresent(Bool.self, forKey: .outputTruncated)
+        errorDetail = try? c.decodeIfPresent(String.self, forKey: .errorDetail)
+        httpStatus = try? c.decodeIfPresent(Int.self, forKey: .httpStatus)
+        requestRecordID = try? c.decodeIfPresent(UUID.self, forKey: .requestRecordID)
+        startedAt = try? c.decodeIfPresent(Date.self, forKey: .startedAt)
+    }
 }
 
 struct AssistanceMetadata: Codable {

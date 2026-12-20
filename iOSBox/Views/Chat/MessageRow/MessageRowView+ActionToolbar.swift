@@ -444,6 +444,25 @@ extension MessageRowView {
             if let speed = message.latestRequest?.tokensPerSecond {
                 LabeledContent("输出速率（估算）", value: String(format: "%.1f tok/s", speed))
             }
+            let toolCalls = message.assistanceMetadata.toolCalls
+            if !toolCalls.isEmpty {
+                let durations = toolCalls.compactMap(\.durationMs)
+                let summary: String = durations.isEmpty
+                    ? String(localized: "\(toolCalls.count) 次")
+                    : String(localized: "\(toolCalls.count) 次 · \(ToolCallRecord.formattedDuration(durations.reduce(0, +)))")
+                LabeledContent("工具调用", value: summary)
+                Button {
+                    actions.onPresentSheet?(.toolTimeline(
+                        message: message,
+                        selectedCallID: nil,
+                        onRegenerate: actions.onRegenerate
+                    ))
+                } label: {
+                    Label("查看工具时间线", systemImage: "wrench.and.screwdriver")
+                        .foregroundStyle(preferences.accentTheme.readableText)
+                }
+                .accessibilityIdentifier("reply.details.toolTimeline")
+            }
         }
         .font(.footnote)
         .dsCard(cornerRadius: DS.Radius.md, fill: DS.Surface.subtle, padding: DS.Spacing.md)

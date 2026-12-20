@@ -128,15 +128,18 @@ enum AgentToolRunner {
         knowledgeHandler: (@Sendable (String) async throws -> KnowledgeEvidence)? = nil
     ) async -> ExecutionOutput {
         let args = call.argumentsDictionary
+        let sanitizedArgs = ToolCallPayloadSanitizer.sanitizeArguments(call.argumentsJSON)
+        let toolKind = inferredKind(for: call.name)
 
         switch call.name {
         case "web_search":
             let query = trimmedArg(args, "query")
             guard !query.isEmpty else {
-                return failure(call, message: "Missing search query", argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"))
+                return failure(call, kind: .webSearch, sanitizedArgs: sanitizedArgs, message: "Missing search query", argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"))
             }
             do {
                 let evidence = try await searchHandler(String(query.prefix(TavilySearchClient.maximumQueryCharacters)))
+                let sanitizedOut = ToolCallPayloadSanitizer.sanitizeOutput(evidence.prompt)
                 return ExecutionOutput(
                     toolOutputJSON: evidence.prompt,
                     record: ToolCallRecord(
@@ -144,63 +147,98 @@ enum AgentToolRunner {
                         name: call.name,
                         argumentsSummary: query,
                         resultSummary: String(localized: "\(evidence.sources.count) 个来源"),
-                        succeeded: true
+                        succeeded: true,
+                        rawToolName: call.name,
+                        kind: .webSearch,
+                        status: .succeeded,
+                        argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                        argumentsTruncated: sanitizedArgs.truncated,
+                        outputPreview: sanitizedOut.text.isEmpty ? nil : sanitizedOut.text,
+                        outputTruncated: sanitizedOut.truncated
                     ),
                     searchEvidence: evidence
                 )
             } catch {
-                return failure(call, message: error.localizedDescription, argumentsSummary: query, error: error)
+                return failure(call, kind: .webSearch, sanitizedArgs: sanitizedArgs, message: error.localizedDescription, argumentsSummary: query, error: error)
             }
 
         case "search_documents":
             let query = trimmedArg(args, "query")
             guard !query.isEmpty else {
-                return failure(call, message: "Missing document search query", argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"))
+                return failure(call, kind: .searchDocuments, sanitizedArgs: sanitizedArgs, message: "Missing document search query", argumentsSummary: "", resultSummary: String(localized: "缺少搜索词"))
             }
             guard let knowledgeHandler else {
-                return failure(call, message: "No reference documents are bound to this conversation", argumentsSummary: query, resultSummary: String(localized: "未绑定文档"))
+                return failure(call, kind: .searchDocuments, sanitizedArgs: sanitizedArgs, message: "No reference documents are bound to this conversation", argumentsSummary: query, resultSummary: String(localized: "未绑定文档"))
             }
             do {
                 let evidence = try await knowledgeHandler(String(query.prefix(400)))
                 let promptText = evidence.promptText()
+                let rawOutput = promptText.isEmpty ? #"{"matches":[]}"# : promptText
+                let sanitizedOut = ToolCallPayloadSanitizer.sanitizeOutput(rawOutput)
                 return ExecutionOutput(
-                    toolOutputJSON: promptText.isEmpty ? #"{"matches":[]}"# : promptText,
+                    toolOutputJSON: rawOutput,
                     record: ToolCallRecord(
                         id: call.id,
                         name: call.name,
                         argumentsSummary: query,
                         resultSummary: evidence.passages.isEmpty ? String(localized: "未找到相关原文") : String(localized: "\(evidence.passages.count) 处片段"),
-                        succeeded: true
+                        succeeded: true,
+                        rawToolName: call.name,
+                        kind: .searchDocuments,
+                        status: .succeeded,
+                        argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                        argumentsTruncated: sanitizedArgs.truncated,
+                        outputPreview: sanitizedOut.text.isEmpty ? nil : sanitizedOut.text,
+                        outputTruncated: sanitizedOut.truncated
                     ),
                     knowledgeEvidence: evidence
                 )
             } catch {
-                return failure(call, message: error.localizedDescription, argumentsSummary: query, error: error)
+                return failure(call, kind: .searchDocuments, sanitizedArgs: sanitizedArgs, message: error.localizedDescription, argumentsSummary: query, error: error)
             }
 
         case "read_webpage":
-            return failure(call, message: "Local webpage reading is disabled. Use provider web access or share text or PDF.", argumentsSummary: "", resultSummary: String(localized: "已停用应用内网页抓取"))
+            return failure(call, kind: .other, sanitizedArgs: sanitizedArgs, message: "Local webpage reading is disabled. Use provider web access or share text or PDF.", argumentsSummary: "", resultSummary: String(localized: "已停用应用内网页抓取"))
 
         case "propose_memory":
             let fact = trimmedArg(args, "fact")
             guard !fact.isEmpty else {
-                return failure(call, message: "Empty memory fact", argumentsSummary: "", resultSummary: String(localized: "内容为空"))
+                return failure(call, kind: .proposeMemory, sanitizedArgs: sanitizedArgs, message: "Empty memory fact", argumentsSummary: "", resultSummary: String(localized: "内容为空"))
             }
             let bounded = String(fact.prefix(PersonalMemory.maximumCharacters))
+            let rawOutput = #"{"status":"proposed_for_user_confirmation"}"#
+            let sanitizedOut = ToolCallPayloadSanitizer.sanitizeOutput(rawOutput)
             return ExecutionOutput(
-                toolOutputJSON: #"{"status":"proposed_for_user_confirmation"}"#,
+                toolOutputJSON: rawOutput,
                 record: ToolCallRecord(
                     id: call.id,
                     name: call.name,
                     argumentsSummary: String(bounded.prefix(80)),
                     resultSummary: String(localized: "待用户确认"),
-                    succeeded: true
+                    succeeded: true,
+                    rawToolName: call.name,
+                    kind: .proposeMemory,
+                    status: .succeeded,
+                    argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                    argumentsTruncated: sanitizedArgs.truncated,
+                    outputPreview: sanitizedOut.text.isEmpty ? nil : sanitizedOut.text,
+                    outputTruncated: sanitizedOut.truncated
                 ),
                 proposedMemory: bounded
             )
 
         default:
-            return failure(call, message: "Unsupported tool: \(call.name)", argumentsSummary: call.argumentsJSON, resultSummary: String(localized: "不支持的工具"))
+            return failure(call, kind: toolKind, sanitizedArgs: sanitizedArgs, message: "Unsupported tool: \(call.name)", argumentsSummary: call.argumentsJSON, resultSummary: String(localized: "不支持的工具"))
+        }
+    }
+
+    static func inferredKind(for toolName: String) -> ToolCallKind {
+        switch toolName {
+        case "web_search": return .webSearch
+        case "search_documents": return .searchDocuments
+        case "propose_memory": return .proposeMemory
+        default:
+            return toolName.hasPrefix("mcp__") ? .mcp : .other
         }
     }
 
@@ -210,6 +248,8 @@ enum AgentToolRunner {
 
     private static func failure(
         _ call: LLMToolCall,
+        kind: ToolCallKind,
+        sanitizedArgs: (text: String, truncated: Bool),
         message: String,
         argumentsSummary: String,
         resultSummary: String? = nil,
@@ -222,7 +262,13 @@ enum AgentToolRunner {
                 name: call.name,
                 argumentsSummary: argumentsSummary,
                 resultSummary: resultSummary ?? message,
-                succeeded: false
+                succeeded: false,
+                rawToolName: call.name,
+                kind: kind,
+                status: .failed,
+                argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                argumentsTruncated: sanitizedArgs.truncated,
+                errorDetail: ToolCallPayloadSanitizer.sanitizeError(message)
             ),
             error: error
         )

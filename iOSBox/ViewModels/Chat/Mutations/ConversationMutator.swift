@@ -75,6 +75,7 @@ final class ConversationMutator {
             knowledgeEvidence: message.assistanceMetadata.knowledgeEvidence,
             search: message.assistanceMetadata.search,
             requestedSearchQuery: message.assistanceMetadata.requestedSearchQuery,
+            toolCalls: message.assistanceMetadata.toolCalls.isEmpty ? nil : message.assistanceMetadata.toolCalls,
             claimChecks: message.assistanceMetadata.claimChecks,
             createdAt: Date()
         )

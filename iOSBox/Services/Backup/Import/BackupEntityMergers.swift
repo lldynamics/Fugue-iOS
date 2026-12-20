@@ -135,11 +135,13 @@ enum BackupEntityMergers {
         metadata.groupReactions = source.groupReactions.prefix(2).filter { reactingMembers.insert($0.memberID).inserted }
         metadata.knowledgeEvidence = sanitized(source.knowledgeEvidence)
         metadata.bookReply = sanitized(source.bookReply)
+        metadata.toolCalls = source.toolCalls.map { $0.sanitizedForPersistence(coerceActiveToCancelled: true) }
         metadata.revisions = source.revisions.map { item in
             var revision = item
             if revision.search == nil { revision.requestedSearchQuery = nil }
             revision.knowledgeEvidence = sanitized(item.knowledgeEvidence)
             revision.bookReply = sanitized(item.bookReply)
+            revision.toolCalls = item.toolCalls?.map { $0.sanitizedForPersistence(coerceActiveToCancelled: true) }
             revision.attachments = item.attachments.map(\.withBoundedImagePayload)
             revision.promptTokens = LLMUsage.valid(item.promptTokens)
             revision.completionTokens = LLMUsage.valid(item.completionTokens)
@@ -208,6 +210,7 @@ enum BackupEntityMergers {
             knowledgeEvidence: remoteMeta.knowledgeEvidence,
             search: remoteMeta.search,
             requestedSearchQuery: remoteMeta.requestedSearchQuery,
+            toolCalls: remoteMeta.toolCalls.isEmpty ? nil : remoteMeta.toolCalls,
             claimChecks: remoteMeta.claimChecks,
             createdAt: incoming.createdAt
         )

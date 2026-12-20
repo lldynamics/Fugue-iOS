@@ -313,6 +313,7 @@ final class SlotStreamRunner {
         let conversationID = conversation.id
         let generation = sessionStore.activeGenerationToken(for: conversationID)
         defer {
+            tools.clearToolCallControlState(in: conversationID)
             if sessionStore.activeGenerationToken(for: conversationID) == generation {
                 sessionStore.finishSlot(messageID: messageID, conversationID: conversationID)
             }
@@ -620,6 +621,16 @@ final class SlotStreamRunner {
                         remainingToolCalls -= toolCalls.count
                         remainingSearches -= searches
                         workingHistory.append(toolTurn)
+                        let currentRound = toolRound + 1
+                        let activeSlot = sessionStore.slotState(for: messageID)
+                        let queuedStubs = toolCalls.map { ToolExecutionCoordinator.makeInitialQueuedRecord(for: $0, round: currentRound) }
+                        activeSlot?.beginToolRound(entries: queuedStubs)
+                        liveActivity.update(
+                            conversationID: conversationID,
+                            phaseText: String(localized: "正在调用工具…"),
+                            phase: .generating,
+                            previewSnippet: nil
+                        )
                         var cancelledDuringTools = false
                         for call in toolCalls {
                             if Task.isCancelled {
@@ -637,13 +648,33 @@ final class SlotStreamRunner {
                                 message.isStreaming = false
                                 return
                             }
+                            if tools.consumeSkippedToolCall(id: call.id, in: conversationID) {
+                                let skippedRecord = ToolExecutionCoordinator.makeSkippedRecord(for: call, round: currentRound)
+                                activeSlot?.upsertToolCall(skippedRecord)
+                                if ChatExecutionUtilities.isAlive(message) {
+                                    var meta = message.assistanceMetadata
+                                    meta.toolCalls.append(skippedRecord)
+                                    message.assistanceMetadata = meta
+                                }
+                                workingHistory.append(LLMPromptMessage(
+                                    role: .tool,
+                                    content: #"{"error":"Skipped by user"}"#,
+                                    toolCallID: call.id,
+                                    toolName: call.name
+                                ))
+                                continue
+                            }
                             let exec = await tools.execute(
                                 call: call,
                                 conversation: conversation,
                                 message: message,
                                 context: context,
                                 userProvidedURLs: slot.userProvidedURLs,
-                                approvedKnowledgeIDs: slot.approvedKnowledgeIDs ?? []
+                                approvedKnowledgeIDs: slot.approvedKnowledgeIDs ?? [],
+                                round: currentRound,
+                                operationID: operationID,
+                                slotState: activeSlot,
+                                liveActivity: liveActivity
                             )
                             if Task.isCancelled || !ChatExecutionUtilities.isAlive(conversation) || !ChatExecutionUtilities.isAlive(message) {
                                 cancelledDuringTools = true
@@ -666,6 +697,12 @@ final class SlotStreamRunner {
                             }
                             return
                         }
+                        liveActivity.update(
+                            conversationID: conversationID,
+                            phaseText: String(localized: "正在生成…"),
+                            phase: .generating,
+                            previewSnippet: nil
+                        )
                         if !message.content.isEmpty && !message.content.hasSuffix("\n") {
                             message.content.append("\n\n")
                             sessionStore.slotState(for: messageID)?.appendContent("\n\n")

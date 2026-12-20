@@ -99,6 +99,7 @@ final class ChatMessage {
         meta.knowledgeEvidence = chosen.knowledgeEvidence
         meta.bookReply = chosen.bookReply
         meta.personaExcerpts = chosen.personaExcerpts
+        meta.toolCalls = chosen.toolCalls ?? []
         self.content = chosen.content
         self.reasoningContent = chosen.reasoningContent
         self.attachments = chosen.attachments.map(\.withBoundedImagePayload)

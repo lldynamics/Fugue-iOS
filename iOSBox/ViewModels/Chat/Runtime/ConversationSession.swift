@@ -36,6 +36,7 @@ struct PendingToolApproval: Identifiable, Equatable, Sendable {
     let conversationID: UUID
     let url: URL
     let kind: ToolApprovalKind
+    var toolCallID: String? = nil
 
     var host: String { url.host ?? url.absoluteString }
 

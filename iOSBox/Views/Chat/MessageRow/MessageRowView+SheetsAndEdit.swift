@@ -367,6 +367,7 @@ struct MessageRowSheetHost: ViewModifier {
     var alert: Binding<ChatAlertItem?>? = nil
     @State private var pendingResend: (String, @MainActor (String) -> Void)?
     @State private var pendingSelectedQuote: (String, @MainActor (String) -> Void)?
+    @State private var pendingRegenerate: (@MainActor () -> Void)?
 
     func body(content: Content) -> some View {
         content
@@ -378,6 +379,10 @@ struct MessageRowSheetHost: ViewModifier {
                 if let (quote, handler) = pendingSelectedQuote {
                     pendingSelectedQuote = nil
                     handler(quote)
+                }
+                if let regenerate = pendingRegenerate {
+                    pendingRegenerate = nil
+                    regenerate()
                 }
             }) { active in
                 switch active {
@@ -410,6 +415,14 @@ struct MessageRowSheetHost: ViewModifier {
                         allowedBook: message.conversation?.activeBookFriend?.bookID,
                         chapterLimits: message.conversation?.readingChapterLimits ?? [:],
                         claim: text
+                    )
+                case .toolTimeline(let message, let selectedCallID, let onRegenerate):
+                    ToolTimelineInspectorSheet(
+                        message: message,
+                        initialSelectedCallID: selectedCallID,
+                        onRegenerate: onRegenerate.map { fn in
+                            { @MainActor in pendingRegenerate = fn }
+                        }
                     )
                 case .exportShare(let payload):
                     ReplyActivityShareSheet(items: [payload.url])

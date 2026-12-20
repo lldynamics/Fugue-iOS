@@ -61,6 +61,7 @@ enum MessageRowSheet: Identifiable {
     case meetingReminders(ChatMessage)
     case practiceMaterial(LearningMaterial)
     case claimCheck(id: UUID, message: ChatMessage, text: String, version: ClaimCheckRecord.Version, sources: [ReadingCitation], onOpenCitation: (@MainActor (ReadingCitation) -> Void)?)
+    case toolTimeline(message: ChatMessage, selectedCallID: String?, onRegenerate: (@MainActor () -> Void)?)
     case exportShare(ExportSharePayload)
 
     var id: String {
@@ -74,6 +75,7 @@ enum MessageRowSheet: Identifiable {
         case .meetingReminders(let msg): return "meet-\(msg.id.uuidString)"
         case .practiceMaterial(let mat): return "prac-\(mat.id.uuidString)"
         case .claimCheck(let id, _, _, _, _, _): return "claim-\(id.uuidString)"
+        case .toolTimeline(let msg, let callID, _): return "tool-\(msg.id.uuidString)-\(callID ?? "all")"
         case .exportShare(let payload): return "exp-\(payload.id.uuidString)"
         }
     }

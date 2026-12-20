@@ -129,32 +129,6 @@ struct AssistanceEvidenceView: View {
             ForEach(Array(metadata.fallbackNotices.enumerated()), id: \.offset) { _, notice in
                 Label(notice, systemImage: "arrow.triangle.branch").font(.caption2).foregroundStyle(DS.StatusText.warning)
             }
-            if !metadata.toolCalls.isEmpty {
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(metadata.toolCalls) { call in
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: call.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(call.succeeded ? .green : .orange)
-                                    .padding(.top, 2)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(call.name).font(.caption.monospaced().weight(.semibold))
-                                    if !call.argumentsSummary.isEmpty {
-                                        Text(call.argumentsSummary).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                                    }
-                                    if !call.resultSummary.isEmpty {
-                                        Text(call.resultSummary).font(.caption2).foregroundStyle(.tertiary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.top, 4)
-                } label: {
-                    Label("工具调用 · \(metadata.toolCalls.count)", systemImage: "wrench.and.screwdriver").font(.caption)
-                }
-            }
             if let search = metadata.search {
                 DisclosureGroup {
                     Text(search.displayedQueries).font(.caption).textSelection(.enabled)

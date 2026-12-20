@@ -83,11 +83,29 @@ final class EnhancementsSettingsFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["联网搜索"].waitForExistence(timeout: 5), app.debugDescription)
         let enginePicker = app.buttons["search.enginePicker"]
         XCTAssertTrue(enginePicker.waitForExistence(timeout: 4), app.debugDescription)
-        enginePicker.tap()
-        let searxngOption = app.buttons["SearXNG"].firstMatch
-        if searxngOption.waitForExistence(timeout: 3) {
-            searxngOption.tap()
-            XCTAssertTrue(app.textFields["search.searxngURL"].waitForExistence(timeout: 4), app.debugDescription)
+        // SwiftUI exposes the selected name in the combined label on recent iOS versions.
+        func selectedEngine() -> String? {
+            let label = enginePicker.label
+            let value = enginePicker.value as? String
+            return ["Tavily", "Exa", "Brave Search", "SearXNG"].first { label.contains($0) || value == $0 }
+        }
+        let originalEngine = try XCTUnwrap(selectedEngine())
+        let address = app.textFields["search.searxngURL"]
+        func selectEngine(_ name: String) {
+            enginePicker.tap()
+            let option = app.buttons[name].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 3), app.debugDescription)
+            option.tap()
+            XCTAssertEqual(selectedEngine(), name)
+        }
+        // A previous launch may already have selected SearXNG. Exercise an actual change in either case.
+        if originalEngine == "SearXNG" { selectEngine("Tavily") }
+        XCTAssertTrue(address.waitForNonExistence(timeout: 4))
+        selectEngine("SearXNG")
+        XCTAssertTrue(address.waitForExistence(timeout: 4), app.debugDescription)
+        if originalEngine != "SearXNG" {
+            selectEngine(originalEngine)
+            XCTAssertTrue(address.waitForNonExistence(timeout: 4))
         }
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["服务商与设置"].waitForExistence(timeout: 5))
@@ -100,11 +118,16 @@ final class EnhancementsSettingsFlowTests: XCTestCase {
         XCTAssertTrue(byokRow.exists, app.debugDescription)
         let nested = byokRow.switches.firstMatch
         let toggle = nested.exists ? nested : byokRow
-        if (toggle.value as? String) == "0" {
-            toggle.tap()
-        }
+        let initiallyEnabled = try XCTUnwrap(toggle.value as? String) == "1"
+        if !initiallyEnabled { toggle.tap() }
         let modelField = app.textFields["Embedding 模型 ID"]
         for _ in 0..<3 where !modelField.exists { app.swipeUp() }
         XCTAssertTrue(modelField.waitForExistence(timeout: 4), app.debugDescription)
+        if !initiallyEnabled {
+            for _ in 0..<3 where !toggle.isHittable { app.swipeDown() }
+            toggle.tap()
+            XCTAssertTrue(modelField.waitForNonExistence(timeout: 4))
+            XCTAssertEqual(toggle.value as? String, "0")
+        }
     }
 }

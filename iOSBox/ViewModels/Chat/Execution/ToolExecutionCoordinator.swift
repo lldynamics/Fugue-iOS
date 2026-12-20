@@ -1,11 +1,18 @@
 import Foundation
 import FugueCore
+import FugueLLM
 import SwiftData
 
 /// Coordinates tool approval prompts (FIFO queue per conversation, private continuations,
 /// host/MCP authorization memory) and `AgentToolRunner` / MCP tool execution.
 @MainActor
 final class ToolExecutionCoordinator {
+
+    private struct ToolApprovalDeniedError: LocalizedError {
+        var errorDescription: String? {
+            String(localized: "用户已拒绝执行该工具。")
+        }
+    }
 
     private struct MCPGrant: Hashable {
         let serverID: UUID
@@ -25,22 +32,27 @@ final class ToolExecutionCoordinator {
     private let searchHandler: @Sendable (String) async throws -> SearchEvidence
     private let webpageReader: (@Sendable (URL) async throws -> ReadablePage)?
     private let customWebpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)?
+    private let mcpSession: URLSession?
 
     private var approvalQueues: [UUID: [QueuedApproval]] = [:]
     private var approvedWebpageIdentities: [UUID: Set<String>] = [:]
     private var approvedMCPTools: [UUID: Set<MCPGrant>] = [:]
+    private var activeToolTasks: [UUID: [String: Task<AgentToolRunner.ExecutionOutput, Never>]] = [:]
+    private var skippedToolCallIDs: [UUID: Set<String>] = [:]
     private var authorizationObserver: NotificationObserverToken?
 
     init(
         sessionStore: ConversationSessionStore = .shared,
         searchHandler: @escaping @Sendable (String) async throws -> SearchEvidence,
         webpageReader: (@Sendable (URL) async throws -> ReadablePage)? = nil,
-        customWebpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)? = nil
+        customWebpageApprovalHandler: (@MainActor (URL, UUID) async -> WebpageApprovalDecision)? = nil,
+        mcpSession: URLSession? = nil
     ) {
         self.sessionStore = sessionStore
         self.searchHandler = searchHandler
         self.webpageReader = webpageReader
         self.customWebpageApprovalHandler = customWebpageApprovalHandler
+        self.mcpSession = mcpSession
         authorizationObserver = NotificationObserverToken(name: .iosBoxMCPAuthorizationChanged, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -72,6 +84,7 @@ final class ToolExecutionCoordinator {
     }
 
     func cancelApprovals(in conversationID: UUID) {
+        clearToolCallControlState(in: conversationID)
         let entries = approvalQueues.removeValue(forKey: conversationID) ?? []
         sessionStore.setPendingApproval(nil, for: conversationID)
         for entry in entries { entry.continuation.resume(returning: .deny) }
@@ -79,7 +92,124 @@ final class ToolExecutionCoordinator {
 
     func cancelAllApprovals() {
         approvedMCPTools.removeAll()
-        for id in Array(approvalQueues.keys) { cancelApprovals(in: id) }
+        for id in Set(approvalQueues.keys).union(activeToolTasks.keys).union(skippedToolCallIDs.keys) {
+            cancelApprovals(in: id)
+        }
+    }
+
+    func cancelOrSkipToolCall(id callID: String, in conversationID: UUID) {
+        skippedToolCallIDs[conversationID, default: []].insert(callID)
+        if let slots = sessionStore.existingSession(for: conversationID)?.streamingSlots.values {
+            for slot in slots {
+                slot.updateToolCall(id: callID) { record in
+                    guard record.effectiveStatus.isActive else { return }
+                    record.status = .cancelled
+                    record.succeeded = false
+                    record.resultSummary = String(localized: "已跳过")
+                    record.errorDetail = String(localized: "用户已跳过此工具调用")
+                }
+            }
+        }
+        if let queue = approvalQueues[conversationID],
+           let matching = queue.first(where: { $0.snapshot.toolCallID == callID }) {
+            resolveApproval(id: matching.snapshot.id, decision: .deny, rememberHost: false)
+        }
+        if let runningTask = activeToolTasks[conversationID]?[callID] {
+            runningTask.cancel()
+        }
+    }
+
+    func consumeSkippedToolCall(id callID: String, in conversationID: UUID) -> Bool {
+        guard var ids = skippedToolCallIDs[conversationID], ids.remove(callID) != nil else { return false }
+        skippedToolCallIDs[conversationID] = ids.isEmpty ? nil : ids
+        return true
+    }
+
+    func clearToolCallControlState(in conversationID: UUID) {
+        if let tasks = activeToolTasks.removeValue(forKey: conversationID) {
+            for task in tasks.values {
+                task.cancel()
+            }
+        }
+        skippedToolCallIDs.removeValue(forKey: conversationID)
+    }
+
+    static func makeInitialQueuedRecord(for call: LLMToolCall, round: Int) -> ToolCallRecord {
+        let sanitizedArgs = ToolCallPayloadSanitizer.sanitizeArguments(call.argumentsJSON)
+        let args = call.argumentsDictionary
+        if MCPServerStore.isMCPToolName(call.name) {
+            if let resolved = MCPServerStore.shared.resolveTool(named: call.name) {
+                return ToolCallRecord(
+                    id: call.id,
+                    name: "\(resolved.server.name) · \(resolved.tool.name)",
+                    argumentsSummary: String(call.argumentsJSON.prefix(120)),
+                    resultSummary: "",
+                    succeeded: false,
+                    rawToolName: call.name,
+                    kind: .mcp,
+                    serverName: resolved.server.name,
+                    round: max(1, round),
+                    status: .queued,
+                    argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                    argumentsTruncated: sanitizedArgs.truncated
+                )
+            }
+            return ToolCallRecord(
+                id: call.id,
+                name: call.name,
+                argumentsSummary: String(call.argumentsJSON.prefix(120)),
+                resultSummary: "",
+                succeeded: false,
+                rawToolName: call.name,
+                kind: .mcp,
+                round: max(1, round),
+                status: .queued,
+                argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+                argumentsTruncated: sanitizedArgs.truncated
+            )
+        }
+        let kind = AgentToolRunner.inferredKind(for: call.name)
+        let summary: String = {
+            switch kind {
+            case .webSearch, .searchDocuments:
+                return (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            case .proposeMemory:
+                return String((args["fact"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            case .mcp, .other:
+                return String(call.argumentsJSON.prefix(120))
+            }
+        }()
+        return ToolCallRecord(
+            id: call.id,
+            name: call.name,
+            argumentsSummary: summary,
+            resultSummary: "",
+            succeeded: false,
+            rawToolName: call.name,
+            kind: kind,
+            round: max(1, round),
+            status: .queued,
+            argumentsPreview: sanitizedArgs.text.isEmpty ? nil : sanitizedArgs.text,
+            argumentsTruncated: sanitizedArgs.truncated
+        )
+    }
+
+    static func makeSkippedRecord(
+        for call: LLMToolCall,
+        round: Int,
+        startedAt: Date? = nil,
+        durationMs: Int = 0,
+        requestRecordID: UUID? = nil
+    ) -> ToolCallRecord {
+        var record = makeInitialQueuedRecord(for: call, round: round)
+        record.status = .cancelled
+        record.succeeded = false
+        record.resultSummary = String(localized: "已跳过")
+        record.errorDetail = String(localized: "用户已跳过此工具调用")
+        record.durationMs = max(0, durationMs)
+        record.requestRecordID = requestRecordID
+        record.startedAt = startedAt
+        return record.sanitizedForPersistence()
     }
 
     func resolveApproval(id: UUID, decision: WebpageApprovalDecision, rememberHost: Bool) {
@@ -102,7 +232,7 @@ final class ToolExecutionCoordinator {
         }
     }
 
-    func requestMCPToolApproval(for request: MCPToolApprovalRequest, conversationID: UUID) async -> WebpageApprovalDecision {
+    func requestMCPToolApproval(for request: MCPToolApprovalRequest, conversationID: UUID, toolCallID: String? = nil) async -> WebpageApprovalDecision {
         guard !AppLockController.shared.effectiveIsLocked() else { return .deny }
         let grant = MCPGrant(serverID: request.serverID, url: request.endpointURL, tool: request.toolName,
                              authorizationGeneration: MCPServerStore.shared.authorizationGeneration,
@@ -110,11 +240,12 @@ final class ToolExecutionCoordinator {
         if approvedMCPTools[conversationID]?.contains(grant) == true { return .allow }
         return await enqueueApproval(PendingToolApproval(
             id: UUID(), conversationID: conversationID, url: request.endpointURL,
-            kind: .mcpTool(serverID: request.serverID, title: "\(request.serverName) · \(request.toolName)", detail: request.argumentsJSON)
+            kind: .mcpTool(serverID: request.serverID, title: "\(request.serverName) · \(request.toolName)", detail: request.argumentsJSON),
+            toolCallID: toolCallID
         ), mcpGrant: grant)
     }
 
-    func requestWebpageApproval(for url: URL, conversationID: UUID, searchQuery: String? = nil) async -> WebpageApprovalDecision {
+    func requestWebpageApproval(for url: URL, conversationID: UUID, searchQuery: String? = nil, toolCallID: String? = nil) async -> WebpageApprovalDecision {
         if searchQuery == nil, let customWebpageApprovalHandler {
             return await customWebpageApprovalHandler(url, conversationID)
         }
@@ -123,7 +254,8 @@ final class ToolExecutionCoordinator {
         }
         return await enqueueApproval(PendingToolApproval(
             id: UUID(), conversationID: conversationID, url: url,
-            kind: searchQuery.map { .webSearch(query: $0) } ?? .webpage
+            kind: searchQuery.map { .webSearch(query: $0) } ?? .webpage,
+            toolCallID: toolCallID
         ))
     }
 
@@ -152,30 +284,149 @@ final class ToolExecutionCoordinator {
 
     func execute(
         call: LLMToolCall, conversation: Conversation, message: ChatMessage,
-        context: ModelContext, userProvidedURLs: Set<String>, approvedKnowledgeIDs: Set<UUID>
+        context: ModelContext, userProvidedURLs: Set<String>, approvedKnowledgeIDs: Set<UUID>,
+        round: Int = 1,
+        operationID: UUID = UUID(),
+        slotState: StreamingSlotState? = nil,
+        liveActivity: LiveActivityCoordinator = .shared
     ) async -> AgentToolRunner.ExecutionOutput {
         let conversationID = conversation.id
         let start = ContinuousClock.now
+        let startedAt = Date()
+        let activeSlot = slotState ?? sessionStore.slotState(for: message.id)
+        let effectiveRound = max(1, round)
+
+        if let activeSlot {
+            if !activeSlot.liveToolCalls.contains(where: { $0.id == call.id }) {
+                activeSlot.upsertToolCall(Self.makeInitialQueuedRecord(for: call, round: effectiveRound))
+            }
+            activeSlot.updateToolCall(id: call.id) { record in
+                record.status = .running
+                record.startedAt = startedAt
+                record.round = effectiveRound
+            }
+        }
+
         if MCPServerStore.isMCPToolName(call.name) {
             let authorizationEpoch = conversation.toolAuthorizationEpoch
             let lockGeneration = AppLockController.shared.lockGeneration
-            let output = await MCPServerStore.shared.executeToolCall(call, isAuthorized: { [weak conversation, weak message] in
-                guard let conversation, let message else { return false }
-                return ChatExecutionUtilities.isAlive(conversation) && ChatExecutionUtilities.isAlive(message)
-                    && conversation.assistanceSettings.enableAgentTools && conversation.toolAuthorizationEpoch == authorizationEpoch
-                    && !AppLockController.shared.effectiveIsLocked() && AppLockController.shared.lockGeneration == lockGeneration
-                    && !conversation.isGroupMode
-            }) { @MainActor [weak self] req in
-                guard let self else { return .deny }
-                return await self.requestMCPToolApproval(for: req, conversationID: conversationID)
+            let resolvedMCP = MCPServerStore.shared.resolveTool(named: call.name)
+            var mcpRecord: RequestRecord?
+            if let resolvedMCP {
+                let record = RequestRecord(
+                    target: MCPServerStore.ledgerTarget(for: resolvedMCP.server, tool: resolvedMCP.tool),
+                    spec: nil,
+                    conversationID: conversationID,
+                    messageID: message.id,
+                    kind: .mcpTool,
+                    operationID: operationID
+                )
+                context.insert(record)
+                mcpRecord = record
             }
-            updateMetadata(on: message) { $0.toolCalls.append(output.record) }
-            return output
+
+            let session = self.mcpSession
+            let childTask = Task { @MainActor [weak self, weak conversation, weak message, weak activeSlot] () -> AgentToolRunner.ExecutionOutput in
+                await MCPServerStore.shared.executeToolCall(call, session: session, isAuthorized: { [weak conversation, weak message] in
+                    guard let conversation, let message else { return false }
+                    return ChatExecutionUtilities.isAlive(conversation) && ChatExecutionUtilities.isAlive(message)
+                        && conversation.assistanceSettings.enableAgentTools && conversation.toolAuthorizationEpoch == authorizationEpoch
+                        && !AppLockController.shared.effectiveIsLocked() && AppLockController.shared.lockGeneration == lockGeneration
+                        && !conversation.isGroupMode
+                }) { @MainActor [weak self, weak activeSlot] req in
+                    guard let self else { return .deny }
+                    activeSlot?.updateToolCall(id: call.id) { $0.status = .awaitingApproval }
+                    liveActivity.update(
+                        conversationID: conversationID,
+                        phaseText: String(localized: "等待确认工具调用…"),
+                        phase: .generating,
+                        previewSnippet: nil
+                    )
+                    let decision = await self.requestMCPToolApproval(for: req, conversationID: conversationID, toolCallID: call.id)
+                    if decision == .allow {
+                        activeSlot?.updateToolCall(id: call.id) { $0.status = .running }
+                        liveActivity.update(
+                            conversationID: conversationID,
+                            phaseText: String(localized: "正在调用工具…"),
+                            phase: .generating,
+                            previewSnippet: nil
+                        )
+                    }
+                    return decision
+                }
+            }
+            activeToolTasks[conversationID, default: [:]][call.id] = childTask
+            let rawOutput = await withTaskCancellationHandler {
+                await childTask.value
+            } onCancel: {
+                childTask.cancel()
+            }
+            if activeToolTasks[conversationID]?[call.id] == childTask {
+                activeToolTasks[conversationID]?.removeValue(forKey: call.id)
+                if activeToolTasks[conversationID]?.isEmpty == true {
+                    activeToolTasks.removeValue(forKey: conversationID)
+                }
+            }
+
+            let elapsed = ChatExecutionUtilities.milliseconds(start.duration(to: .now))
+            let wasSkipped = consumeSkippedToolCall(id: call.id, in: conversationID)
+            if wasSkipped && !Task.isCancelled {
+                mcpRecord?.finish(.cancelled, elapsedMs: elapsed)
+                let skipped = Self.makeSkippedRecord(
+                    for: call, round: effectiveRound, startedAt: startedAt, durationMs: elapsed, requestRecordID: mcpRecord?.id
+                )
+                activeSlot?.upsertToolCall(skipped)
+                updateMetadata(on: message) { $0.toolCalls.append(skipped) }
+                return AgentToolRunner.ExecutionOutput(toolOutputJSON: #"{"error":"Skipped by user"}"#, record: skipped)
+            }
+
+            var finalRecord = rawOutput.record
+            finalRecord.round = effectiveRound
+            finalRecord.durationMs = elapsed
+            finalRecord.startedAt = startedAt
+            finalRecord.requestRecordID = mcpRecord?.id
+            if Task.isCancelled || rawOutput.error.map(ChatExecutionUtilities.isCancellation) == true {
+                finalRecord.status = .cancelled
+                finalRecord.succeeded = false
+                mcpRecord?.finish(.cancelled, elapsedMs: elapsed)
+            } else if (rawOutput.error as? RemoteMCPError) == .userDeclined {
+                finalRecord.status = .denied
+                finalRecord.succeeded = false
+                mcpRecord?.finish(.blocked, elapsedMs: elapsed)
+            } else if rawOutput.record.succeeded {
+                finalRecord.status = .succeeded
+                mcpRecord?.finish(.succeeded, elapsedMs: elapsed)
+            } else {
+                finalRecord.status = .failed
+                if case .httpError(let code, _) = rawOutput.error as? RemoteMCPError {
+                    mcpRecord?.httpStatus = code
+                    finalRecord.httpStatus = code
+                }
+                mcpRecord?.finish(.failed, elapsedMs: elapsed)
+            }
+            finalRecord = finalRecord.sanitizedForPersistence()
+            activeSlot?.upsertToolCall(finalRecord)
+            updateMetadata(on: message) { $0.toolCalls.append(finalRecord) }
+            return AgentToolRunner.ExecutionOutput(
+                toolOutputJSON: rawOutput.toolOutputJSON,
+                record: finalRecord,
+                searchEvidence: rawOutput.searchEvidence,
+                knowledgeEvidence: rawOutput.knowledgeEvidence,
+                proposedMemory: rawOutput.proposedMemory,
+                error: rawOutput.error
+            )
         }
 
         var searchRecord: RequestRecord?
         if call.name == "web_search" {
-            let record = RequestRecord(target: WebSearchClient.ledgerTarget, spec: nil, conversationID: conversationID, messageID: message.id, kind: .webSearch)
+            let record = RequestRecord(
+                target: WebSearchClient.ledgerTarget,
+                spec: nil,
+                conversationID: conversationID,
+                messageID: message.id,
+                kind: .webSearch,
+                operationID: operationID
+            )
             context.insert(record)
             searchRecord = record
         }
@@ -208,49 +459,119 @@ final class ToolExecutionCoordinator {
             knowledgeHandler = nil
         }
 
-        let scopedSearchHandler: @Sendable (String) async throws -> SearchEvidence = { @MainActor [weak self, weak message, weak conversation] query in
+        let scopedSearchHandler: @Sendable (String) async throws -> SearchEvidence = { @MainActor [weak self, weak message, weak conversation, weak activeSlot] query in
             @MainActor func canExecute() -> Bool {
                 guard let message, let conversation else { return false }
                 return ChatExecutionUtilities.isAlive(message) && ChatExecutionUtilities.isAlive(conversation) && conversation.assistanceSettings.enableAgentTools
             }
-            guard let self, canExecute(), let destination = WebSearchClient.destination(),
-                  await self.requestWebpageApproval(for: destination.endpoint, conversationID: conversationID, searchQuery: query) == .allow else {
+            guard let self, canExecute(), let destination = WebSearchClient.destination() else {
                 throw LLMError.unavailableTool
             }
+            activeSlot?.updateToolCall(id: call.id) { $0.status = .awaitingApproval }
+            liveActivity.update(
+                conversationID: conversationID,
+                phaseText: String(localized: "等待确认工具调用…"),
+                phase: .generating,
+                previewSnippet: nil
+            )
+            let decision = await self.requestWebpageApproval(for: destination.endpoint, conversationID: conversationID, searchQuery: query, toolCallID: call.id)
             try Task.checkCancellation()
+            guard decision == .allow else {
+                throw ToolApprovalDeniedError()
+            }
+            activeSlot?.updateToolCall(id: call.id) { $0.status = .running }
+            liveActivity.update(
+                conversationID: conversationID,
+                phaseText: String(localized: "正在调用工具…"),
+                phase: .generating,
+                previewSnippet: nil
+            )
             guard canExecute(), WebSearchClient.destination() == destination else { throw LLMError.unavailableTool }
             return try await WebSearchClient.$approvedDestination.withValue(destination) {
                 try await self.searchHandler(query)
             }
         }
 
-        let output = await AgentToolRunner.execute(
-            call, searchHandler: scopedSearchHandler, knowledgeHandler: knowledgeHandler
-        )
-
-        if let searchRecord {
-            let elapsed = ChatExecutionUtilities.milliseconds(start.duration(to: .now))
-            if let err = output.error, ChatExecutionUtilities.isCancellation(err) {
-                searchRecord.finish(.cancelled, elapsedMs: elapsed)
-            } else {
-                if let code = (output.error as? SearchError)?.httpStatusCode { searchRecord.httpStatus = code }
-                searchRecord.finish(output.record.succeeded ? .succeeded : .failed, elapsedMs: elapsed)
+        let childTask = Task { @MainActor () -> AgentToolRunner.ExecutionOutput in
+            await AgentToolRunner.execute(
+                call, searchHandler: scopedSearchHandler, knowledgeHandler: knowledgeHandler
+            )
+        }
+        activeToolTasks[conversationID, default: [:]][call.id] = childTask
+        let rawOutput = await withTaskCancellationHandler {
+            await childTask.value
+        } onCancel: {
+            childTask.cancel()
+        }
+        if activeToolTasks[conversationID]?[call.id] == childTask {
+            activeToolTasks[conversationID]?.removeValue(forKey: call.id)
+            if activeToolTasks[conversationID]?.isEmpty == true {
+                activeToolTasks.removeValue(forKey: conversationID)
             }
         }
 
+        let elapsed = ChatExecutionUtilities.milliseconds(start.duration(to: .now))
+        let wasSkipped = consumeSkippedToolCall(id: call.id, in: conversationID)
+        if wasSkipped && !Task.isCancelled {
+            searchRecord?.finish(.cancelled, elapsedMs: elapsed)
+            let skipped = Self.makeSkippedRecord(
+                for: call, round: effectiveRound, startedAt: startedAt, durationMs: elapsed, requestRecordID: searchRecord?.id
+            )
+            activeSlot?.upsertToolCall(skipped)
+            updateMetadata(on: message) { $0.toolCalls.append(skipped) }
+            return AgentToolRunner.ExecutionOutput(toolOutputJSON: #"{"error":"Skipped by user"}"#, record: skipped)
+        }
+
+        var finalRecord = rawOutput.record
+        finalRecord.round = effectiveRound
+        finalRecord.durationMs = elapsed
+        finalRecord.startedAt = startedAt
+        finalRecord.requestRecordID = searchRecord?.id
+
+        var finalToolOutputJSON = rawOutput.toolOutputJSON
+        if rawOutput.error is ToolApprovalDeniedError {
+            finalRecord.status = .denied
+            finalRecord.succeeded = false
+            finalRecord.resultSummary = String(localized: "用户已拒绝")
+            finalRecord.errorDetail = String(localized: "用户已拒绝联网搜索请求。")
+            finalToolOutputJSON = #"{"error":"User denied web search"}"#
+            searchRecord?.finish(.blocked, elapsedMs: elapsed)
+        } else if Task.isCancelled || rawOutput.error.map(ChatExecutionUtilities.isCancellation) == true {
+            finalRecord.status = .cancelled
+            finalRecord.succeeded = false
+            searchRecord?.finish(.cancelled, elapsedMs: elapsed)
+        } else {
+            if let code = (rawOutput.error as? SearchError)?.httpStatusCode {
+                searchRecord?.httpStatus = code
+                finalRecord.httpStatus = code
+            }
+            finalRecord.status = rawOutput.record.succeeded ? .succeeded : .failed
+            searchRecord?.finish(rawOutput.record.succeeded ? .succeeded : .failed, elapsedMs: elapsed)
+        }
+
+        finalRecord = finalRecord.sanitizedForPersistence()
+        activeSlot?.upsertToolCall(finalRecord)
+
         updateMetadata(on: message) { meta in
-            meta.toolCalls.append(output.record)
-            if let evidence = output.searchEvidence {
+            meta.toolCalls.append(finalRecord)
+            if let evidence = rawOutput.searchEvidence {
                 if var existing = meta.search { existing.appendSearch(evidence); meta.search = existing }
                 else { meta.search = evidence }
             }
-            if let kbEv = output.knowledgeEvidence {
+            if let kbEv = rawOutput.knowledgeEvidence {
                 meta.knowledgeEvidence = meta.knowledgeEvidence?.merged(with: kbEv) ?? kbEv
             }
-            if let memory = output.proposedMemory, !meta.proposedMemories.contains(memory), !meta.handledMemories.contains(memory) {
+            if let memory = rawOutput.proposedMemory, !meta.proposedMemories.contains(memory), !meta.handledMemories.contains(memory) {
                 meta.proposedMemories.append(memory)
             }
         }
-        return output
+        return AgentToolRunner.ExecutionOutput(
+            toolOutputJSON: finalToolOutputJSON,
+            record: finalRecord,
+            searchEvidence: rawOutput.searchEvidence,
+            knowledgeEvidence: rawOutput.knowledgeEvidence,
+            proposedMemory: rawOutput.proposedMemory,
+            error: rawOutput.error
+        )
     }
 }

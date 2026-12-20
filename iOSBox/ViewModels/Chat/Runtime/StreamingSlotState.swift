@@ -93,6 +93,7 @@ final class StreamingSlotState {
 
     private(set) var liveContent: String
     private(set) var liveReasoning: String
+    private(set) var liveToolCalls: [ToolCallRecord]
     private(set) var thinkingDurationMs: Int?
     private(set) var isStreaming: Bool = true
     private(set) var framePublishCount: Int = 0
@@ -121,6 +122,7 @@ final class StreamingSlotState {
         initialContent: String = "",
         initialReasoning: String = "",
         initialThinkingDurationMs: Int? = nil,
+        initialToolCalls: [ToolCallRecord] = [],
         frameBudget: Duration = .milliseconds(28),
         checkpointInterval: Duration = .seconds(4),
         checkpointHandler: (@MainActor (String, String, Int?) throws -> Void)? = nil,
@@ -130,6 +132,7 @@ final class StreamingSlotState {
         self.conversationID = conversationID
         self.liveContent = initialContent
         self.liveReasoning = initialReasoning
+        self.liveToolCalls = initialToolCalls
         self.thinkingDurationMs = initialThinkingDurationMs
         self.stagedContent = initialContent
         self.mathParagraphs = StreamingMathParagraphs(initialText: initialContent)
@@ -218,10 +221,35 @@ final class StreamingSlotState {
         }
     }
 
+    func beginToolRound(entries: [ToolCallRecord]) {
+        guard !entries.isEmpty else { return }
+        for entry in entries {
+            if let index = liveToolCalls.firstIndex(where: { $0.id == entry.id }) {
+                liveToolCalls[index] = entry
+            } else {
+                liveToolCalls.append(entry)
+            }
+        }
+    }
+
+    func updateToolCall(id: String, _ mutate: (inout ToolCallRecord) -> Void) {
+        guard let index = liveToolCalls.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&liveToolCalls[index])
+    }
+
+    func upsertToolCall(_ record: ToolCallRecord) {
+        if let index = liveToolCalls.firstIndex(where: { $0.id == record.id }) {
+            liveToolCalls[index] = record
+        } else {
+            liveToolCalls.append(record)
+        }
+    }
+
     func resetForRetry(
         initialContent: String = "",
         initialReasoning: String = "",
-        initialThinkingDurationMs: Int? = nil
+        initialThinkingDurationMs: Int? = nil,
+        initialToolCalls: [ToolCallRecord]? = nil
     ) {
         cancelCoalesceTask()
         stagedContent = initialContent
@@ -230,6 +258,9 @@ final class StreamingSlotState {
         mathParagraphs = StreamingMathParagraphs(initialText: initialContent)
         liveContent = initialContent
         liveReasoning = initialReasoning
+        if let initialToolCalls {
+            liveToolCalls = initialToolCalls
+        }
         thinkingDurationMs = initialThinkingDurationMs
         dirtyForCheckpoint = false
         dirtyForUI = false

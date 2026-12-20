@@ -61,7 +61,8 @@ enum SingleTurnRunner {
             conversationID: conversationID,
             initialContent: message.content,
             initialReasoning: message.reasoningContent,
-            initialThinkingDurationMs: message.thinkingDurationMs
+            initialThinkingDurationMs: message.thinkingDurationMs,
+            initialToolCalls: message.assistanceMetadata.toolCalls
         )
         sessionStore.registerSlot(slotState)
 
@@ -153,7 +154,8 @@ enum SingleTurnRunner {
                     slotState.resetForRetry(
                         initialContent: ChatExecutionUtilities.isAlive(message) ? message.content : "",
                         initialReasoning: ChatExecutionUtilities.isAlive(message) ? message.reasoningContent : "",
-                        initialThinkingDurationMs: ChatExecutionUtilities.isAlive(message) ? message.thinkingDurationMs : nil
+                        initialThinkingDurationMs: ChatExecutionUtilities.isAlive(message) ? message.thinkingDurationMs : nil,
+                        initialToolCalls: ChatExecutionUtilities.isAlive(message) ? message.assistanceMetadata.toolCalls : []
                     )
 
                 case .nonStreamingResponse:
