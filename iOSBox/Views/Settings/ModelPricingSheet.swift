@@ -22,6 +22,7 @@ struct ModelPricingSheet: View {
         let targetProviderID = provider.id
         let targetModelID = modelID
         let webSearchRaw = RequestKind.webSearch.rawValue
+        let mcpRaw = RequestKind.mcpTool.rawValue
         let runningRaw = RequestStatus.running.rawValue
         let blockedRaw = RequestStatus.blocked.rawValue
         _modelRecords = Query(
@@ -29,6 +30,7 @@ struct ModelPricingSheet: View {
                 $0.providerID == targetProviderID
                     && $0.modelID == targetModelID
                     && $0.kindRaw != webSearchRaw
+                    && $0.kindRaw != mcpRaw
                     && $0.statusRaw != runningRaw
                     && $0.statusRaw != blockedRaw
             }

@@ -1,4 +1,6 @@
+import Combine
 import SwiftData
+import UIKit
 import XCTest
 @testable import iOSBox
 import FugueCore
@@ -8,6 +10,74 @@ final class LedgerProjectionRegressionTests: XCTestCase {
     private func database() throws -> ModelContainer {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         return try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+
+    func testWorkspaceDateChangesArriveOnMainThreadWhenPostedInBackground() async {
+        let center = NotificationCenter()
+        let day = expectation(description: "Calendar day changed")
+        let clock = expectation(description: "Significant time change")
+        let significantChange = UIApplication.significantTimeChangeNotification
+        let subscription = center.workspaceDateChanges.sink { @Sendable notification in
+            XCTAssertTrue(Thread.isMainThread, notification.name.rawValue)
+            switch notification.name {
+            case .NSCalendarDayChanged: day.fulfill()
+            case significantChange: clock.fulfill()
+            default: XCTFail("Unexpected date change")
+            }
+        }
+        defer { subscription.cancel() }
+        DispatchQueue.global().async {
+            center.post(name: .NSCalendarDayChanged, object: nil)
+            center.post(name: significantChange, object: nil)
+        }
+        await fulfillment(of: [day, clock], timeout: 5)
+    }
+
+    func testAllTimeReportAndFilteredPagesIncludeRowsPastFiveHundred() async throws {
+        let db = try database()
+        let ctx = db.mainContext
+        let now = Date()
+        let boundary = try XCTUnwrap(Calendar.current.dateInterval(of: .month, for: now)).start
+        let providers = ["recent", "old"].map { name in
+            ProviderConfig(name: name, protocolType: .openAICompatible, baseURL: "https://example.test", models: [ModelSpec(id: name)])
+        }
+        for index in 0...500 {
+            let provider = providers[index == 500 ? 1 : 0]
+            let row = RequestRecord(target: provider.makeTarget(for: provider.models[0]), spec: nil,
+                                    conversationID: UUID(), messageID: UUID(), kind: .answer)
+            row.startedAt = index == 500 ? boundary.addingTimeInterval(-1) : boundary.addingTimeInterval(Double(index))
+            row.inputPricePerMillion = index == 500 ? 10 : 1
+            row.outputPricePerMillion = 0
+            row.currency = "USD"
+            row.promptTokens = 1_000_000
+            row.completionTokens = 10
+            row.isStreamed = true
+            row.outputChunkCount = 2
+            row.firstContentMs = 100
+            row.lastOutputMs = 1100
+            row.finish(.succeeded, elapsedMs: 1150)
+            ctx.insert(row)
+        }
+        try ctx.save()
+        var scope = LedgerScope(period: .all, referenceDate: now, monthAnchor: now)
+        let report = try await LedgerReport.load(scope: scope, container: db)
+        XCTAssertEqual(report.count, 501)
+        XCTAssertEqual(report.charges.totals, ["USD": 510])
+        XCTAssertEqual(report.monthlyCosts, ["USD": 500])
+        XCTAssertEqual(report.trend.map(\.requestCount), [1, 500])
+        XCTAssertEqual(report.speedSummary?.count, 501)
+        XCTAssertEqual(report.speedSummary?.tps, 10)
+        XCTAssertEqual(report.groups.count, 2)
+        XCTAssertEqual(report.modelOptions, ["old", "recent"])
+        XCTAssertEqual(try ctx.fetch(scope.descriptor(detailLimit: 50)).count, 50)
+        scope.providerID = providers[1].id
+        scope.modelID = "old"
+        let filtered = try await LedgerReport.load(scope: scope, container: db)
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertEqual(filtered.charges.totals, ["USD": 10])
+        XCTAssertEqual(filtered.monthlyCosts, report.monthlyCosts)
+        XCTAssertEqual(filtered.modelOptions, ["old"])
+        XCTAssertEqual(try ctx.fetch(scope.descriptor(detailLimit: 50)).map(\.modelID), ["old"])
     }
 
     func testMonthlySpendUsesCommittedRowsAndSurvivesBackfillRemovalAndMonthChange() async throws {

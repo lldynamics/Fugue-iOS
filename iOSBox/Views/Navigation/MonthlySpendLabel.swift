@@ -34,9 +34,8 @@ struct MonthlySpendLabel: View {
                 changed.removeAll()
                 reload()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in reload() }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in reload() }
-            .onReceive(NotificationCenter.default.publisher(for: .fugueLedgerPricesCommitted)) { event in
+            .onReceive(NotificationCenter.default.workspaceDateChanges) { _ in reload() }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueLedgerPricesCommitted).receive(on: RunLoop.main)) { event in
                 if let container = event.object as? ModelContainer, container === context.container { reload() }
             }
             .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in

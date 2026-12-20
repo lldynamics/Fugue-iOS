@@ -4,52 +4,6 @@ import Charts
 import FugueCore
 import FuguePersistence
 
-/// Scopes `RequestRecord` `@Query` fetches to the active period (using the `startedAt` index)
-/// and current calendar month (for the budget gauge), avoiding unbounded full-table loads by default.
-private struct RequestLedgerRecordsProvider<Content: View>: View {
-    @Query private var periodRecords: [RequestRecord]
-    @Query private var currentMonthRecords: [RequestRecord]
-    let content: ([RequestRecord], [RequestRecord]) -> Content
-
-    init(
-        period: LedgerPeriod,
-        referenceDate: Date,
-        now: Date,
-        allTimeFetchLimit: Int,
-        @ViewBuilder content: @escaping ([RequestRecord], [RequestRecord]) -> Content
-    ) {
-        self.content = content
-        if let interval = period.dateInterval(for: referenceDate) {
-            let start = interval.start
-            let end = interval.end
-            _periodRecords = Query(
-                filter: #Predicate<RequestRecord> { $0.startedAt >= start && $0.startedAt < end },
-                sort: \RequestRecord.startedAt,
-                order: .reverse
-            )
-        } else {
-            var descriptor = FetchDescriptor<RequestRecord>(
-                sortBy: [SortDescriptor(\RequestRecord.startedAt, order: .reverse)]
-            )
-            descriptor.fetchLimit = allTimeFetchLimit
-            _periodRecords = Query(descriptor)
-        }
-        let monthInterval = Calendar.current.dateInterval(of: .month, for: now) ?? DateInterval(start: now, duration: 0)
-        let monthStart = monthInterval.start
-        let monthEnd = monthInterval.end
-        let webSearchRaw = RequestKind.webSearch.rawValue
-        _currentMonthRecords = Query(
-            filter: #Predicate<RequestRecord> {
-                $0.startedAt >= monthStart && $0.startedAt < monthEnd && $0.kindRaw != webSearchRaw
-            }
-        )
-    }
-
-    var body: some View {
-        content(periodRecords, currentMonthRecords)
-    }
-}
-
 struct RequestLedgerView: View {
     var onClose: (() -> Void)? = nil
     var benchmarkOnly = false
@@ -71,7 +25,6 @@ struct RequestLedgerView: View {
     @State private var providerID: UUID?
     @State private var modelID: String?
     @State private var visibleLimit = 50
-    @State private var allTimeFetchLimit = 500
     @State private var showsFilters = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -85,16 +38,6 @@ struct RequestLedgerView: View {
 
     private var theme: DS.AccentTheme { preferences.accentTheme }
 
-    private func overallMedianTPS(in records: [RequestRecord]) -> (tps: Double, count: Int)? {
-        let samples = records.compactMap(\.tokensPerSecond).sorted()
-        guard !samples.isEmpty else { return nil }
-        let mid = samples.count / 2
-        let median = samples.count.isMultiple(of: 2)
-            ? (samples[mid - 1] + samples[mid]) / 2.0
-            : samples[mid]
-        return (median, samples.count)
-    }
-
     private func compactTokenText(_ count: Int) -> String {
         if count >= 1_000_000 {
             return String(format: "%.1fM", Double(count) / 1_000_000.0)
@@ -105,34 +48,14 @@ struct RequestLedgerView: View {
         return "\(count)"
     }
 
-    private func providerOptions(in records: [RequestRecord]) -> [(UUID, String)] {
-        var seen = Set<UUID>()
-        var options = records.filter { seen.insert($0.providerID).inserted }.map { ($0.providerID, $0.providerName) }
-        for provider in providers where seen.insert(provider.id).inserted {
-            options.append((provider.id, provider.name))
-        }
-        return options
-    }
-
-    private func modelOptions(in records: [RequestRecord]) -> [String] {
-        Set(records.filter { providerID == nil || $0.providerID == providerID }.map(\.modelID)).sorted()
-    }
-
-    private func filteredRecords(in records: [RequestRecord]) -> [RequestRecord] {
-        records.filter {
-            period.includes($0.startedAt, now: referenceDate) && (providerID == nil || $0.providerID == providerID)
-                && (modelID == nil || $0.modelID == modelID)
-        }
-    }
-
     private func resolvePricingTarget(for record: RequestRecord) -> PricingTarget? {
-        guard record.kind != .webSearch,
+        guard !record.kind.isNonModelRequest,
               let provider = providers.first(where: { $0.id == record.providerID }) else { return nil }
         return PricingTarget(provider: provider, modelID: record.modelID, modelDisplayName: record.modelDisplayName, usesAudioPricing: record.kind.usesAudioPricing)
     }
 
     private func isUnpricedCompletedModelRecord(_ record: RequestRecord) -> Bool {
-        record.kind != .webSearch && record.status != .running && record.status != .blocked && !record.hasModelPricing
+        !record.kind.isNonModelRequest && record.status != .running && record.status != .blocked && !record.hasModelPricing
     }
 
     private func formattedTokenCount(_ count: Int) -> String {
@@ -146,18 +69,7 @@ struct RequestLedgerView: View {
 
     private func resetListingPagination() {
         visibleLimit = 50
-        allTimeFetchLimit = 500
         autoPriceFeedback = nil
-    }
-
-    private func distinctUnpricedTargets(in modelRows: [RequestRecord]) -> [PricingTarget] {
-        var seen = Set<String>()
-        var list: [PricingTarget] = []
-        for row in modelRows where isUnpricedCompletedModelRecord(row) {
-            guard let target = resolvePricingTarget(for: row), seen.insert(target.id).inserted else { continue }
-            list.append(target)
-        }
-        return list
     }
 
     private func autoMatchAndBackfillUnpriced(targets: [PricingTarget]) {
@@ -194,37 +106,30 @@ struct RequestLedgerView: View {
     }
 
     var body: some View {
-        RequestLedgerRecordsProvider(
-            period: period,
-            referenceDate: referenceDate,
-            now: currentMonthAnchor,
-            allTimeFetchLimit: allTimeFetchLimit
-        ) { records, currentMonthModelRecords in
-            ledgerContent(records: records, currentMonthModelRecords: currentMonthModelRecords)
+        let scope = LedgerScope(period: period, referenceDate: referenceDate, monthAnchor: currentMonthAnchor,
+                                providerID: providerID, modelID: modelID)
+        RequestLedgerRecordsProvider(scope: scope, limit: visibleLimit) { page, report in
+            ledgerContent(page: page, report: report)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.workspaceDateChanges) { _ in
             currentMonthAnchor = Date()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification).receive(on: RunLoop.main)) { _ in
             if !Calendar.current.isDate(currentMonthAnchor, equalTo: Date(), toGranularity: .month) { currentMonthAnchor = Date() }
         }
     }
 
     @ViewBuilder
-    private func ledgerContent(records: [RequestRecord], currentMonthModelRecords: [RequestRecord]) -> some View {
-        let rows = filteredRecords(in: records)
-        let modelRows = rows.filter { $0.kind != .webSearch }
-        let usage = rows.reduce(into: (prompt: 0, completion: 0, cached: 0, succeeded: 0)) { summary, row in
-            summary.prompt = LLMUsage.saturatedSum(summary.prompt, LLMUsage.valid(row.promptTokens) ?? 0)
-            summary.completion = LLMUsage.saturatedSum(summary.completion, LLMUsage.valid(row.completionTokens) ?? 0)
-            summary.cached = LLMUsage.saturatedSum(summary.cached, LLMUsage.valid(row.cachedTokens) ?? 0)
-            if row.status == .succeeded { summary.succeeded += 1 }
+    private func ledgerContent(page: [RequestRecord], report: LedgerReport) -> some View {
+        let usage = report
+        let totals = report.charges.totals
+        let savings = report.savings
+        let unpricedCount = report.charges.missingPrice
+        let unpricedTargets = report.pricingItems.compactMap { item -> PricingTarget? in
+            guard let provider = providers.first(where: { $0.id == item.providerID }) else { return nil }
+            return PricingTarget(provider: provider, modelID: item.modelID, modelDisplayName: item.modelName, usesAudioPricing: item.audio)
         }
-        let totals = RequestLedger.costs(modelRows)
-        let savings = RequestLedger.cacheSavings(modelRows)
-        let unpricedCount = modelRows.filter(isUnpricedCompletedModelRecord).count
-        let unpricedTargets = distinctUnpricedTargets(in: modelRows)
-        let monthSpentByCurrency = RequestLedger.costs(currentMonthModelRecords)
+        let monthSpentByCurrency = report.monthlyCosts
         let budgetEval = MonthlyBudgetEvaluator.evaluate(
             spentByCurrency: monthSpentByCurrency,
             limit: preferences.monthlyBudgetLimit,
@@ -265,7 +170,7 @@ struct RequestLedgerView: View {
                     Section {
                         let kpiColumnCount: Int = {
                             if dynamicTypeSize.isAccessibilitySize { return 1 }
-                            if horizontalSizeClass == .regular && !rows.isEmpty { return 3 }
+                            if horizontalSizeClass == .regular && report.count > 0 { return 3 }
                             return 2
                         }()
 
@@ -278,14 +183,14 @@ struct RequestLedgerView: View {
                         ) {
                             DSMetricTile(
                                 title: String(localized: "预估费用"),
-                                value: RequestLedger.costOverviewText(totals: totals, modelRecords: modelRows, requestCount: rows.count, compact: true),
+                                value: report.charges.text(requests: report.count, compact: true),
                                 detail: additionalCostDetail(totals: totals, savings: savings, unpricedCount: unpricedCount)
                             )
                             DSMetricTile(
-                                title: String(localized: "请求次数"), value: "\(rows.count)",
+                                title: String(localized: "请求次数"), value: "\(report.count)",
                                 detail: String(localized: "完整 \(usage.succeeded)")
                             )
-                            if !rows.isEmpty {
+                            if report.count > 0 {
                                 DSMetricTile(title: String(localized: "已知 Token"),
                                              value: compactTokenText(LLMUsage.saturatedSum(usage.prompt, usage.completion)),
                                              detail: usage.cached > 0 ? String(localized: "缓存命中 \(compactTokenText(usage.cached))") : nil)
@@ -294,7 +199,7 @@ struct RequestLedgerView: View {
                         // Zero horizontal inset so tiles line up with the grouped cards above and below.
                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
-                        if rows.isEmpty {
+                        if report.count == 0 {
                             Text(emptyMessage).foregroundStyle(.primary)
                                 .accessibilityIdentifier("usage.empty")
                         }
@@ -346,10 +251,10 @@ struct RequestLedgerView: View {
                     }
                 }
 
-                filterSection(records: records)
-                if !benchmarkOnly && !rows.isEmpty {
+                filterSection(report: report)
+                if !benchmarkOnly && report.count > 0 {
                     Section("Token 与费用明细") {
-                        let buckets = RequestLedger.trendBuckets(rows, period: period)
+                        let buckets = report.trend
                         if buckets.count >= 2 {
                             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                                 Text("Token 消耗趋势")
@@ -373,18 +278,16 @@ struct RequestLedgerView: View {
                         if usage.cached > 0 {
                             LabeledContent("缓存命中 Token", value: formattedTokenCount(usage.cached))
                         }
-                        if !modelRows.isEmpty {
+                        if report.charges.count > 0 {
                             DisclosureGroup("按任务查看费用") {
-                                let grouped = Dictionary(grouping: modelRows, by: \.kindRaw)
-                                ForEach(grouped.keys.sorted(), id: \.self) { key in
-                                    if let records = grouped[key], let first = records.first {
-                                        LabeledContent(first.kind.title, value: RequestLedger.costOverviewText(
-                                            totals: RequestLedger.costs(records), modelRecords: records, requestCount: records.count))
+                                ForEach(report.byKind.keys.sorted { $0.rawValue < $1.rawValue }, id: \.self) { kind in
+                                    if let charges = report.byKind[kind] {
+                                        LabeledContent(kind.title, value: charges.text(requests: charges.count))
                                     }
                                 }
                             }
                         }
-                        let searchCount = rows.count - modelRows.count
+                        let searchCount = report.count - report.charges.count
                         if searchCount > 0 { Text("含联网搜索 \(searchCount) 次；搜索费用另计。").font(.caption).foregroundStyle(.secondary) }
                         let orderedTotals = RequestLedger.sortedCurrencies(totals)
                         if orderedTotals.count > 1 {
@@ -397,7 +300,7 @@ struct RequestLedgerView: View {
                                 .foregroundStyle(.primary)
                         }
                         if totals.isEmpty { Text("暂无可计价记录").foregroundStyle(.primary) }
-                        let unpriced = modelRows.filter { $0.status != .running && $0.status != .blocked && $0.estimatedCost == nil }.count
+                        let unpriced = report.charges.unavailable
                         Text("缺少用量或单价：\(unpriced) 次（不按零费用计算）")
                             .font(.footnote).foregroundStyle(Color(uiColor: .label))
 
@@ -441,9 +344,9 @@ struct RequestLedgerView: View {
                 }
 
                 if benchmarkOnly {
-                    let groups = RequestLedger.groups(modelRows)
+                    let groups = report.groups
                     let rankedSpeedGroups = Array(groups.filter { $0.medianTPS != nil }.prefix(6))
-                    let speedSummary = overallMedianTPS(in: modelRows)
+                    let speedSummary = report.speedSummary
                     if let speedSummary {
                         Section {
                             DSMetricTile(title: String(localized: "中位速率"),
@@ -516,9 +419,9 @@ struct RequestLedgerView: View {
                     }
                 }
 
-                if !benchmarkOnly && !rows.isEmpty {
+                if !benchmarkOnly && report.count > 0 {
                     Section("请求明细") {
-                        ForEach(Array(rows.prefix(visibleLimit))) { record in
+                        ForEach(page) { record in
                             let rowPricingTarget = isUnpricedCompletedModelRecord(record)
                                 ? resolvePricingTarget(for: record)
                                 : nil
@@ -565,13 +468,8 @@ struct RequestLedgerView: View {
                                 }
                             }
                         }
-                        if rows.count > visibleLimit {
+                        if report.count > visibleLimit {
                             Button("显示更多") { visibleLimit += 50 }
-                        } else if period == .all && records.count >= allTimeFetchLimit {
-                            Button("显示更多") {
-                                allTimeFetchLimit += 500
-                                visibleLimit += 50
-                            }
                         }
                     }
                 }
@@ -668,7 +566,7 @@ struct RequestLedgerView: View {
         }
     }
 
-    private func speedGroupCardContent(_ group: RequestLedger.Group) -> some View {
+    private func speedGroupCardContent(_ group: LedgerReport.SpeedGroup) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             HStack(alignment: .firstTextBaseline) {
                 Text(group.modelName).font(.subheadline.weight(.semibold))
@@ -680,7 +578,7 @@ struct RequestLedgerView: View {
                 }
             }
             Text("\(group.providerName) · \(group.kind.title)").font(.caption).foregroundStyle(.secondary)
-            Text("已完成 \(group.completed.count)/\(group.records.count) · 速度样本 \(group.speedSampleCount)")
+            Text("已完成 \(group.completed)/\(group.count) · 速度样本 \(group.speedSampleCount)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: DS.Spacing.md) {
@@ -718,9 +616,10 @@ struct RequestLedgerView: View {
         }
     }
 
-    private func filterSection(records: [RequestRecord]) -> some View {
-        let availableProviders = providerOptions(in: records)
-        let availableModels = modelOptions(in: records)
+    private func filterSection(report: LedgerReport) -> some View {
+        let known = Set(report.providerOptions.map(\.0))
+        let availableProviders = report.providerOptions + providers.filter { !known.contains($0.id) }.map { ($0.id, $0.name) }
+        let availableModels = report.modelOptions
         return Section {
             DisclosureGroup(isExpanded: $showsFilters) {
                 Picker("服务商", selection: $providerID) {
@@ -796,96 +695,5 @@ struct RequestLedgerView: View {
         case .normal:
             return String(localized: "本月预算充足，剩余 \(RequestLedger.costText(evaluation.remaining, currency: evaluation.currency))")
         }
-    }
-}
-
-struct RequestRecordDetailView: View {
-    let record: RequestRecord
-    var provider: ProviderConfig? = nil
-    @State private var showPricingSheet = false
-
-    var body: some View {
-        Form {
-            Section("请求") {
-                LabeledContent("服务商", value: record.providerName)
-                LabeledContent("模型", value: record.modelID)
-                LabeledContent("类型", value: record.kind.title)
-                LabeledContent("状态", value: record.status.title)
-                LabeledContent("尝试次数", value: String(record.attempt))
-                if let status = record.httpStatus { LabeledContent("HTTP", value: String(status)) }
-                Text(record.startedAt, format: .dateTime.year().month().day().hour().minute().second())
-            }
-            if record.kind == .webSearch {
-                Section("搜索调用") {
-                    metric("总耗时", value: record.durationMs)
-                    Text("搜索不使用模型 Token 计价，费用请以所选搜索服务商的账单为准。成功结果的来源与返回额度保存在对应回答中。")
-                }
-            } else {
-                Section("耗时与用量") {
-                    metric("首段输出", value: record.firstOutputMs)
-                    metric("首段思考", value: record.firstReasoningMs)
-                    metric("首段正文", value: record.firstContentMs)
-                    metric("总耗时", value: record.durationMs)
-                    LabeledContent("输入 Token", value: record.promptTokens.map(String.init) ?? String(localized: "未返回"))
-                    LabeledContent("输出 Token", value: record.completionTokens.map(String.init) ?? String(localized: "未返回"))
-                    if let meter = record.practiceMeter {
-                        if let n = meter.audioInput { LabeledContent("其中音频输入 Token", value: n.formatted()) }
-                        if let n = meter.audioOutput { LabeledContent("其中音频输出 Token", value: n.formatted()) }
-                        if let seconds = meter.seconds { LabeledContent("转写时长", value: Duration.seconds(seconds).formatted()) }
-                        if let chars = meter.characters { LabeledContent("合成字符数", value: chars.formatted()) }
-                    }
-                    if let cached = record.cachedTokens, cached > 0 {
-                        LabeledContent("缓存命中 Token", value: String(cached))
-                    }
-                    if let cacheWrite = record.cacheWriteTokens, cacheWrite > 0 {
-                        LabeledContent("缓存写入 Token", value: String(cacheWrite))
-                    }
-                    if let tps = record.tokensPerSecond {
-                        LabeledContent("输出速率（估算）", value: String(format: "%.1f tok/s", tps))
-                    }
-                    if !record.isStreamed { Text("服务商返回了非流式结果，不计算输出速率。").font(.caption) }
-                }
-                Section("请求时的计价") {
-                    if let currency = record.currency { LabeledContent("币种", value: currency) }
-                    LabeledContent("每百万输入 Token 单价", value: record.inputPricePerMillion.map { $0.formatted() } ?? String(localized: "未设置"))
-                    LabeledContent("每百万输出 Token 单价", value: record.outputPricePerMillion.map { $0.formatted() } ?? String(localized: "未设置"))
-                    if let cacheReadPrice = record.cacheReadPricePerMillion {
-                        LabeledContent("每百万缓存命中单价", value: cacheReadPrice.formatted())
-                    }
-                    if let cacheWritePrice = record.cacheWritePricePerMillion {
-                        LabeledContent("每百万缓存写入单价", value: cacheWritePrice.formatted())
-                    }
-                    if let cost = record.estimatedCost, let currency = record.chargeCurrency {
-                        LabeledContent("预估费用", value: RequestLedger.costText(cost, currency: currency))
-                        if let saved = record.estimatedCacheSavings, let priceCurrency = record.currency {
-                            LabeledContent("缓存已节省", value: RequestLedger.costText(saved, currency: priceCurrency))
-                                .foregroundStyle(DS.StatusText.success)
-                        }
-                    } else {
-                        Text("用量或单价不完整，费用未知。")
-                        if !record.hasModelPricing, provider != nil {
-                            Button {
-                                showPricingSheet = true
-                            } label: {
-                                Label("设置该模型单价并补算", systemImage: "creditcard")
-                            }
-                        }
-                    }
-                    Text("按服务商返回用量与已设单价（含缓存单价快照）估算，不含阶梯价格和额外收费。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .navigationTitle("请求详情")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showPricingSheet) {
-            if let provider {
-                ModelPricingSheet(provider: provider, modelID: record.modelID, defaultBackfill: true, showsAudioRates: record.kind.usesAudioPricing)
-            }
-        }
-    }
-
-    private func metric(_ title: LocalizedStringKey, value: Int?) -> some View {
-        LabeledContent(title, value: value.map(RequestLedger.seconds) ?? "—")
     }
 }

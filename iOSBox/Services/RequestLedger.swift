@@ -303,7 +303,7 @@ enum RequestLedger {
         let decoder = JSONDecoder()
         var updatedCount = 0
 
-        for record in records where record.providerID == providerID && record.modelID == modelID && record.kind != .webSearch && !record.hasModelPricing {
+        for record in records where record.providerID == providerID && record.modelID == modelID && !record.kind.isNonModelRequest && !record.hasModelPricing {
             if record.kind.usesAudioPricing {
                 guard let context = record.modelContext,
                       let meterRow = try PracticeMeterRecord.find(record.id, in: context) else { continue }

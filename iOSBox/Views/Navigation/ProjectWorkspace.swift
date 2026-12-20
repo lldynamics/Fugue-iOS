@@ -329,7 +329,7 @@ private struct ProjectDetail: View {
     }
 
     private var usage: some View {
-        let models = requests.filter { $0.kind != .webSearch }
+        let models = requests.filter { !$0.kind.isNonModelRequest }
         return Section {
             LabeledContent("累计发起请求数", value: requests.count.formatted())
             if !models.isEmpty {

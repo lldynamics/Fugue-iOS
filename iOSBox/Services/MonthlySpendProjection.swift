@@ -25,14 +25,14 @@ actor MonthlySpendProjection {
         guard let interval = calendar.dateInterval(of: .month, for: now) else { return nil }
         let start = interval.start, end = interval.end
         let context = ModelContext(container)
-        let web = RequestKind.webSearch.rawValue, running = RequestStatus.running.rawValue
+        let web = RequestKind.webSearch.rawValue, mcp = RequestKind.mcpTool.rawValue, running = RequestStatus.running.rawValue
         let blocked = RequestStatus.blocked.rawValue
         if source === container, month == interval, let changed, changed.count <= 64 {
             // Query committed rows in a fresh context. A deletion returns no replacement.
             let keys = Array(changed)
             let updated = try context.fetch(FetchDescriptor<RequestRecord>(predicate: #Predicate {
                 keys.contains($0.persistentModelID) && $0.startedAt >= start && $0.startedAt < end &&
-                $0.kindRaw != web && $0.statusRaw != running && $0.statusRaw != blocked
+                $0.kindRaw != web && $0.kindRaw != mcp && $0.statusRaw != running && $0.statusRaw != blocked
             }))
             for key in changed {
                 guard let old = charges.removeValue(forKey: key) else { continue }
@@ -46,7 +46,7 @@ actor MonthlySpendProjection {
             for item in updated { add(item) }
         } else {
             let rows = try context.fetch(FetchDescriptor<RequestRecord>(predicate: #Predicate {
-                $0.startedAt >= start && $0.startedAt < end && $0.kindRaw != web &&
+                $0.startedAt >= start && $0.startedAt < end && $0.kindRaw != web && $0.kindRaw != mcp &&
                 $0.statusRaw != running && $0.statusRaw != blocked
             }))
             charges.removeAll(keepingCapacity: true)

@@ -19,13 +19,17 @@ public enum RequestStatus: String, Codable, CaseIterable, Sendable {
 }
 
 public enum RequestKind: String, Codable, Sendable {
-    case answer, regeneration, synthesis, sharedReading, modelTask, shortcut, webSearch, continuation, agentTool, titleGeneration, studyGeneration
+    case answer, regeneration, synthesis, sharedReading, modelTask, shortcut, webSearch, mcpTool, continuation, agentTool, titleGeneration, studyGeneration
     case rollingSummary, friendMemoryExtraction, personalMemoryExtraction
     case practiceVoice, practiceTranscription, practiceReview
     case audioTranscription, speechSynthesis, connectivityProbe
 
     public var usesAudioPricing: Bool {
         self == .practiceVoice || self == .practiceTranscription || self == .audioTranscription || self == .speechSynthesis
+    }
+
+    public var isNonModelRequest: Bool {
+        self == .webSearch || self == .mcpTool
     }
 
     public var title: String {
@@ -40,6 +44,7 @@ public enum RequestKind: String, Codable, Sendable {
         case .modelTask: return String(localized: "模型任务")
         case .shortcut: return String(localized: "快捷指令")
         case .webSearch: return String(localized: "联网搜索")
+        case .mcpTool: return String(localized: "MCP 工具")
         case .continuation: return String(localized: "续写")
         case .agentTool: return String(localized: "工具调用")
         case .titleGeneration: return String(localized: "智能标题")

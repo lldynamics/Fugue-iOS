@@ -133,9 +133,10 @@ enum MonthlyBudgetEvaluator {
         let start = interval.start
         let end = interval.end
         let searchRaw = RequestKind.webSearch.rawValue
+        let mcpRaw = RequestKind.mcpTool.rawValue
         let descriptor = FetchDescriptor<RequestRecord>(
             predicate: #Predicate<RequestRecord> {
-                $0.startedAt >= start && $0.startedAt < end && $0.kindRaw != searchRaw
+                $0.startedAt >= start && $0.startedAt < end && $0.kindRaw != searchRaw && $0.kindRaw != mcpRaw
             }
         )
         let monthRecords = (try? context.fetch(descriptor)) ?? []

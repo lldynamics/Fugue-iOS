@@ -374,7 +374,7 @@ struct ChatContextInspectorContent: View {
                 }
                 if !conversationRecords.isEmpty {
                     LabeledContent("累计发起请求数", value: "\(conversationRecords.count)")
-                    let modelRecords = conversationRecords.filter { $0.kind != .webSearch }
+                    let modelRecords = conversationRecords.filter { !$0.kind.isNonModelRequest }
                     let sessionCosts = RequestLedger.costs(modelRecords)
                     if sessionCosts.isEmpty {
                         LabeledContent(
