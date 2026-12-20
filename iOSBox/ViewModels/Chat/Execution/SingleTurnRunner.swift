@@ -208,8 +208,8 @@ enum SingleTurnRunner {
 
                 case .usage(let prompt, let completion):
                     if ChatExecutionUtilities.isAlive(message) {
-                        if let validPrompt = LLMUsage.valid(prompt) { message.promptTokens = validPrompt }
-                        if let validCompletion = LLMUsage.valid(completion) { message.completionTokens = validCompletion }
+                        if let validPrompt = LLMUsage.valid(prompt) { message.promptTokens = LLMUsage.combined(initialPromptTokens, validPrompt) }
+                        if let validCompletion = LLMUsage.valid(completion) { message.completionTokens = LLMUsage.combined(initialCompletionTokens, validCompletion) }
                     }
 
                 case .cacheUsage, .providerCost, .finished:

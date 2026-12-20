@@ -229,12 +229,18 @@ enum ConversationExporter {
     static func shareCardContent(for conversation: Conversation, selectedIDs: Set<UUID>?) -> ShareCardContent {
         let active = messages(in: conversation, selectedIDs: selectedIDs)
         var collapsed: [ChatMessage] = []
-        var visitedGroups = Set<UUID>()
+        struct ComparisonTurn: Hashable {
+            var group: UUID
+            var parent: UUID?
+        }
+        var visitedGroups = Set<ComparisonTurn>()
 
         for msg in active {
             if selectedIDs == nil, let gid = msg.comparisonGroupID {
-                guard visitedGroups.insert(gid).inserted else { continue }
-                let group = active.filter { $0.comparisonGroupID == gid && !$0.content.isEmpty }
+                guard visitedGroups.insert(ComparisonTurn(group: gid, parent: msg.parentMessageID)).inserted else { continue }
+                let group = active.filter {
+                    $0.comparisonGroupID == gid && $0.parentMessageID == msg.parentMessageID && !$0.content.isEmpty
+                }
                 if let chosen = group.first(where: \.isSelectedInGroup) ?? group.first {
                     collapsed.append(chosen)
                 }

@@ -28,6 +28,26 @@ final class ChatInteractionTests: XCTestCase {
         return (chat, replies[0], replies[1])
     }
 
+    func testReusedComparisonIDKeepsBothTurnsAndUsesLatestAnchor() {
+        let chat = Conversation()
+        let group = UUID()
+        let question = ChatMessage(role: .user, content: "first question", sortIndex: 0)
+        let answer = ChatMessage(role: .assistant, content: "first answer", comparisonGroupID: group,
+                                 isSelectedInGroup: true, sortIndex: 1)
+        let next = ChatMessage(role: .user, content: "next question", sortIndex: 2)
+        let last = ChatMessage(role: .assistant, content: "next answer", comparisonGroupID: group,
+                               isSelectedInGroup: true, sortIndex: 3)
+        question.parentMessageID = ConversationTree.virtualRootID
+        answer.parentMessageID = question.id
+        next.parentMessageID = answer.id
+        last.parentMessageID = next.id
+        chat.messages = [question, answer, next, last]
+        chat.activeLeafMessageID = last.id
+        XCTAssertEqual(ConversationTree.currentAnchorID(in: chat), last.id)
+        let card = ConversationExporter.shareCardContent(for: chat, selectedIDs: nil)
+        XCTAssertEqual(card.entries.map(\.message.id), [question.id, answer.id, next.id, last.id])
+    }
+
     func testHistoricalComparisonRowsHaveSafeMessageActionsAndKeepPromptSelection() throws {
         let db = try database(), context = db.mainContext
         let (chat, selected, alternate) = try arena(in: context)

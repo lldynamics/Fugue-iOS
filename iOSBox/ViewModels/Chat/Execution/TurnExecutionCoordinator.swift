@@ -382,8 +382,7 @@ final class TurnExecutionCoordinator {
             bookTurn: conversation.activeBookFriend.map {
                 BookTurn(
                     friend: SendTargetPlanner.restrictedFriend($0, in: conversation),
-                    question: topic,
-                    memberID: nil
+                    question: topic
                 )
             }
         )

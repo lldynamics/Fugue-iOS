@@ -113,6 +113,15 @@ private final class StreamGate: @unchecked Sendable {
 
 @MainActor
 final class ChatArchitectureTests: XCTestCase {
+    private func waitForState(_ ready: @MainActor () -> Bool) async throws {
+        struct StateTimeout: Error {}
+        let limit = ContinuousClock.now + .seconds(5)
+        while !ready() {
+            guard ContinuousClock.now < limit else { throw StateTimeout() }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     private var container: ModelContainer!
     private var context: ModelContext!
 
@@ -285,7 +294,7 @@ final class ChatArchitectureTests: XCTestCase {
         XCTAssertEqual(lease.activeLeaseCount, 2)
 
         spy.latestExpirationHandler?()
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForState { expireCalls.count == 2 }
 
         XCTAssertEqual(Set(expireCalls), ["alpha", "beta"])
         XCTAssertEqual(lease.activeLeaseCount, 0)
@@ -348,14 +357,14 @@ final class ChatArchitectureTests: XCTestCase {
         let taskA1 = Task { @MainActor in
             await tools.requestWebpageApproval(for: urlA1, conversationID: convA)
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApprovals(in: convA).count == 1 }
         let taskA2 = Task { @MainActor in
             await tools.requestWebpageApproval(for: urlA2, conversationID: convA)
         }
         let taskB1 = Task { @MainActor in
             await tools.requestWebpageApproval(for: urlB1, conversationID: convB)
         }
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitForState { tools.pendingApprovals(in: convA).count == 2 && tools.pendingApproval(in: convB) != nil }
 
         XCTAssertEqual(tools.pendingApprovals(in: convA).map(\.url), [urlA1, urlA2])
         XCTAssertEqual(store.session(for: convA).pendingApproval?.url, urlA1)
@@ -406,7 +415,7 @@ final class ChatArchitectureTests: XCTestCase {
         let webTask = Task { @MainActor in
             await tools.requestWebpageApproval(for: pageURL, conversationID: convA)
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convA) != nil }
         let webPrompt = try XCTUnwrap(tools.pendingApproval(in: convA))
         tools.resolveApproval(id: webPrompt.id, decision: .allow, rememberHost: true)
         let webRes = await webTask.value
@@ -435,7 +444,7 @@ final class ChatArchitectureTests: XCTestCase {
         let mcpTask1 = Task { @MainActor in
             await tools.requestMCPToolApproval(for: mcpReq1, conversationID: convA)
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convA) != nil }
         let mcpPrompt1 = try XCTUnwrap(tools.pendingApproval(in: convA))
         tools.resolveApproval(id: mcpPrompt1.id, decision: .allow, rememberHost: true)
         let mcpRes1 = await mcpTask1.value
@@ -448,13 +457,13 @@ final class ChatArchitectureTests: XCTestCase {
         let otherTool = MCPToolApprovalRequest(serverID: server1, serverName: "Docs", endpointURL: endpoint1,
                                               toolName: "write", argumentsJSON: "{}", requiresApproval: true)
         let otherToolTask = Task { @MainActor in await tools.requestMCPToolApproval(for: otherTool, conversationID: convA) }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convA) != nil }
         XCTAssertNotNil(tools.pendingApproval(in: convA))
         NotificationCenter.default.post(name: .iosBoxMCPAuthorizationChanged, object: nil)
         let denied = await otherToolTask.value
         XCTAssertEqual(denied, .deny)
         let afterChange = Task { @MainActor in await tools.requestMCPToolApproval(for: mcpReq1, conversationID: convA) }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convA) != nil }
         XCTAssertNotNil(tools.pendingApproval(in: convA))
         tools.cancelApprovals(in: convA)
         _ = await afterChange.value
@@ -471,7 +480,7 @@ final class ChatArchitectureTests: XCTestCase {
         let mcpTaskChangedEndpoint = Task { @MainActor in
             await tools.requestMCPToolApproval(for: changedEndpointReq, conversationID: convA)
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convA) != nil }
         XCTAssertNotNil(tools.pendingApproval(in: convA), "Changed MCP endpointURL must invalidate remembered server approval")
         tools.cancelApprovals(in: convA)
         let changedEndpointRes = await mcpTaskChangedEndpoint.value
@@ -489,7 +498,7 @@ final class ChatArchitectureTests: XCTestCase {
         let mcpTaskOtherServer = Task { @MainActor in
             await tools.requestMCPToolApproval(for: otherServerReq, conversationID: convA)
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convA) != nil }
         XCTAssertNotNil(tools.pendingApproval(in: convA))
         tools.cancelApprovals(in: convA)
         _ = await mcpTaskOtherServer.value
@@ -498,7 +507,7 @@ final class ChatArchitectureTests: XCTestCase {
         let searchTask1 = Task { @MainActor in
             await tools.requestWebpageApproval(for: otherPageURL, conversationID: convB, searchQuery: "swift 6")
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convB) != nil }
         let searchPrompt1 = try XCTUnwrap(tools.pendingApproval(in: convB))
         tools.resolveApproval(id: searchPrompt1.id, decision: .allow, rememberHost: true)
         let searchRes1 = await searchTask1.value
@@ -508,7 +517,7 @@ final class ChatArchitectureTests: XCTestCase {
         let searchTask2 = Task { @MainActor in
             await tools.requestWebpageApproval(for: otherPageURL, conversationID: convB, searchQuery: "swift 6")
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { tools.pendingApproval(in: convB) != nil }
         XCTAssertNotNil(tools.pendingApproval(in: convB), ".webSearch approvals must never be remembered across calls")
         tools.cancelApprovals(in: convB)
         let searchRes2 = await searchTask2.value
@@ -619,7 +628,7 @@ final class ChatArchitectureTests: XCTestCase {
                 conversationID: convID
             )
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitForState { runtime1.tools.pendingApproval(in: convID) != nil }
 
         XCTAssertTrue(runtime1.sessions.isGenerating(in: convID))
         XCTAssertNotNil(runtime1.tools.pendingApproval(in: convID))

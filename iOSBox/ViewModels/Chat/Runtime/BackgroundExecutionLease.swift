@@ -80,10 +80,11 @@ final class BackgroundExecutionLease {
     private func handleExpiration() {
         let handlers = Array(leases.values.map(\.onExpire))
         leases.removeAll()
-        endBackgroundTaskIfNeeded()
-        for handler in handlers {
-            handler()
-        }
+        let expiringID = backgroundTaskID
+        generation = nil
+        backgroundTaskID = .invalid
+        for handler in handlers { handler() }
+        if expiringID != .invalid { endSystemTask(expiringID) }
     }
 
     private func endBackgroundTaskIfNeeded() {

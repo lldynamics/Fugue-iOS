@@ -355,7 +355,7 @@ enum BackupExportBuilder {
                 }
                 var digest = m.synthesisSourceDigest
                 if forExport, let groupID = m.comparisonGroupID, digest != nil {
-                    let groupMessages = messagesByGroupID[groupID] ?? []
+                    let groupMessages = messagesByGroupID[groupID]?.filter { $0.parentMessageID == m.parentMessageID } ?? []
                     if ArenaSynthesis.isCurrent(m, in: groupMessages) {
                         digest = ArenaSynthesis.digest(of: ArenaSynthesis.sources(in: groupMessages, groupID: groupID), errorDescription: diagnostic)
                     }

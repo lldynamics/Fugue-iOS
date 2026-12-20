@@ -32,7 +32,7 @@ enum ArenaSynthesis {
 
     static func isCurrent(_ summary: ChatMessage, in messages: [ChatMessage]) -> Bool {
         guard let gid = summary.comparisonGroupID, let expected = summary.synthesisSourceDigest else { return false }
-        let originals = sources(in: messages, groupID: gid)
+        let originals = sources(in: messages, groupID: gid).filter { $0.parentMessageID == summary.parentMessageID }
         return !originals.isEmpty && !originals.contains(where: \.isStreaming) && digest(of: originals) == expected
     }
 

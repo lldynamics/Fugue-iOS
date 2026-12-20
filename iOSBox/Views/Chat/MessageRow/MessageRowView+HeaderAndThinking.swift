@@ -43,7 +43,7 @@ extension MessageRowView {
             if !references.sources.isEmpty { return references.sources }
             guard message.isSynthesis, let group = message.comparisonGroupID, let conversation = message.conversation else { return [] }
             var sources: [ReadingCitation] = []
-            for candidate in ArenaSynthesis.eligibleSources(in: conversation.messages, groupID: group) {
+            for candidate in ArenaSynthesis.eligibleSources(in: conversation.messages, groupID: group) where candidate.parentMessageID == message.parentMessageID {
                 let info = candidate.assistanceMetadata
                 let refs = ReadingReferences(knowledge: info.knowledgeEvidence, book: info.bookReply,
                                              friend: conversation.activeBookFriend, limits: conversation.readingChapterLimits)
@@ -326,7 +326,7 @@ extension MessageRowView {
         if !references.sources.isEmpty { return references.sources }
         guard message.isSynthesis, let group = message.comparisonGroupID, let conversation = message.conversation else { return [] }
         var sources: [ReadingCitation] = []
-        for candidate in ArenaSynthesis.eligibleSources(in: conversation.messages, groupID: group) {
+        for candidate in ArenaSynthesis.eligibleSources(in: conversation.messages, groupID: group) where candidate.parentMessageID == message.parentMessageID {
             let info = candidate.assistanceMetadata
             let refs = ReadingReferences(knowledge: info.knowledgeEvidence, book: info.bookReply,
                                          friend: conversation.activeBookFriend, limits: conversation.readingChapterLimits)

@@ -81,12 +81,8 @@ final class ConversationSessionStore {
         activeConversationIDs.insert(conversationID)
         session(for: conversationID).phase = .running(token: token)
 
-        let leaseID = backgroundLease.acquire { [weak self] in
-            guard let self, let active = self.activeGenerations[conversationID], active.token == token else { return }
-            try? active.context.save()
-            self.stopGeneration(for: conversationID)
-        }
-
+        // The system can expire the lease synchronously while it is being acquired.
+        let leaseID = UUID()
         let task = Task { @MainActor in
             await operation(token)
         }
@@ -97,6 +93,19 @@ final class ConversationSessionStore {
             leaseID: leaseID,
             onStop: onStop
         )
+        backgroundLease.acquire(id: leaseID) { [weak self] in
+            guard let self, let active = self.activeGenerations[conversationID], active.token == token else { return }
+            if PersistenceController.canCommitUserData(in: active.context) {
+                if let session = self.sessions[conversationID] {
+                    for slot in session.streamingSlots.values {
+                        slot.flushFrame(forceCheckpoint: true)
+                    }
+                }
+                if active.context.hasChanges { try? active.context.save() }
+            }
+            self.stopGeneration(for: conversationID)
+        }
+
         return token
     }
 

@@ -267,6 +267,40 @@ final class ChatRuntimeLifecycleTests: XCTestCase {
         XCTAssertEqual(conversation.messages.first { $0.id == bubbleID }?.parentMessageID, parent.id)
     }
 
+    func testImmediateExpirationStopsTheGenerationBeingRegistered() {
+        var events: [String] = []
+        let lease = BackgroundExecutionLease(beginSystemTask: { _, callback in
+            callback()
+            return .init(rawValue: 43)
+        }, endSystemTask: { _ in events.append("end") })
+        let sessions = ConversationSessionStore(backgroundLease: lease)
+        let chat = UUID()
+        sessions.startGeneration(for: chat, context: context, onStop: { events.append("stop") }) { _ in }
+        XCTAssertEqual(events, ["stop", "end"])
+        XCTAssertEqual(sessions.activeGenerationTask(for: chat)?.isCancelled, true)
+        XCTAssertEqual(lease.activeLeaseCount, 0)
+    }
+
+    func testExpirationFlushesStagedContentAndReasoningBeforeStopAndRelease() throws {
+        var expire: (@Sendable () -> Void)?
+        var events: [String] = []
+        let lease = BackgroundExecutionLease(beginSystemTask: { _, callback in
+            expire = callback
+            return .init(rawValue: 42)
+        }, endSystemTask: { _ in events.append("end") })
+        let sessions = ConversationSessionStore(backgroundLease: lease)
+        let chat = UUID()
+        sessions.startGeneration(for: chat, context: context, onStop: { events.append("stop") }) { _ in }
+        let slot = StreamingSlotState(messageID: UUID(), conversationID: chat, checkpointInterval: .seconds(3600),
+                                      checkpointHandler: { text, reasoning, _ in events.append(text + reasoning) })
+        sessions.registerSlot(slot)
+        slot.appendReasoning("thought")
+        slot.appendContent("answer")
+        try XCTUnwrap(expire)()
+        XCTAssertEqual(events, ["answerthought", "stop", "end"])
+        XCTAssertEqual(slot.checkpointSaveCount, 1)
+    }
+
     func testFailedCheckpointStaysDirtyWithoutAnAlert() {
         var writes = 0
         let slot = StreamingSlotState(messageID: UUID(), conversationID: UUID(),

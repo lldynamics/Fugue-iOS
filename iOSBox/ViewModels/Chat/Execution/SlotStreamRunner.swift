@@ -6,12 +6,9 @@ import FuguePersistence
 struct BookTurn {
     let friend: BookFriend
     let question: String
-    var memberID: UUID? = nil
 
-    @MainActor func matches(_ chat: Conversation, target: ResolvedModelTarget?) -> Bool {
-        guard let memberID else { return chat.activeBookFriend == friend }
-        guard chat.isGroupMode, let member = chat.activeGroupMembers.first(where: { $0.id == memberID }) else { return false }
-        return member.bookFriend.map { SendTargetPlanner.restrictedFriend($0, in: chat) } == friend && member.target.id == target?.id
+    @MainActor func matches(_ chat: Conversation) -> Bool {
+        !chat.isGroupMode && chat.activeBookFriend == friend
     }
 }
 
@@ -142,7 +139,7 @@ final class SlotStreamRunner {
                 tools?.cancelApprovals(in: convID)
             }
         ) { [weak self] token in
-            guard let self else { return }
+            guard let self, self.sessionStore.activeGenerationToken(for: convID) == token else { return }
             var workingHistory = historySnapshot
 
             let firstLabel = slots.first?.candidates.first?.modelDisplayName ?? "AI"
@@ -241,6 +238,7 @@ final class SlotStreamRunner {
                 slotTasks.append(Task { @MainActor in
                     _ = await self.runSlotWithFallback(
                         slot: slotCopy,
+                        generation: token,
                         historySnapshot: finalHistory,
                         conversation: conversation,
                         providers: providers,
@@ -260,6 +258,7 @@ final class SlotStreamRunner {
             }
 
             guard self.sessionStore.activeGenerationToken(for: convID) == token else { return }
+            self.tools.clearToolCallControlState(in: convID)
             for slot in slots { slot.restoreIfEmptyContinuation() }
             let saved = self.mutator.finishTurnLifecycle(
                 conversation: conversation, context: context,
@@ -301,8 +300,9 @@ final class SlotStreamRunner {
         }
     }
 
-    func runSlotWithFallback(
+    private func runSlotWithFallback(
         slot: StreamSlot,
+        generation: UUID,
         historySnapshot: [LLMPromptMessage],
         conversation: Conversation,
         providers: [ProviderConfig],
@@ -311,9 +311,8 @@ final class SlotStreamRunner {
         let message = slot.message
         let messageID = message.id
         let conversationID = conversation.id
-        let generation = sessionStore.activeGenerationToken(for: conversationID)
+        guard sessionStore.activeGenerationToken(for: conversationID) == generation else { return }
         defer {
-            tools.clearToolCallControlState(in: conversationID)
             if sessionStore.activeGenerationToken(for: conversationID) == generation {
                 sessionStore.finishSlot(messageID: messageID, conversationID: conversationID)
             }
@@ -329,7 +328,7 @@ final class SlotStreamRunner {
             do {
                 guard ChatExecutionUtilities.isAlive(message),
                       ChatExecutionUtilities.isAlive(conversation),
-                      turn.matches(conversation, target: slot.candidates.first) else { throw BookImportError.unavailable }
+                      turn.matches(conversation) else { throw BookImportError.unavailable }
                 let book = try BookLibrary.source(for: turn.friend, in: context)
                 let manifest = book.chapterManifest
                 let evidence = try await BookReferenceSearch.shared.reference(
@@ -340,7 +339,7 @@ final class SlotStreamRunner {
                 try Task.checkCancellation()
                 guard ChatExecutionUtilities.isAlive(message),
                       ChatExecutionUtilities.isAlive(conversation),
-                      turn.matches(conversation, target: slot.candidates.first),
+                      turn.matches(conversation),
                       let i = groundedHistory.lastIndex(where: { $0.role == .user }) else { throw BookImportError.unavailable }
                 let original = groundedHistory[i]
                 groundedHistory[i] = LLMPromptMessage(
@@ -576,7 +575,7 @@ final class SlotStreamRunner {
                         }
                     }
                     if let turn = slot.bookTurn {
-                        guard let conversation, ChatExecutionUtilities.isAlive(conversation), turn.matches(conversation, target: target),
+                        guard let conversation, ChatExecutionUtilities.isAlive(conversation), turn.matches(conversation),
                               try BookLibrary.find(turn.friend.bookID, in: context) != nil else { throw BookImportError.unavailable }
                     }
                     if requiresTools {

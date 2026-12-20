@@ -157,7 +157,7 @@ enum ConversationTree {
         let active = activeMessages(in: conversation)
         guard let last = active.last else { return virtualRootID }
         if let gid = last.comparisonGroupID {
-            let group = active.filter { $0.comparisonGroupID == gid }
+            let group = active.filter { $0.comparisonGroupID == gid && $0.parentMessageID == last.parentMessageID }
             return (group.first(where: \.isSelectedInGroup) ?? group.first)?.id
         }
         return last.id
