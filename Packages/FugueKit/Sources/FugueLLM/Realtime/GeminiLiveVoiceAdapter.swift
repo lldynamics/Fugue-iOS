@@ -263,6 +263,13 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             out.append(.setupCompleted)
         }
 
+        // A mixed frame opens the next turn before its usage is attributed. A
+        // usage-only frame still corrects the most recently completed turn.
+        let serverContent = event["serverContent"] as? [String: Any]
+        if let content = serverContent,
+           content["modelTurn"] != nil || content["inputTranscription"] != nil || content["outputTranscription"] != nil {
+            out.append(.geminiTurnActivityStarted)
+        }
         if let usageMeta = event["usageMetadata"] as? [String: Any],
            let meter = Self.parseGeminiMeter(usageMeta, rates: rates) {
             out.append(.geminiUsageUpdated(meter: meter))
@@ -302,15 +309,7 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
             out.append(.toolCallCancelled(callIDs: ids))
         }
 
-        guard let content = event["serverContent"] as? [String: Any] else {
-            return out
-        }
-
-        if content["modelTurn"] != nil
-            || content["inputTranscription"] != nil
-            || content["outputTranscription"] != nil {
-            out.append(.geminiTurnActivityStarted)
-        }
+        guard let content = serverContent else { return out }
 
         if let inputTrans = content["inputTranscription"] as? [String: Any] {
             if let text = inputTrans["text"] as? String, !text.isEmpty {

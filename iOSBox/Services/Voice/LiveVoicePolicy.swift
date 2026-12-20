@@ -11,6 +11,8 @@ struct LiveVoiceLine: Identifiable, Equatable, Sendable {
     var startedAt = Date()
     var interrupted = false
     var isFinal = false
+
+    var isConfirmed: Bool { isFinal && !interrupted }
 }
 
 /// Stateless provider capability and recipient-approval policy for realtime voice sessions.

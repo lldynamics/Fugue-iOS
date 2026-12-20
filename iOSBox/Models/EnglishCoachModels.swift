@@ -263,7 +263,7 @@ struct EnglishDailyLesson: Codable, Identifiable, Equatable, Sendable {
             }
         }
         var turnIDs: [UUID] = [], phrases: [String] = []
-        for turn in roleplayTurns where turn.speaker == .learner {
+        for turn in roleplayTurns where turn.speaker == .learner && turn.interrupted != true {
             turnIDs.append(turn.id)
             phrases.append(contentsOf: turn.usedTargetPhrases)
         }
@@ -392,7 +392,7 @@ struct CoachPracticeSession: Codable, Identifiable, Equatable, Sendable {
     var updatedAt: Date = Date()
 
     var learnerTurnCount: Int {
-        turns.filter { $0.speaker == .learner }.count
+        turns.filter { $0.speaker == .learner && $0.interrupted != true }.count
     }
 
     var displayTitle: String {

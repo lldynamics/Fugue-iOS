@@ -115,7 +115,8 @@ extension EnglishDailyLesson {
         }
         let targets = chunks.map(\.phrase)
         for index in roleplayTurns.indices where roleplayTurns[index].speaker == .learner {
-            roleplayTurns[index].usedTargetPhrases = EnglishLessonPractice.phrases(in: roleplayTurns[index].text, from: targets)
+            roleplayTurns[index].usedTargetPhrases = roleplayTurns[index].interrupted == true ? []
+                : EnglishLessonPractice.phrases(in: roleplayTurns[index].text, from: targets)
         }
         activatedPhrases = practice.usedPhrases
     }
@@ -150,7 +151,7 @@ extension EnglishDailyLesson {
         entry.include(facts)
         entry.newChunks = EnglishLessonPractice.uniquePhrases(entry.newChunks + chunks.map(\.phrase))
         let recasts: [EnglishRecastPair] = roleplayTurns.compactMap { turn in
-            guard turn.speaker == .learner, let recast = turn.nativeRecast, !recast.isEmpty,
+            guard turn.speaker == .learner, turn.interrupted != true, let recast = turn.nativeRecast, !recast.isEmpty,
                   recast.lowercased() != turn.text.lowercased() else { return nil }
             return EnglishRecastPair(id: turn.id, learnerSaid: turn.text, nativeVersion: recast, note: turn.grammarCorrection ?? "")
         }

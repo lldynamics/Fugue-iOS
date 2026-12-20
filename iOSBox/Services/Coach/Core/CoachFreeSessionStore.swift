@@ -74,8 +74,9 @@ final class CoachFreeSessionStore {
             let clean = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { continue }
             let speaker: EnglishRoleplayTurn.Speaker = line.role == .user ? .learner : .tutor
-            let matched = speaker == .learner ? Self.matchedTargets(in: clean, targets: targetStrings) : []
-            let interrupted = line.interrupted ? true : nil
+            let matched = speaker == .learner && line.isConfirmed ? Self.matchedTargets(in: clean, targets: targetStrings) : []
+            if !line.isFinal { session.incompleteTranscript = true }
+            let interrupted = line.isConfirmed ? nil : true
             if let idx = byID[line.id] {
                 session.turns[idx].text = clean
                 session.turns[idx].usedTargetPhrases = matched
@@ -127,7 +128,7 @@ final class CoachFreeSessionStore {
         guard let sIdx = freePracticeSessions.firstIndex(where: { $0.id == sessionID }) else { return false }
         var session = freePracticeSessions[sIdx]
         let map = Dictionary(annotations.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
-        for idx in session.turns.indices where session.turns[idx].speaker == .learner {
+        for idx in session.turns.indices where session.turns[idx].speaker == .learner && session.turns[idx].interrupted != true {
             guard let note = map[session.turns[idx].id] else { continue }
             if let corr = note.grammarCorrection, !corr.isEmpty { session.turns[idx].grammarCorrection = corr }
             if let recast = note.nativeRecast, !recast.isEmpty { session.turns[idx].nativeRecast = recast }

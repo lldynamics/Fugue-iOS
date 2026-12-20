@@ -238,16 +238,16 @@ final class CoachLessonStore {
         for line in eligible {
             let cleanText = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let speaker: EnglishRoleplayTurn.Speaker = line.role == .user ? .learner : .tutor
-            let detected = speaker == .learner ? EnglishLessonPractice.phrases(in: cleanText, from: targets) : []
+            let detected = speaker == .learner && line.isConfirmed ? EnglishLessonPractice.phrases(in: cleanText, from: targets) : []
             if let idx = byID[line.id] {
                 lesson.roleplayTurns[idx].text = cleanText
                 lesson.roleplayTurns[idx].usedTargetPhrases = detected
-                lesson.roleplayTurns[idx].interrupted = line.interrupted ? true : nil
+                lesson.roleplayTurns[idx].interrupted = line.isConfirmed ? nil : true
             } else {
                 byID[line.id] = lesson.roleplayTurns.count
                 lesson.roleplayTurns.append(EnglishRoleplayTurn(
                     id: line.id, speaker: speaker, text: cleanText, usedTargetPhrases: detected,
-                    interrupted: line.interrupted ? true : nil, createdAt: line.startedAt
+                    interrupted: line.isConfirmed ? nil : true, createdAt: line.startedAt
                 ))
             }
         }
@@ -266,7 +266,7 @@ final class CoachLessonStore {
     func applyTurnAnnotations(_ annotations: [RoleplayTurnAnnotation], memoryStore: CoachMemoryStore) -> Bool {
         guard var lesson = activeLesson, !annotations.isEmpty else { return false }
         let map = Dictionary(annotations.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
-        for idx in lesson.roleplayTurns.indices where lesson.roleplayTurns[idx].speaker == .learner {
+        for idx in lesson.roleplayTurns.indices where lesson.roleplayTurns[idx].speaker == .learner && lesson.roleplayTurns[idx].interrupted != true {
             guard let note = map[lesson.roleplayTurns[idx].id] else { continue }
             if let corr = note.grammarCorrection, !corr.isEmpty { lesson.roleplayTurns[idx].grammarCorrection = corr }
             if let recast = note.nativeRecast, !recast.isEmpty { lesson.roleplayTurns[idx].nativeRecast = recast }

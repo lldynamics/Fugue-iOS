@@ -138,7 +138,7 @@ enum CoachTutorPrompts {
         }
         """
 
-        let history: [LLMPromptMessage] = lesson.roleplayTurns.suffix(11).map { turn in
+        let history: [LLMPromptMessage] = lesson.roleplayTurns.filter { $0.interrupted != true }.suffix(11).map { turn in
             LLMPromptMessage(
                 role: turn.speaker == .tutor ? .assistant : .user,
                 content: turn.text
@@ -160,7 +160,7 @@ enum CoachTutorPrompts {
         }
         """
 
-        let turnDigest = lesson.roleplayTurns.map { turn -> String in
+        let turnDigest = lesson.roleplayTurns.filter { $0.interrupted != true }.map { turn -> String in
             let prefix = turn.speaker == .tutor ? "Tutor" : "Learner"
             let fix = turn.nativeRecast.map { " [Recast: \($0)]" } ?? ""
             return "\(prefix): \(turn.text)\(fix)"
@@ -222,8 +222,8 @@ enum CoachTutorPrompts {
         }
         """
 
-        let history: [LLMPromptMessage] = session.turns.suffix(11)
-            .filter { $0.interrupted != true }
+        let history: [LLMPromptMessage] = session.turns.filter { $0.interrupted != true }
+            .suffix(11)
             .map { turn in
                 LLMPromptMessage(
                     role: turn.speaker == .tutor ? .assistant : .user,

@@ -123,7 +123,6 @@ final class VoiceAudioPipeline {
     private var masterStream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
 
     var onSystemInterruption: (@MainActor () -> Void)?
-    var onSystemInterruptionEnded: (@MainActor (_ shouldResume: Bool) -> Void)?
     var onPlaybackGraphWillRebuild: (@MainActor () -> Void)?
     private var engine: AVAudioEngine?
     private var engineObserver: NotificationObserverToken?
@@ -240,12 +239,24 @@ final class VoiceAudioPipeline {
             )
         }
 
-        try buildAudioNodes(
-            voiceProcessing: voiceProcessing,
-            onFirstAudioCaptured: onFirstAudioCaptured,
-            onRouteChanged: onRouteChanged,
-            onFatalError: onFatalError
-        )
+        do {
+            try buildAudioNodes(
+                voiceProcessing: voiceProcessing,
+                onFirstAudioCaptured: onFirstAudioCaptured,
+                onRouteChanged: onRouteChanged,
+                onFatalError: onFatalError
+            )
+        } catch GraphFailure.duplexUnavailable where voiceProcessing {
+            // Wait for the fallback category and route to take effect before reading
+            // the hardware format. The same ownership and cancellation checks apply.
+            fallbackDisabledVoiceProcessingForCurrentRoute = true
+            try await activateSessionAndBuildGraph(
+                voiceProcessing: false,
+                onFirstAudioCaptured: onFirstAudioCaptured,
+                onRouteChanged: onRouteChanged,
+                onFatalError: onFatalError
+            )
+        }
     }
 
     private func refreshRouteFlags(from audio: AVAudioSession, voiceProcessing: Bool) {
@@ -258,6 +269,8 @@ final class VoiceAudioPipeline {
             echoCancelledInputEnabled = false
         }
     }
+
+    private enum GraphFailure: Error { case duplexUnavailable }
 
     private func buildAudioNodes(
         voiceProcessing: Bool,
@@ -276,12 +289,8 @@ final class VoiceAudioPipeline {
                 coaching: isCoachingMode,
                 captureMuted: captureMuted
             )
-            do {
-                try io.start()
-            } catch {
-                try fallbackWithoutVoiceProcessing(onFirstAudioCaptured: onFirstAudioCaptured, onRouteChanged: onRouteChanged, onFatalError: onFatalError)
-                return
-            }
+            do { try io.start() }
+            catch { throw GraphFailure.duplexUnavailable }
             output = io
             emittedCaptureSampleRate = 24_000
             watchdogRate = 24_000
@@ -301,12 +310,7 @@ final class VoiceAudioPipeline {
             }
             if pcmInput == nil {
                 let input = newEngine.inputNode
-                do {
-                    try input.setVoiceProcessingEnabled(voiceProcessing)
-                } catch where voiceProcessing {
-                    try fallbackWithoutVoiceProcessing(onFirstAudioCaptured: onFirstAudioCaptured, onRouteChanged: onRouteChanged, onFatalError: onFatalError)
-                    return
-                }
+                try input.setVoiceProcessingEnabled(false)
                 let hwFormat = input.outputFormat(forBus: 0)
                 guard hwFormat.sampleRate > 0,
                       hwFormat.channelCount > 0,
@@ -362,33 +366,6 @@ final class VoiceAudioPipeline {
                 onFatalError: onFatalError
             )
         }
-    }
-
-    private func fallbackWithoutVoiceProcessing(
-        onFirstAudioCaptured: @escaping @MainActor () async throws -> Void,
-        onRouteChanged: @escaping @MainActor (RouteState) -> Void,
-        onFatalError: @escaping @MainActor (String) -> Void
-    ) throws {
-        isVoiceProcessingEnabled = false
-        fallbackDisabledVoiceProcessingForCurrentRoute = true
-        suppressRouteRebuildUntil = ContinuousClock.now + .milliseconds(500)
-        if pcmInput == nil, let token = audioSessionToken {
-            let audio = AVAudioSession.sharedInstance()
-            VoiceAudioSession.shared.activate(owner: token, perform: {
-                try audio.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-                if #available(iOS 18.2, *), audio.isEchoCancelledInputAvailable {
-                    try? audio.setPrefersEchoCancelledInput(true)
-                }
-            }, completion: { _ in })
-        }
-        refreshRouteFlags(from: .sharedInstance(), voiceProcessing: false)
-        onRouteChanged(RouteState(builtInSpeakerActive: builtInSpeakerActive, echoCancelled: echoCancelledInputEnabled))
-        try buildAudioNodes(
-            voiceProcessing: false,
-            onFirstAudioCaptured: onFirstAudioCaptured,
-            onRouteChanged: onRouteChanged,
-            onFatalError: onFatalError
-        )
     }
 
     private func startWatchdog(
@@ -476,16 +453,12 @@ final class VoiceAudioPipeline {
                 queue: .main
             ) { [weak self] note in
                 let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 Task { @MainActor [weak self] in
                     guard let self, self.audioSessionToken != nil else { return }
                     switch raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) {
                     case .began:
                         if let onSystemInterruption = self.onSystemInterruption { onSystemInterruption() }
                         else { onFatalError(String(localized: "通话被系统音频中断。")) }
-                    case .ended:
-                        let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
-                        self.onSystemInterruptionEnded?(shouldResume)
                     default:
                         break
                     }

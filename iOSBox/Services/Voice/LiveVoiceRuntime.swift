@@ -558,11 +558,7 @@ final class LiveVoiceRuntime {
             guard let self, self.state.phase.generation == id else { return }
             self.pauseForInterruption()
         }
-        pipeline.onSystemInterruptionEnded = { [weak self] shouldResume in
-            guard let self, shouldResume, case .paused = self.state.phase,
-                  UIApplication.shared.applicationState == .active else { return }
-            self.resumePausedCall(delay: .milliseconds(300))
-        }
+        // A system interruption releases the microphone. Only the visible resume control can reclaim it.
         // The old graph is about to drop queued audio and restart its frame clock.
         // Measure the heard prefix before teardown and detach the old playback item.
         pipeline.onPlaybackGraphWillRebuild = { [weak self] in
@@ -625,7 +621,7 @@ final class LiveVoiceRuntime {
         guard case .connecting(let id) = state.phase, !state.isFinishing else { return }
         recoveryTask?.cancel()
         recoveryTask = nil
-        reconnectAttempts = 0
+        // The two automatic attempts belong to the entire call, even after a brief reconnection.
         state.phase = .active(generation: id)
         state.resumeClock()
         if state.connectedAt == nil { state.connectedAt = Date() }

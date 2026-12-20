@@ -9,6 +9,32 @@ final class EnglishCoachRetentionTests: XCTestCase {
                       providers: [], presets: [], conversations: [], englishCoach: try store.snapshotForBackup())
     }
 
+    func testUnconfirmedTurnsAreVisibleButNeverReplayedOrScoredAfterHangup() throws {
+        let runtime = CoachRuntime(fileURL: nil)
+        let session = CoachPracticeSession(profile: PracticeProfile())
+        try runtime.mergeImported(.init(freePracticeSessions: [session]))
+        runtime.loadSampleStarterLesson()
+        let line = LiveVoiceLine(role: .user, text: "unfinished hit a slight snag", isFinal: false)
+        let reply = LiveVoiceLine(role: .assistant, text: "unfinished tutor", isFinal: false)
+        runtime.syncRealtimeLinesToFreeSession(sessionID: session.id, lines: [line, reply], ending: true)
+        runtime.syncRealtimeLinesToActiveLesson([line, reply], ending: true)
+        let free = try XCTUnwrap(runtime.freeSession(id: session.id))
+        let lesson = try XCTUnwrap(runtime.activeLesson)
+        XCTAssertEqual(free.turns.count, 2)
+        XCTAssertTrue(free.turns.allSatisfy { $0.interrupted == true })
+        XCTAssertTrue(free.incompleteTranscript)
+        XCTAssertEqual(free.learnerTurnCount, 0)
+        XCTAssertEqual(lesson.learnerTurnCount, 0)
+        XCTAssertTrue(lesson.activatedPhrases.isEmpty)
+        XCTAssertEqual(lesson.roleplayTurns.filter { $0.interrupted == true }.count, 2)
+        let prompt = CoachTutorPrompts.roleplayReplyPrompts(lesson: lesson, profile: runtime.profile, memory: runtime.memory)
+        XCTAssertFalse(prompt.messages.contains { $0.content.contains("unfinished") })
+        XCTAssertFalse(CoachTutorPrompts.journalSummaryPrompts(lesson: lesson, memory: runtime.memory).user.contains("unfinished"))
+        let next = CoachTutorPrompts.realtimeRoleplayInstructions(isDailyLesson: false, activeLesson: nil, freeSession: free,
+            profile: runtime.profile, memory: runtime.memory, sharedTurns: free.turns)
+        XCTAssertTrue(next.history.isEmpty)
+    }
+
     func testQueuedVoiceCheckpointsFlushLatestTranscriptBeforeReload() throws {
         let url = try TestStoreDirectory.make().appendingPathComponent("voice.json")
         let runtime = CoachRuntime(fileURL: url)

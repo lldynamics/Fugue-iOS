@@ -1010,6 +1010,18 @@ extension LanguagePracticeTests {
             ]
         ])
         try await eventually { voice.transcript.lines.count == 2 && voice.transcript.lines.allSatisfy(\.isFinal) }
+        let firstRecords = try context.fetch(FetchDescriptor<RequestRecord>()).filter { $0.modelID == "gemini-3.8-live" }
+        XCTAssertEqual(firstRecords.count, 1)
+        XCTAssertEqual(firstRecords.first?.practiceMeter?.audioInput, 60)
+        try socket.deliver([
+            "serverContent": [
+                "inputTranscription": ["text": "And the queue?"],
+                "outputTranscription": ["text": "One job at a time."],
+                "turnComplete": true
+            ],
+            "usageMetadata": ["promptTokenCount": 135, "responseTokenCount": 25]
+        ])
+        try await eventually { voice.transcript.lines.count == 4 && voice.transcript.lines.allSatisfy(\.isFinal) }
         await voice.finishWithTranscript()
         try writer.save(voice.transcript.lines, ending: true)
 
@@ -1017,12 +1029,15 @@ extension LanguagePracticeTests {
         XCTAssertEqual(active.map(\.content), [
             "Let's discuss Swift concurrency.",
             "Actors isolate state.",
-            "Exactly right!"
+            "Exactly right!",
+            "And the queue?",
+            "One job at a time."
         ])
         let geminiRecords = try context.fetch(FetchDescriptor<RequestRecord>()).filter { $0.modelID == "gemini-3.8-live" }
-        XCTAssertEqual(geminiRecords.count, 1)
-        XCTAssertEqual(geminiRecords.first?.status, .succeeded)
-        XCTAssertEqual(geminiRecords.first?.practiceMeter?.audioInput, 60)
+        XCTAssertEqual(geminiRecords.count, 2)
+        XCTAssertEqual(geminiRecords.compactMap(\.promptTokens).sorted(), [80, 135])
+        XCTAssertTrue(geminiRecords.allSatisfy { $0.status == .succeeded })
+        XCTAssertEqual(geminiRecords.first { $0.promptTokens == 80 }?.practiceMeter?.audioInput, 60)
     }
 }
 
@@ -1044,7 +1059,7 @@ extension LanguagePracticeTests {
             AppCompliance.setAcceptedAIDisclosure(oldConsent)
         }
 
-        let sockets = (0..<5).map { _ in PracticeSocketFixture() }
+        let sockets = (0..<7).map { _ in PracticeSocketFixture() }
         var socketCount = 0
         let mic = AsyncStream<Data>.makeStream()
         let voice = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in
@@ -1121,5 +1136,17 @@ extension LanguagePracticeTests {
         XCTAssertTrue(voice.state.muted)
         XCTAssertEqual(voice.transcript.lines.count, 4)
         XCTAssertFalse(sockets[4].events.contains { $0["realtimeInput"] != nil })
+
+        // A brief successful handshake does not grant an unlimited budget of reconnects.
+        sockets[4].loseConnection()
+        try await eventually { socketCount == 6 }
+        try sockets[5].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { voice.state.isReadyForSpeech }
+        sockets[5].loseConnection()
+        try await eventually { !voice.state.isRunning || socketCount > 6 }
+        XCTAssertEqual(socketCount, 6)
+        XCTAssertFalse(voice.state.isRunning)
+        XCTAssertNotNil(voice.state.lastFailure)
+        XCTAssertEqual(voice.transcript.lines.count, 4)
     }
 }
