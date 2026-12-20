@@ -68,6 +68,7 @@ extension ChatDetailView {
                 }
             },
             onSend: { handleSend() },
+            onReview: { handleSend(forceReview: true) },
             onStop: { chat.stop(for: conversation.id) }
         )
         .task(id: workspaceNavigation?.draftToFocus) {
@@ -83,9 +84,11 @@ extension ChatDetailView {
     var writingWorkspace: some View {
         let hasDraft = draft.hasContent
         return GeometryReader { geometry in
+            // Measure outside the scroll view so the docked keyboard reduces the available height.
+            let compactEditor = geometry.size.height < 420 && geometry.size.width >= 480
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.lg) {
-                    if !hasDraft {
+                    if !hasDraft && !(compactEditor && inputFocused) {
                         HStack(spacing: DS.Spacing.md) {
                             FugueSealMark(character: "夜", size: 42, theme: theme)
                             VStack(alignment: .leading, spacing: 3) {
@@ -101,6 +104,7 @@ extension ChatDetailView {
                     }
 
                     composer(writingFirst: true)
+                        .environment(\.compactWritingEditor, compactEditor)
                     if hasDraft, !inputFocused, let landingHeader {
                         landingHeader
                     }
@@ -421,19 +425,6 @@ extension ChatDetailView {
                 _ = sheetHandoff.handleDismiss()
             }
             saveDraft()
-        }
-        .confirmationDialog("重新生成回答？", isPresented: Binding(
-            get: { pendingSearchRetry != nil }, set: { if !$0 { pendingSearchRetry = nil } }
-        ), titleVisibility: .visible) {
-            if let pending = pendingSearchRetry {
-                Button("仅重新生成") {
-                    pendingSearchRetry = nil
-                    retry(pending.message, override: pending.target, acknowledgedSearch: true)
-                }
-            }
-            Button("取消", role: .cancel) { pendingSearchRetry = nil }
-        } message: {
-            Text("不会重复上次手动搜索或网页读取，也不会带上那次检索结果。需要最新来源时，请取消并在输入框重新发起搜索。现有工具和模型联网仍按请求授权处理。")
         }
         .confirmationDialog("清空整个对话？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空全部分支", role: .destructive) { Task { await clearAllMessages() } }

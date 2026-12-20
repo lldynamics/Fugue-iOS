@@ -61,6 +61,7 @@ struct ChatComposerHost: View {
     @Binding var phoneEntry: PhoneComposeEntry?
     let onInsertContextDivider: () -> Void
     let onSend: () -> Void
+    let onReview: () -> Void
     let onStop: () -> Void
 
     private var routedTarget: ResolvedModelTarget? {
@@ -98,6 +99,7 @@ struct ChatComposerHost: View {
             phoneEntry: $phoneEntry,
             onInsertContextDivider: onInsertContextDivider,
             onSend: onSend,
+            onReview: onReview,
             onStop: onStop
         )
     }

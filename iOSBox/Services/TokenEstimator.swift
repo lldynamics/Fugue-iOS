@@ -187,7 +187,8 @@ enum TokenEstimator {
         selectedMemoryIDs: Set<UUID>? = nil,
         quotedMaterials: [ChatMaterial]? = nil,
         historySelection: TurnHistorySelection? = nil,
-        retryReplyID: UUID? = nil
+        retryReplyID: UUID? = nil,
+        review: TurnReviewPrompt? = nil
     ) -> Estimate {
         let effectiveTarget = target ?? (conversation.isGroupMode ? conversation.activeGroupMembers.first?.target : nil)
             ?? conversation.primaryTarget
@@ -221,7 +222,7 @@ enum TokenEstimator {
            conversation.contextMessageLimit > 0,
            !conversation.isGroupMode,
            let summary = RollingContextSummaryStore.shared.summary(for: conversation.id) {
-            let active = TurnRetry.prior(in: conversation, replyID: retryReplyID)
+            let active = review?.prior ?? TurnRetry.prior(in: conversation, replyID: retryReplyID)
             let dividerID = active.last(where: { $0.assistanceMetadata.isContextDivider })?.id
             let dropped = RollingContextSummaryStore.droppedMessages(
                 from: PromptAssembler.eligiblePromptContext(active),
@@ -238,6 +239,19 @@ enum TokenEstimator {
            mem.count > 0 {
             memoryTokens = estimateTokens(for: mem.text)
             tokens += memoryTokens
+        }
+        if let review {
+            for tool in review.tools {
+                tokens += estimateTokens(for: tool.name + " " + tool.description + " " + tool.parametersSchemaJSON)
+            }
+            let history = review.messages.reduce(0) { sum, message in
+                sum + estimateTokens(for: message.content, attachments: message.attachments,
+                                     api: api, role: message.role, estimateStoredDocumentText: true) + 4
+            }
+            var estimate = pricedEstimate(tokens: tokens + history, target: effectiveTarget, providers: providers)
+            estimate.history = history
+            estimate.memory = memoryTokens
+            return estimate
         }
         if !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools {
             let hasTavilyKey = hasTavilySearchKey()

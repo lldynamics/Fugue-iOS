@@ -82,6 +82,41 @@ final class ModelRecommendationTests: XCTestCase {
         XCTAssertNil(ModelRecommendation.cost(spec, currency: "USD", input: 10, output: 5))
     }
 
+    func testSelectedMemoriesRecomputeInputAndBudgetAgainstTheSamePrompt() throws {
+        let db = try ModelContainer(for: Schema(versionedSchema: CurrentSchema.self),
+                                    configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let chat = Conversation()
+        chat.assistanceSettings.usePersonalMemory = true
+        db.mainContext.insert(chat)
+        var spec = ModelSpec(id: "priced")
+        spec.priceCurrency = "USD"
+        spec.inputPricePerMillion = 20
+        spec.outputPricePerMillion = 2
+        let provider = account([spec])
+        let target = provider.makeTarget(for: spec)
+        chat.primaryTarget = target
+        let memories = (0..<60).map { PersonalMemory(content: String(repeating: "record \($0) ", count: 80)) }
+        for memory in memories { db.mainContext.insert(memory) }
+        try db.mainContext.save()
+        func estimate(_ selected: Set<UUID>) -> TokenEstimator.Estimate {
+            TokenEstimator.estimateUpcomingInput(conversation: chat, providers: [provider], draftText: "record",
+                attachments: [], quotedText: nil, target: target, selectedMemoryIDs: selected)
+        }
+        let some = estimate(Set(memories.prefix(4).map(\.id)))
+        let all = estimate(Set(memories.map(\.id)))
+        let none = estimate([])
+        XCTAssertGreaterThan(all.memory, some.memory)
+        XCTAssertEqual(none.memory, 0)
+        let output = chat.maxOutputTokens > 0 ? chat.maxOutputTokens : 1000
+        let limit = try XCTUnwrap(ModelRecommendation.cost(spec, currency: "USD", input: some.inputTokens + 5, output: output))
+        let review = TurnCostReview(targets: [target], providers: [provider], conversation: chat,
+                                    turnBudget: .init(currency: "USD", amount: limit), context: db.mainContext)
+        XCTAssertNil(review.evaluate([some]).spendingNotice)
+        XCTAssertNotNil(review.evaluate([all]).spendingNotice)
+        XCTAssertNil(review.evaluate([none]).spendingNotice)
+        XCTAssertEqual(review.evaluate([all]).inputs.first?.tokens, all.inputTokens)
+    }
+
     func testEstimatesUseCandidateProtocolMultipleReferencesAndCurrentHistoryChoice() throws {
         let db = try ModelContainer(for: Schema(versionedSchema: CurrentSchema.self),
                                     configurations: ModelConfiguration(isStoredInMemoryOnly: true))

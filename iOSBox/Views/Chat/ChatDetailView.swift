@@ -74,7 +74,6 @@ struct ChatDetailView: View {
     @State var pendingSheetDismissAction: (() -> Void)?
     @State var pendingReaderCoverDismissAction: (() -> Void)?
     @State var infoAlert: ChatAlertItem?
-    @State var pendingSearchRetry: (message: ChatMessage, target: ResolvedModelTarget?)?
     @State var modelDirectory = ChatModelDirectory()
     @State var showRenameAlert = false
     @State var showLinkFriendAlert = false

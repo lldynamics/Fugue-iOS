@@ -96,10 +96,6 @@ extension ChatDetailView {
         else { presentSheet(.modelSetup) }
     }
 
-    private var usesSingleChatTools: Bool {
-        !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
-    }
-
     private func automaticPlan(for answerTargets: [ResolvedModelTarget], omitMemory: Bool, includeAutoTitle: Bool = false, includePersonalMemory: Bool = false) -> AutomaticAIRecipientPlan {
         SendTargetPlanner.automaticAIRecipientPlan(
             in: conversation,
@@ -112,20 +108,26 @@ extension ChatDetailView {
         )
     }
 
-    private func authorizeReplyAction(for message: ChatMessage, target: ResolvedModelTarget, tools: Bool = false,
-                                      action: @escaping (AutomaticAIRecipientPlan) -> Void) {
-        let backups = SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers)
+    private func authorizeReplyAction(for message: ChatMessage, target: ResolvedModelTarget, continuing: Bool,
+                                      action: @escaping (GenerationOptions) -> Void) {
+        let prompt: TurnReviewPrompt
+        do { prompt = try .reply(message, continuing: continuing, in: conversation) }
+        catch { presentHistoryError(error.localizedDescription); return }
+        let requiresVision = PromptAssembler.originalQuestion(for: message, in: activeMessages)?.attachments.contains { $0.kind == .image } == true
+        guard !requiresVision || target.supportsVision else { sendBlockedReason = .noAvailableModel; return }
+        let backups = SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers, requiresVision: requiresVision)
         let targets = [target] + backups
         let plan = automaticReplyPlan(message, answerTargets: targets)
-        authorize(targets, tools: tools, automaticPlan: plan, isCurrent: {
-            SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers) == backups &&
+        reviewTurn(prompt, answers: targets, automaticPlan: plan,
+                   previousSearch: !continuing && message.assistanceMetadata.requiresManualSearchRetryNotice, isCurrent: {
+            AssistancePolicy.resolve(target, providers: providers) == target &&
+                (!continuing || SendTargetPlanner.replyTarget(message, in: conversation, providers: providers) == target) &&
+                SendTargetPlanner.replyFallbacks(for: message, after: target, in: conversation, providers: providers, requiresVision: requiresVision) == backups &&
                 automaticReplyPlan(message, answerTargets: targets) == plan
-        }) {
-            action(plan)
-        }
+        }) { options, _ in action(options) }
     }
 
-    func handleSend(showReview: Bool = true) {
+    func handleSend(forceReview: Bool = false) {
         guard draft.canSend, sendReview == nil, reviewedSend == nil else { return }
         activateLandingDraft()
         do { try AttachmentProcessor.validate(draft.attachments) }
@@ -160,192 +162,35 @@ extension ChatDetailView {
             return
         }
         guard plan.candidates.contains(where: { $0.contains(where: isReady) }) else { beginModelSetup(); return }
-        let targets = disclosureTargets(for: plan)
-        let requestOptionsSnapshot = options
-        let automaticPlan = self.automaticPlan(
-            for: plan.candidates.flatMap { $0 }.filter(isReady),
-            omitMemory: options.omitMemory,
-            includeAutoTitle: titleDisclosureTarget(for: plan) != nil,
-            includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        )
-        let usesTools = usesSingleChatTools
-        let usesSearch = options.searchQuery != nil || (usesTools && WebSearchClient.isConfigured)
-        let searchConfigured = WebSearchClient.isConfigured(engine: readsPage ? .tavily : nil)
-        let searchDestination = WebSearchClient.manualDestination(query: manualQuery)
-        let pageModeSnapshot = requestOptions.readsProviderPage
-        let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
-        let recipientSnapshot = recipientIdentities(for: targets)
-        let settingsSnapshot = conversation.assistanceSettingsData
-        func reviewMemories() -> [ChatSendReview.MemoryItem] {
-            guard !options.omitMemory, conversation.assistanceSettings.usePersonalMemory else { return [] }
-            let scope = conversation.assistanceSettings.scopedMemoryIDs
-            guard let memories = try? PersonalMemory.entries(in: modelContext, allowedIDs: scope) else { return [] }
-            let selected = options.selectedMemoryIDs ?? Set(PersonalMemory.suggested(memories, allowedIDs: scope, topic: text).map(\.id))
-            return memories.map { .init(id: $0.id, content: $0.content, included: selected.contains($0.id)) }
+        if let replyID = options.retryReplyID, TurnRetry.question(in: activeMessages, replyID: replyID) == nil {
+            requestOptions.retryReplyID = nil
+            sendBlockedReason = .originalQuestionUnavailable
+            return
         }
-        let memorySnapshot = reviewMemories()
-        let reviewedBudget = requestOptions.budget
-        let isCurrent = {
+        let prompt: TurnReviewPrompt
+        do { prompt = try .draft(text: text, attachments: attachments, options: options, in: conversation) }
+        catch { presentHistoryError(error.localizedDescription); return }
+        let targets = plan.candidates.flatMap { $0 }
+        let title = titleDisclosureTarget(for: plan)
+        let reviewedOptions = options
+        let pageMode = requestOptions.readsProviderPage
+        func currentPlan() -> AutomaticAIRecipientPlan {
+            automaticPlan(for: targets.filter(isReady), omitMemory: reviewedOptions.omitMemory,
+                          includeAutoTitle: title != nil,
+                          includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        let automatic = currentPlan()
+        reviewTurn(prompt, answers: targets, title: title, automaticPlan: automatic,
+                   force: forceReview, route: plan.routeNotice, isCurrent: {
             var latestOptions = requestOptions.forSend(in: conversation, quote: draft.quotedText, quoteOrigin: draft.quoteOrigin, materials: draft.quotedMaterials)
             latestOptions.pickedMentions = draft.pickedMentions
-            guard requestOptionsSnapshot == latestOptions, reviewedBudget == requestOptions.budget,
-                  text == draft.text, attachments == draft.attachments,
-                  settingsSnapshot == conversation.assistanceSettingsData,
-                  memorySnapshot == reviewMemories(),
-                  recipientSnapshot == recipientIdentities(for: targets),
-                  reviewedTurns == ConversationTree.reviewSnapshot(in: conversation),
-                  requestOptions.readsProviderPage == pageModeSnapshot,
-                  !usesSearch || WebSearchClient.isConfigured(engine: readsPage ? .tavily : nil) == searchConfigured,
-                  !usesSearch || WebSearchClient.manualDestination(query: latestOptions.searchQuery) == searchDestination,
-                  usesTools == usesSingleChatTools,
+            guard reviewedOptions == latestOptions, text == draft.text, attachments == draft.attachments,
+                  requestOptions.readsProviderPage == pageMode,
                   let latest = SendTargetPlanner.sendTargets(text: text, attachments: attachments, in: conversation,
-                                                             providers: providers, override: options.overrideTarget) else { return false }
-            let currentAutomaticPlan = self.automaticPlan(
-                for: latest.candidates.flatMap { $0 }.filter(isReady),
-                omitMemory: options.omitMemory,
-                includeAutoTitle: titleDisclosureTarget(for: latest) != nil,
-                includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            )
-            return automaticPlan == currentAutomaticPlan && disclosureTargets(for: latest) == targets
-        }
-        let proceed: (Set<UUID>?) -> Void = { selected in
-            guard isCurrent() else {
-                infoAlert = ChatAlertItem(title: String(localized: "暂时无法发送"),
-                                          message: AppCompliance.RequestChanged().localizedDescription)
-                return
-            }
-            var approved = options
-            approved.selectedMemoryIDs = selected ?? options.selectedMemoryIDs
-            approved.automaticAIPlan = automaticPlan
-            approved.approvedSearchDestination = searchDestination
-            approved.searchDestinationWasReviewed = usesSearch
-            authorize(targets, search: usesSearch, tools: usesTools, automaticPlan: automaticPlan,
-                      pageReader: readsPage ? searchDestination : nil, isCurrent: isCurrent) {
-                sendDraft(approved)
-            }
-        }
-        if showReview, let review = makeSendReview(plan: plan, options: options, memories: memorySnapshot,
-                                                 searchConfigured: searchConfigured, automaticPlan: automaticPlan, proceed: proceed) {
-            inputFocused = false
-            sendReview = review
-        } else {
-            proceed(nil)
-        }
-    }
-
-    func makeSendReview(plan: SendTargetPlanner.SendTargets, options: GenerationOptions, memories: [ChatSendReview.MemoryItem],
-                                searchConfigured: Bool,
-                                automaticPlan: AutomaticAIRecipientPlan,
-                                proceed: @escaping (Set<UUID>?) -> Void) -> ChatSendReview? {
-        var knowledgeIDs = Set(options.omitKnowledge ? [] : conversation.assistanceSettings.knowledgeVolumeIDs)
-        if let friend = conversation.activeBookFriend { knowledgeIDs.insert(friend.bookID) }
-        let knowledgeCount = knowledgeIDs.count
-        let nativeSearch = !conversation.isGroupMode && conversation.assistanceSettings.enableNativeGrounding
-        let canSearchWithTools = searchConfigured && usesSingleChatTools
-        let spendingNotice = budgetWarning(for: plan.candidates.flatMap { $0 }, options: options)
-        guard spendingNotice != nil || canSearchWithTools || memories.contains(where: \.included) || knowledgeCount > 0 ||
-                !draft.attachments.isEmpty || options.searchQuery != nil || nativeSearch else { return nil }
-
-        let title = titleDisclosureTarget(for: plan).map { recipients(for: [$0])[0] }
-        let externalSearch = canSearchWithTools || (searchConfigured && options.searchQuery != nil)
-        var searchRecipients: [String] = []
-        if externalSearch {
-            if let destination = WebSearchClient.manualDestination(query: options.searchQuery) {
-                searchRecipients.append(destination.displayName)
-            }
-        } else if options.searchQuery != nil {
-            searchRecipients.append(String(localized: "未配置外部搜索服务"))
-        }
-        if nativeSearch {
-            searchRecipients.append(String(localized: "回答模型的原生联网"))
-        }
-
-        var seen = Set<String>()
-        let answerRecipients = recipients(for: plan.candidates.flatMap { $0 }.filter(isReady)).filter { seen.insert($0).inserted }
-        return ChatSendReview(answerRecipients: answerRecipients, titleRecipient: title, attachmentCount: draft.attachments.count,
-                              knowledgeCount: knowledgeCount,
-                              searchRecipient: searchRecipients.isEmpty ? nil : searchRecipients.joined(separator: " · "),
-                              searchQuery: options.searchQuery, requestCount: nil, estimateSelection: nil,
-                              adjustModels: {
-                                  reviewedSend = { presentSheet(.model) }
-                                  sendReview = nil
-                              }, spendingNotice: spendingNotice, memories: memories, automaticRecipients: automaticPlan.disclosures, send: proceed)
-    }
-
-    private func budgetWarning(for targets: [ResolvedModelTarget], options: GenerationOptions) -> String? {
-        let project = conversation.assistanceSettings.project
-        var limits: [(TurnBudget, Double, String)] = []
-        if let budget = requestOptions.budget {
-            limits.append((budget, 0, String(localized: "本次预算（可选）")))
-        }
-        if let project, let limit = project.spendingLimit, limit > 0 {
-            let currency = project.currency ?? "CNY"
-            do {
-                let members = try modelContext.fetch(FetchDescriptor<Conversation>()).filter {
-                    $0.assistanceSettings.project?.id == project.id
-                }.map(\.id)
-                let records = try modelContext.fetch(FetchDescriptor<RequestRecord>(predicate: #Predicate { members.contains($0.conversationID) }))
-                let known = RequestLedger.costs(records)[currency] ?? 0
-                let incomplete = records.contains { $0.estimatedCost == nil || $0.currency != currency }
-                limits.append((TurnBudget(currency: currency, amount: limit), incomplete ? .nan : known, String(localized: "项目预算")))
-            } catch { return String(localized: "费用未知") }
-        }
-        guard !limits.isEmpty else { return nil }
-        let models = TaskModel.options(providers)
-        let estimates = targets.map { target in
-            TokenEstimator.estimateUpcomingInput(conversation: conversation, providers: providers,
-                draftText: draft.text, attachments: draft.attachments, quotedText: draft.quotedText,
-                target: target, omitMemory: options.omitMemory, omitKnowledge: options.omitKnowledge,
-                selectedMemoryIDs: options.selectedMemoryIDs, quotedMaterials: draft.quotedMaterials,
-                historySelection: options.historySelection, retryReplyID: options.retryReplyID).inputTokens
-        }
-        var warnings = [String]()
-        for (budget, spent, name) in limits {
-            let costs = zip(targets, estimates).compactMap { target, count -> Double? in
-                guard let model = models.first(where: { $0.provider.id == target.providerID && $0.spec.id == target.modelID }) else { return nil }
-                return ModelRecommendation.cost(model.spec, currency: budget.currency, input: count,
-                                                output: conversation.maxOutputTokens > 0 ? conversation.maxOutputTokens : 1000)
-            }
-            let amount = costs.count == targets.count && !costs.isEmpty ? costs.reduce(0, +) : nil
-            if budget.needsConfirmation(estimate: amount, spent: spent) {
-                let estimate = amount.flatMap { spent.isFinite ? RequestLedger.costText($0 + spent, currency: budget.currency) : nil }
-                warnings.append(name + " · " + (estimate ?? String(localized: "费用未知")) + " / " +
-                                RequestLedger.costText(budget.amount, currency: budget.currency))
-            }
-        }
-        guard !warnings.isEmpty else { return nil }
-        return warnings.joined(separator: "\n") + "\n" + String(localized: "含备用模型估算。可减少历史或附件后重试，实际费用可能更高。")
-    }
-
-    func reviewBudgetNotice() -> ([TokenEstimator.Estimate]) -> String? {
-        guard preferences.monthlyBudgetLimit > 0,
-              let month = Calendar.current.dateInterval(of: .month, for: Date()) else { return { _ in nil } }
-        let start = month.start, end = month.end
-        let currency = preferences.monthlyBudgetCurrency
-        let descriptor = FetchDescriptor<RequestRecord>(predicate: #Predicate { $0.startedAt >= start && $0.startedAt < end })
-        guard let records = try? modelContext.fetch(descriptor) else { return { _ in String(localized: "本月预算数据暂不可用。") } }
-        let totals = RequestLedger.costs(records.filter { $0.kind != .webSearch })
-        let spent = totals[currency] ?? 0
-        let budgetLimit = preferences.monthlyBudgetLimit
-        let alertRatio = preferences.monthlyBudgetAlertRatio
-        return { estimates in
-            let knownInput = estimates.compactMap(\.cost).filter { $0.currency == currency }.reduce(0) { $0 + $1.amount }
-            let projected = MonthlyBudgetEvaluator.evaluate(spentByCurrency: [currency: spent + knownInput],
-                limit: budgetLimit, currency: currency, alertRatio: alertRatio)
-            let current = RequestLedger.costText(spent, currency: currency)
-            let limit = RequestLedger.costText(projected.limit, currency: currency)
-            let estimate = RequestLedger.costText(knownInput, currency: currency)
-            var notice = String(localized: "本月已知费用 \(current) / \(limit)，本次已知同币种输入约 \(estimate)。")
-            if projected.level == .exceeded { notice += " " + String(localized: "已达或预计达到预算上限。") }
-            else if projected.level == .warning { notice += " " + String(localized: "已达或预计达到预算预警线。") }
-            return notice
-        }
-    }
-
-    func disclosureTargets(for plan: SendTargetPlanner.SendTargets) -> [ResolvedModelTarget] {
-        var targets = plan.candidates.flatMap { $0 }
-        if let title = titleDisclosureTarget(for: plan) { targets.append(title) }
-        return targets
+                                                             providers: providers, override: reviewedOptions.overrideTarget) else { return false }
+            return latest.candidates == plan.candidates && titleDisclosureTarget(for: latest) == title &&
+                latest.routeNotice == plan.routeNotice && automatic == currentPlan()
+        }) { approved, _ in sendDraft(approved) }
     }
 
     func titleDisclosureTarget(for plan: SendTargetPlanner.SendTargets) -> ResolvedModelTarget? {
@@ -371,7 +216,7 @@ extension ChatDetailView {
                         isCurrent: { reviewedTurns == ConversationTree.reviewSnapshot(in: conversation) && recipientIdentities(for: targets) == identities && recipients(for: targets) == modelRecipients && isCurrent() }, send: send)
     }
 
-    private func recipientIdentities(for targets: [ResolvedModelTarget]) -> [[String]] {
+    func recipientIdentities(for targets: [ResolvedModelTarget]) -> [[String]] {
         targets.map { target in
             guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }) else { return [] }
             return [target.id, AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider)]
@@ -386,25 +231,30 @@ extension ChatDetailView {
         }
     }
 
-    func retry(_ message: ChatMessage, override: ResolvedModelTarget? = nil, acknowledgedSearch: Bool = false) {
-        if message.assistanceMetadata.requiresManualSearchRetryNotice && !acknowledgedSearch {
-            pendingSearchRetry = (message, override)
-            return
-        }
+    func retry(_ message: ChatMessage, override: ResolvedModelTarget? = nil) {
+        guard validateOriginalQuestion(for: message) else { return }
         let requested = override ?? SendTargetPlanner.replyTarget(message, in: conversation, providers: providers)
         guard let requested, let target = AssistancePolicy.resolve(requested, providers: providers) else {
             sendBlockedReason = .noAvailableModel
             return
         }
-        let isGroupMsg = message.assistanceMetadata.groupMemberID != nil || conversation.isGroupMode
-        let usesTools = message.comparisonGroupID == nil && !isGroupMsg && !message.isSynthesis && conversation.assistanceSettings.enableAgentTools
-        authorizeReplyAction(for: message, target: target, tools: usesTools) { plan in
+        authorizeReplyAction(for: message, target: target, continuing: false) { options in
             chat.turns.regenerate(assistantMessage: message, overrideTarget: target, in: conversation, providers: providers,
-                                  context: modelContext, automaticAIPlan: plan)
+                                  context: modelContext, automaticAIPlan: options.automaticAIPlan,
+                                  reviewedMemoryIDs: options.selectedMemoryIDs)
         }
     }
 
+    private func validateOriginalQuestion(for message: ChatMessage) -> Bool {
+        guard PromptAssembler.originalQuestion(for: message, in: activeMessages) != nil else {
+            presentHistoryError(String(localized: "原问题已移除或不在上下文中。请先恢复原问题，或重新提问。"))
+            return false
+        }
+        return true
+    }
+
     func continueReply(_ message: ChatMessage) {
+        guard validateOriginalQuestion(for: message) else { return }
         guard !message.assistanceMetadata.isExcludedFromContext else {
             presentHistoryError(String(localized: "请先将这条回复恢复到上下文，再续写。"))
             return
@@ -413,10 +263,11 @@ extension ChatDetailView {
             sendBlockedReason = .noAvailableModel
             return
         }
-        authorizeReplyAction(for: message, target: target) { plan in
+        authorizeReplyAction(for: message, target: target, continuing: true) { options in
             isPinnedToBottom = true
             chat.turns.continueGeneration(assistantMessage: message, in: conversation, providers: providers,
-                                          context: modelContext, automaticAIPlan: plan)
+                                          context: modelContext, automaticAIPlan: options.automaticAIPlan,
+                                          reviewedMemoryIDs: options.selectedMemoryIDs)
         }
     }
 
@@ -471,36 +322,34 @@ extension ChatDetailView {
     }
 
     func editAndResend(_ message: ChatMessage, text: String) {
-        guard let index = activeMessages.firstIndex(where: { $0.id == message.id }) else { return }
+        guard activeMessages.contains(where: { $0.id == message.id }) else { return }
         guard let plan = SendTargetPlanner.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers) else {
             sendBlockedReason = .noAvailableModel
             return
         }
-        let previousAnswer = activeMessages.dropFirst(index + 1).first { $0.role == .assistant }
-        let answerTargets = plan.candidates.flatMap { $0 }
-        var targets = answerTargets
-        let omitMemory = message.assistanceMetadata.omittedMemory || previousAnswer?.assistanceMetadata.omittedMemory == true
+        let prompt: TurnReviewPrompt
+        do { prompt = try .draft(text: text, attachments: message.attachments, options: .init(), in: conversation, replacing: message) }
+        catch { presentHistoryError(error.localizedDescription); return }
+        let answers = plan.candidates.flatMap { $0 }
         let shouldRetitle = conversation.assistanceSettings.autoGenerateTitle
             && message.id == activeMessages.first(where: { $0.role == .user })?.id
-        let automaticPlan = automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle, includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        if shouldRetitle, let title = SendTargetPlanner.titleTarget(in: conversation, providers: providers) { targets.append(title) }
-        let reviewedTurns = ConversationTree.reviewSnapshot(in: conversation)
-        let identities = recipientIdentities(for: targets)
-        let reviewedSettings = conversation.assistanceSettingsData
-        let stillCurrent = {
-            reviewedTurns == ConversationTree.reviewSnapshot(in: conversation)
-                && identities == recipientIdentities(for: targets)
-                && reviewedSettings == conversation.assistanceSettingsData
-                && (!shouldRetitle || targets.last == SendTargetPlanner.titleTarget(in: conversation, providers: providers))
-                && plan.candidates == SendTargetPlanner.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
-                && automaticPlan == self.automaticPlan(for: answerTargets.filter(isReady), omitMemory: omitMemory, includeAutoTitle: shouldRetitle, includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let title = shouldRetitle ? SendTargetPlanner.titleTarget(in: conversation, providers: providers) : nil
+        func currentPlan() -> AutomaticAIRecipientPlan {
+            automaticPlan(for: answers.filter(isReady), omitMemory: prompt.options.omitMemory,
+                          includeAutoTitle: shouldRetitle,
+                          includePersonalMemory: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        authorize(targets, tools: usesSingleChatTools, automaticPlan: automaticPlan, isCurrent: stillCurrent) {
+        let automatic = currentPlan()
+        reviewTurn(prompt, answers: answers, title: title, automaticPlan: automatic, route: plan.routeNotice, isCurrent: {
+            (!shouldRetitle || title == SendTargetPlanner.titleTarget(in: conversation, providers: providers))
+                && plan.candidates == SendTargetPlanner.sendTargets(text: text, attachments: message.attachments, in: conversation, providers: providers)?.candidates
+                && automatic == currentPlan()
+        }) { approved, stillCurrent in
             isPinnedToBottom = true
             Task {
                 let outcome = await chat.turns.editUserMessageAndResend(userMessage: message, newText: text, in: conversation,
-                                                                         providers: providers, context: modelContext, keepBranch: true,
-                                                                         automaticAIPlan: automaticPlan, authorizationIsCurrent: stillCurrent)
+                    providers: providers, context: modelContext, keepBranch: true, automaticAIPlan: automatic,
+                    reviewedMemoryIDs: approved.selectedMemoryIDs, authorizationIsCurrent: stillCurrent)
                 if outcome != .sent { sendBlockedReason = outcome }
             }
         }

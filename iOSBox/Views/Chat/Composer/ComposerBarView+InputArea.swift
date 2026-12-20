@@ -100,7 +100,7 @@ extension ComposerBarView {
 
     var writingEditor: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.md) {
-            VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            VStack(alignment: .leading, spacing: compactWritingEditor ? DS.Spacing.xs : DS.Spacing.md) {
                 HStack {
                     ChatStartModeMenu(onOpenOptions: onOpenOptions)
                     Spacer()
@@ -108,12 +108,15 @@ extension ComposerBarView {
                         ChatModelPickerButton(modelName: effectiveTarget?.modelDisplayName ?? modelActionTitle, action: onOpenModelPicker)
                             .disabled(isGenerating)
                     }
+                    if compactWritingEditor {
+                        writingAction.layoutPriority(1)
+                    }
                 }
                 TextField("写下你的问题…", text: editableText,
                           prompt: Text("写下你的问题…").foregroundColor(DS.Surface.inputHint), axis: .vertical)
                     .font(widthClass == .regular ? .title3 : .body)
-                    .lineLimit(3...7)
-                    .frame(minHeight: widthClass == .regular ? 104 : nil, alignment: .topLeading)
+                    .lineLimit(compactWritingEditor ? 2...3 : 3...7)
+                    .frame(minHeight: widthClass == .regular && !compactWritingEditor ? 104 : nil, alignment: .topLeading)
                     .focused(inputFocus)
                     .disabled(!draft.isLoaded)
                     .onKeyPress(keys: [.return], phases: .down) { press in
@@ -125,11 +128,12 @@ extension ComposerBarView {
                     .accessibilityIdentifier("chatComposer.input")
                 HStack {
                     attachmentButton
+                    if compactWritingEditor { draftStatus }
                     Spacer()
                     microphoneButton
                 }
             }
-            .padding(widthClass == .regular ? 22 : DS.Spacing.lg)
+            .padding(compactWritingEditor ? DS.Spacing.sm : (widthClass == .regular ? 22 : DS.Spacing.lg))
             .background(DS.Surface.card, in: RoundedRectangle(cornerRadius: DS.Radius.island, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: DS.Radius.island, style: .continuous)
@@ -142,17 +146,23 @@ extension ComposerBarView {
             .dsAnimation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
             .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 3)
 
-            if widthClass == .compact || typeSize.isAccessibilitySize {
-                VStack(alignment: .trailing, spacing: 6) {
-                    draftStatus.frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                    writingAction.frame(maxWidth: .infinity, alignment: .trailing)
-                }
-            } else {
-                HStack {
-                    draftStatus
-                    Spacer(minLength: 12)
-                    writingAction
-                }
+            if !compactWritingEditor {
+                writingFooter
+            }
+        }
+    }
+
+    @ViewBuilder private var writingFooter: some View {
+        if widthClass == .compact || typeSize.isAccessibilitySize {
+            VStack(alignment: .trailing, spacing: 6) {
+                draftStatus.frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                writingAction.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        } else {
+            HStack {
+                draftStatus
+                Spacer(minLength: 12)
+                writingAction
             }
         }
     }
@@ -167,7 +177,7 @@ extension ComposerBarView {
     var writingAction: some View {
         HStack(spacing: DS.Spacing.sm) {
             if needsModel {
-                if !canChooseModel {
+                if !canChooseModel && !compactWritingEditor {
                     Text("首次发送前，先连接一个模型。")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
@@ -176,7 +186,7 @@ extension ComposerBarView {
                     .hoverEffect(.highlight)
                     .accessibilityIdentifier("chatComposer.model")
             } else {
-                if widthClass == .regular {
+                if widthClass == .regular && !compactWritingEditor {
                     Text(verbatim: preferences.hardwareKeyboardReturnToSend ? "↩" : "⌘↩")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
@@ -192,6 +202,7 @@ extension ComposerBarView {
                 .keyboardShortcut(.return, modifiers: .command)
                 .hoverEffect(.highlight)
                 .disabled(!canSend || isGenerating)
+                .reviewableSend(action: reviewBeforeSending)
             }
         }
         .buttonStyle(.borderedProminent)
@@ -323,9 +334,14 @@ extension ComposerBarView {
                 )
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)
-                .accessibilityIdentifier("chatComposer.send")
+                .reviewableSend(action: reviewBeforeSending)
             }
         }
+    }
+
+    private func reviewBeforeSending() {
+        speech.stopDictationIfActive()
+        onReview()
     }
 
     private func composerCircleIconButton(
@@ -697,5 +713,16 @@ private struct ComposerQuotePreview: View {
             }
             .presentationDetents([.medium, .large])
         }
+    }
+}
+
+private extension View {
+    func reviewableSend(action: @escaping () -> Void) -> some View {
+        accessibilityIdentifier("chatComposer.send")
+            .accessibilityAction(named: Text("发送前确认"), action)
+            .contextMenu {
+                Button(action: action) { Label("发送前确认", systemImage: "checklist") }
+                    .accessibilityIdentifier("chatComposer.review")
+            }
     }
 }

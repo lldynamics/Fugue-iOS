@@ -4,6 +4,10 @@ import PhotosUI
 import UniformTypeIdentifiers
 import FugueCore
 
+extension EnvironmentValues {
+    @Entry var compactWritingEditor = false
+}
+
 struct ComposerBarView: View {
     private static let importableDocumentTypes: [UTType] = [
         .pdf, .plainText, .text, .json, .commaSeparatedText, .xml, .sourceCode, .image
@@ -29,10 +33,12 @@ struct ComposerBarView: View {
     @Binding var phoneEntry: PhoneComposeEntry?
     let onInsertContextDivider: () -> Void
     let onSend: () -> Void
+    let onReview: () -> Void
     let onStop: () -> Void
 
     @Environment(\.horizontalSizeClass) var widthClass
     @Environment(\.dynamicTypeSize) var typeSize
+    @Environment(\.compactWritingEditor) var compactWritingEditor
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
     @Environment(\.usesPhoneChatColumns) var usesPhoneChatColumns
     @Environment(\.modelContext) var modelContext

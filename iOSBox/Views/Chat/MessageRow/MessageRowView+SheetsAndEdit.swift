@@ -349,8 +349,8 @@ private struct MessageEditResendSheet: View {
                     Button("重新发送") {
                         let updated = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !updated.isEmpty || hasAttachments else { return }
-                        dismiss()
                         onResend(updated)
+                        dismiss()
                     }
                     .fontWeight(.semibold)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -365,11 +365,16 @@ private struct MessageEditResendSheet: View {
 struct MessageRowSheetHost: ViewModifier {
     @Binding var sheet: MessageRowSheet?
     var alert: Binding<ChatAlertItem?>? = nil
+    @State private var pendingResend: (String, @MainActor (String) -> Void)?
     @State private var pendingSelectedQuote: (String, @MainActor (String) -> Void)?
 
     func body(content: Content) -> some View {
         content
             .sheet(item: $sheet, onDismiss: {
+                if let (updated, action) = pendingResend {
+                    pendingResend = nil
+                    action(updated)
+                }
                 if let (quote, handler) = pendingSelectedQuote {
                     pendingSelectedQuote = nil
                     handler(quote)
@@ -385,7 +390,9 @@ struct MessageRowSheetHost: ViewModifier {
                         { pendingSelectedQuote = ($0, handler) }
                     })
                 case .editMessage(_, let initialText, let hasAttachments, let onResend):
-                    MessageEditResendSheet(draftText: initialText, hasAttachments: hasAttachments, onResend: onResend)
+                    MessageEditResendSheet(draftText: initialText, hasAttachments: hasAttachments) { updated in
+                        pendingResend = (updated, onResend)
+                    }
                 case .workDocument(let doc, let message):
                     WorkDocumentEditor(seed: doc, message: message)
                 case .workshop(_, let text):

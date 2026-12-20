@@ -80,6 +80,60 @@ final class LedgerProjectionRegressionTests: XCTestCase {
         XCTAssertEqual(try ctx.fetch(scope.descriptor(detailLimit: 50)).map(\.modelID), ["old"])
     }
 
+    func testReviewBudgetSeparatesProjectFromMonthAndInvalidatesOnChanges() throws {
+        let db = try database()
+        let context = db.mainContext
+        let reference = Date()
+        let month = try XCTUnwrap(Calendar.current.dateInterval(of: .month, for: reference))
+        let project = ChatProject(name: "A", spendingLimit: 9, currency: "USD")
+        let chat = Conversation(), other = Conversation()
+        chat.assistanceSettings.project = project
+        context.insert(chat)
+        context.insert(other)
+        var spec = ModelSpec(id: "unit")
+        spec.priceCurrency = "USD"
+        spec.inputPricePerMillion = 2
+        spec.outputPricePerMillion = 0
+        let provider = ProviderConfig(name: "Fixture", protocolType: .openAICompatible,
+                                      baseURL: "https://example.test", models: [spec])
+        let target = provider.makeTarget(for: spec)
+        func add(_ owner: Conversation, _ date: Date, _ kind: RequestKind = .answer) -> RequestRecord {
+            let row = RequestRecord(target: target, spec: spec, conversationID: owner.id,
+                                    messageID: UUID(), kind: kind, now: date)
+            row.promptTokens = 1_000_000
+            row.completionTokens = 0
+            row.finish(.succeeded, elapsedMs: 1)
+            context.insert(row)
+            return row
+        }
+        let first = add(chat, month.start)
+        _ = add(chat, month.start.addingTimeInterval(-1))
+        _ = add(other, month.start)
+        _ = add(other, month.start)
+        _ = add(chat, reference, .webSearch)
+        try context.save()
+        func projection(_ now: Date) -> TurnCostReview {
+            TurnCostReview(targets: [target], providers: [provider], conversation: chat, turnBudget: nil,
+                           context: context, monthly: .init(limit: 10, currency: "USD", alertRatio: 0.8, context: context, now: now))
+        }
+        let before = projection(reference)
+        XCTAssertEqual(before.limits.first?.spent, 4)
+        XCTAssertEqual(before.monthly?.spent, 6)
+        XCTAssertEqual(projection(month.end).monthly?.spent, 0)
+        XCTAssertNotNil(before.monthly?.notice([]))
+        first.inputPricePerMillion = 2.000001
+        try context.save()
+        let after = projection(reference)
+        XCTAssertNotEqual(before.monthly, after.monthly)
+        XCTAssertNotEqual(before.limits, after.limits)
+        first.currency = "CNY"
+        try context.save()
+        let mixed = projection(reference)
+        XCTAssertNil(mixed.limits.first?.spent)
+        XCTAssertEqual(mixed.monthly?.spent, 4)
+        XCTAssertNotNil(mixed.evaluate([]).spendingNotice)
+    }
+
     func testMonthlySpendUsesCommittedRowsAndSurvivesBackfillRemovalAndMonthChange() async throws {
         let db = try database()
         let ctx = db.mainContext
