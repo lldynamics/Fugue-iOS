@@ -319,19 +319,20 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         XCTAssertTrue(tempSwitch.waitForExistence(timeout: 5), app.debugDescription)
         let initialValue = tempSwitch.value as? String
         XCTAssertTrue(initialValue == "0" || initialValue == "1")
-        let control = tempSwitch.switches.firstMatch
-        let toggle = control.exists ? control : tempSwitch
-        XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        // Target the thumb in the visible switch, without scrolling the inspector list.
-        let frame = toggle.frame
+        // Resolve the actual switch after each layout change. In landscape the row and
+        // the thumb have different activation points, and the slider changes list height.
         let isOn = initialValue == "1"
-        let x = isOn ? frame.maxX - frame.height / 2 : frame.minX + frame.height / 2
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: x - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
-        let changed = NSPredicate(format: "value == %@", isOn ? "0" : "1")
-        wait(for: [XCTNSPredicateExpectation(predicate: changed, object: tempSwitch)], timeout: 5)
-        XCTAssertNotEqual(tempSwitch.value as? String, initialValue)
-        XCTAssertTrue(panel.staticTexts["Temperature"].wait(for: \.exists, toEqual: !isOn, timeout: 5))
+        for target in [!isOn, isOn] {
+            let control = tempSwitch.switches.firstMatch
+            let toggle = control.exists ? control : tempSwitch
+            XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(tempSwitch.value as? String, target ? "0" : "1")
+            toggle.tap()
+            let changed = NSPredicate(format: "value == %@", target ? "1" : "0")
+            wait(for: [XCTNSPredicateExpectation(predicate: changed, object: tempSwitch)], timeout: 5)
+            XCTAssertEqual(tempSwitch.value as? String, target ? "1" : "0")
+            XCTAssertTrue(panel.staticTexts["Temperature"].wait(for: \.exists, toEqual: target, timeout: 5))
+        }
 
         // Close docked inspector
         panel.buttons["关闭"].tap()

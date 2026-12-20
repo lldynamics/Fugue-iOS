@@ -7,6 +7,42 @@ import FugueCore
 
 @MainActor
 final class ChatPerformanceRegressionTests: XCTestCase {
+    func testBlankOpeningRecoversOnceOnlyAfterLayoutAndNeverMovesAVisibleRow() {
+        let position = TimelineReadingPosition()
+        let anchor = UUID()
+        position.messageID = anchor
+        XCTAssertNil(position.recoverBlankOpening(after: 0))
+        position.viewportHeight = 544.5
+        position.setVisible(anchor, true)
+        XCTAssertNil(position.recoverBlankOpening(after: 0))
+        position.setVisible(anchor, false)
+        XCTAssertEqual(position.recoverBlankOpening(after: 0), 1)
+        XCTAssertNil(position.recoverBlankOpening(after: 0))
+        XCTAssertNil(position.recoverBlankOpening(after: 1))
+        XCTAssertEqual(position.messageID, anchor)
+        // A separate, explicit return to the latest reply can recover again.
+        XCTAssertEqual(position.recoverBlankOpening(after: 2), 3)
+        XCTAssertNil(position.recoverBlankOpening(after: 3))
+    }
+
+    func testReadingAnchorUsesPageOrderAndSurvivesTemporaryEmptyViewport() {
+        let rows = (0..<5).map { ChatMessage(role: .user, content: "Prompt \($0)", sortIndex: $0) }
+        let position = TimelineReadingPosition()
+        for index in [4, 2, 1, 0] { position.setVisible(rows[index].id, true) }
+        position.rememberTopRow(in: rows[1...])
+        XCTAssertEqual(position.messageID, rows[1].id)
+        position.setVisible(rows[1].id, false)
+        position.rememberTopRow(in: rows[1...])
+        XCTAssertEqual(position.messageID, rows[2].id)
+        for index in [2, 4] { position.setVisible(rows[index].id, false) }
+        position.rememberTopRow(in: rows[1...])
+        XCTAssertEqual(position.messageID, rows[2].id)
+        position.setVisible(rows[3].id, true)
+        XCTAssertEqual(position.messageID, rows[2].id)
+        position.rememberTopRow(in: rows[1...])
+        XCTAssertEqual(position.messageID, rows[3].id)
+    }
+
     func testTimelineCallbacksStayCurrentAndRespectRevocation() {
         let relay = TimelineActionRelay()
         var calls: [String] = []

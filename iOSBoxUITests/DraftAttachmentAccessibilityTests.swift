@@ -62,6 +62,17 @@ final class DraftAttachmentAccessibilityTests: XCTestCase {
         if !pad {
             let keyboard = app.keyboards.firstMatch
             XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            // A focused field can expose an entire keyboard below the screen.
+            // Its minY would then let the layout checks pass without covering the composer.
+            let window = app.windows.firstMatch.frame
+            let onScreen = NSPredicate { _, _ in
+                guard keyboard.exists else { return false }
+                let frame = keyboard.frame
+                return !frame.isEmpty && window.contains(CGPoint(x: frame.midX, y: frame.midY))
+            }
+            let shown = XCTNSPredicateExpectation(predicate: onScreen, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed,
+                           "Expected the software keyboard in \(window), found \(keyboard.exists ? keyboard.frame : .null)")
             if language.hasPrefix("en") {
                 // Exercise a bilingual edit with the English keyboard and its live predictions.
                 editor.typeText(" Notes for the tri")

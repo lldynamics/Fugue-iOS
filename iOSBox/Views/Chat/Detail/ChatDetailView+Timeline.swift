@@ -9,6 +9,35 @@ import FugueCore
 final class TimelineReadingPosition {
     var messageID: UUID?
     var compactOpening = false
+    var viewportHeight: CGFloat = 0
+    private var visibleRows = Set<UUID>()
+    private var recoveredRequest: Int?
+
+    func setVisible(_ id: UUID, _ visible: Bool) {
+        if visible { visibleRows.insert(id) }
+        else { visibleRows.remove(id) }
+    }
+
+    func rememberTopRow(in items: ArraySlice<ChatMessage>) {
+        if let first = items.first(where: { visibleRows.contains($0.id) }) {
+            messageID = first.id
+        }
+    }
+
+    /// A lazy stack can finish resizing a split pane with a valid offset but no
+    /// visible rows. Recreate it once at its settled width, never in a loop.
+    func recoverBlankOpening(after request: Int) -> Int? {
+        guard viewportHeight > 0, visibleRows.isEmpty, recoveredRequest != request else { return nil }
+        let next = request &+ 1
+        guard recoveredRequest != next else { return nil }
+        recoveredRequest = next
+        return next
+    }
+}
+
+private struct TimelineTailKey: Equatable {
+    let request: Int
+    let width: UserInterfaceSizeClass?
 }
 
 enum LatestButtonPlacement: PreferenceKey {
@@ -57,11 +86,18 @@ extension ChatDetailView {
         let anchorMargin = prepareReplies && hiddenLater == 0 ? bottomMargin : 0
         let promptMilestones = snapshot.promptMilestones
 
-        let rows = timelineRows(items, snapshot: snapshot)
+        // Returning to a rich iPad conversation can land on the bottom marker with
+        // no rows mounted. On a rebuilt opening page, measure the last two rows
+        // alongside the marker. Keep the same partition through the first drag.
+        let measureTail = prepareReplies && latestRequest != 0 && !measureTogether &&
+            items.count <= ConversationTimelineSnapshot.openingPageSize
+        let fixedRows = items.suffix(measureTail ? 2 : 0)
+        let tail = TimelineTailKey(request: latestRequest, width: horizontalSizeClass)
+        let rows = timelineRows(items.dropLast(fixedRows.count), snapshot: snapshot)
         return ScrollViewReader { proxy in
             let timeline = ZStack(alignment: .bottomTrailing) {
                 ScrollView {
-                    timelineStack(measureTogether: measureTogether) {
+                    timelineStack(measureTogether: measureTogether, measureTail: measureTail) {
                         if hiddenEarlier > 0, let edge = items.first {
                             timelinePageButton(Text("加载更早的 \(hiddenEarlier) 条消息"), icon: "arrow.up", identifier: "chat.earlierPage") {
                                 turnTimelinePage(.endingAt(edge.id), edge: edge, anchor: .bottom, proxy: proxy)
@@ -93,6 +129,11 @@ extension ChatDetailView {
                             rows
                                 .environment(\.replyTextReserve, prepareReplies ? replyTextReserve : nil)
                                 .disabled(voice != nil)
+                        }
+                    } tail: {
+                        if !fixedRows.isEmpty {
+                            timelineRows(fixedRows, snapshot: snapshot)
+                                .environment(\.replyTextReserve, replyTextReserve)
                         }
                         if hiddenLater > 0, let edge = items.last {
                             timelinePageButton(Text("加载更晚的 \(hiddenLater) 条消息"), icon: "arrow.down", identifier: "chat.laterPage") {
@@ -128,21 +169,22 @@ extension ChatDetailView {
                 .onChange(of: voice?.transcript.lines.last?.text, initial: true) {
                     if voice != nil && isPinnedToBottom && !isUserScrolling { proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom) }
                 }
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
-                    guard isUserScrolling else { return }
-                    let visible = Set(ids)
-                    if let first = items.first(where: { visible.contains($0.id.uuidString) }) {
-                        timelineReadingPosition.messageID = first.id
-                    }
+                .onChange(of: horizontalSizeClass) { old, new in
+                    // With the keyboard up, folding can leave the lazy list's visible
+                    // replies out of the accessibility tree. Refresh only the pinned
+                    // list, keeping the focused composer and any reading position intact.
+                    guard old == .regular, new == .compact, UIDevice.current.userInterfaceIdiom == .phone,
+                          voice == nil, inputFocused, isPinnedToBottom, !isUserScrolling,
+                          timelinePage == .latest, pendingScrollMessageID == nil, !items.isEmpty else { return }
+                    latestRequest &+= 1
                 }
                 .task(id: horizontalSizeClass) {
-                    // Folding can replace the active display after the first width change.
-                    // Restore the same message after the lazy stack has measured its new rows.
+                    // A fold can replace the active display after the first width change.
                     guard UIDevice.current.userInterfaceIdiom == .phone, !isPinnedToBottom,
                           !isUserScrolling, pendingScrollMessageID == nil,
                           let id = timelineReadingPosition.messageID,
                           let anchor = snapshot.scrollAnchor(for: id) else { return }
-                    for delay in [80, 200] {
+                    for delay in [80, 200, 280] {
                         do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                         guard !isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil,
                               timelineReadingPosition.messageID == id else { return }
@@ -151,15 +193,18 @@ extension ChatDetailView {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { old, new in
                     guard old > 0, new > 0, abs(old - new) > 1,
-                          !isPinnedToBottom, !isUserScrolling,
-                          let id = timelineReadingPosition.messageID,
-                          let anchor = snapshot.scrollAnchor(for: id) else { return }
-                    proxy.scrollTo(anchor, anchor: .top)
+                          !isUserScrolling, pendingScrollMessageID == nil else { return }
+                    if isPinnedToBottom && hiddenLater == 0 {
+                        proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                    } else if let id = timelineReadingPosition.messageID, let anchor = snapshot.scrollAnchor(for: id) {
+                        proxy.scrollTo(anchor, anchor: .top)
+                    }
                 }
                 .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, new in
-                    // Follow the last reply's actions when suggestions shrink the reading viewport.
-                    guard !usesPhoneWorkspace, voice == nil, new > 0, new < old,
-                          isPinnedToBottom, !isUserScrolling, pendingScrollMessageID == nil, hiddenLater == 0 else { return }
+                    timelineReadingPosition.viewportHeight = new
+                    // Keep the tail visible when a keyboard or suggestions reduce the viewport.
+                    guard voice == nil, new > 0, new < old, isPinnedToBottom, !isUserScrolling,
+                          pendingScrollMessageID == nil, hiddenLater == 0 else { return }
                     proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                 }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -176,6 +221,7 @@ extension ChatDetailView {
                         }
                         isPinnedToBottom = false
                     } else if newPhase == .idle && isUserScrolling {
+                        timelineReadingPosition.rememberTopRow(in: items)
                         let geometry = context.geometry
                         isPinnedToBottom = hiddenLater == 0 && geometry.visibleRect.maxY >= geometry.contentSize.height - 4
                         if case .readingOpeningPage = timelinePage, !isPinnedToBottom,
@@ -209,15 +255,22 @@ extension ChatDetailView {
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                     }
                 }
-                .task(id: isPinnedToBottom && hiddenLater == 0 ? latestRequest : nil) {
+                .task(id: isPinnedToBottom && hiddenLater == 0 ? tail : nil) {
                     // A lazy stack revises its estimated height as rows become visible.
                     // Stop correcting immediately on a drag or a jump to a source.
-                    for delay in [0, 80, 200] {
+                    for delay in [0, 80, 200, 280] {
                         try? await Task.sleep(for: .milliseconds(delay))
                         guard !Task.isCancelled, isPinnedToBottom, !isUserScrolling,
                               hiddenLater == 0, pendingScrollMessageID == nil,
                               timelinePage == .latest, !items.isEmpty else { return }
                         proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                    }
+                    // The normal anchor passes have finished. A blank lazy opening
+                    // needs a fresh layout, not a larger page of expensive replies.
+                    if prepareReplies && isOpeningTail && !measureTogether,
+                       !inputFocused, scenePhase == .active, !session.isGenerating,
+                       let next = timelineReadingPosition.recoverBlankOpening(after: latestRequest) {
+                        latestRequest = next
                     }
                 }
                 .task(id: canPrepare ? items.first?.id : nil) {
@@ -293,11 +346,25 @@ extension ChatDetailView {
     }
 
     @ViewBuilder
-    private func timelineStack<Content: View>(measureTogether: Bool, @ViewBuilder content: () -> Content) -> some View {
+    private func timelineStack<Content: View, Tail: View>(
+        measureTogether: Bool, measureTail: Bool,
+        @ViewBuilder content: () -> Content, @ViewBuilder tail: () -> Tail
+    ) -> some View {
         if measureTogether {
-            VStack(spacing: 18, content: content)
+            VStack(spacing: 18) {
+                content()
+                tail()
+            }
+        } else if measureTail {
+            VStack(spacing: 18) {
+                LazyVStack(spacing: 18, content: content)
+                tail()
+            }
         } else {
-            LazyVStack(spacing: 18, content: content)
+            LazyVStack(spacing: 18) {
+                content()
+                tail()
+            }
         }
     }
 
@@ -366,7 +433,9 @@ extension ChatDetailView {
         let latestPromptID = snapshot.latestUserPromptID
         let targets = items.isEmpty ? [] : availableTargets
         let generating = session.isGenerating
-        return ForEach(items) { message in
+        // The lazy stack must be able to find a row that is no longer mounted.
+        // Use the same ID type for the collection, the row and the scroll proxy.
+        return ForEach(items, id: \.id.uuidString) { message in
             VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 let comparison = message.comparisonGroupID != nil
                 if comparison && message.role == .assistant {
@@ -388,6 +457,10 @@ extension ChatDetailView {
                 }
             }
             .id(message.id.uuidString)
+            .onScrollVisibilityChange(threshold: 0.05) { visible in
+                timelineReadingPosition.setVisible(message.id, visible)
+            }
+            .onDisappear { timelineReadingPosition.setVisible(message.id, false) }
         }
     }
 

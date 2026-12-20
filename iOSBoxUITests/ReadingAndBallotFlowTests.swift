@@ -113,6 +113,37 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
     }
 
+    func testSendReviewShowsRecipientsAndMemoryAndCancelKeepsDraft() {
+        let app = launch(personas: true, showHistory: false,
+                         extraArguments: ["-ui-test-model-details", "-ui-test-review-memory"])
+        let input = tapWritingDraftControl(app.buttons["chatComposer.model"], in: app)
+        let target = app.buttons["modelPicker.select.sample-a"].firstMatch
+        XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+        target.tap()
+        let send = app.buttons["chatComposer.send"]
+        XCTAssertTrue(send.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+        tapAfterKeyboardLayout(send, beside: input, in: app, writingDraft: true)
+        let review = app.navigationBars["发送前确认"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["sendReview.confirm"].exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "sample-a")).firstMatch.exists)
+        let memories = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "个人记忆")).firstMatch
+        XCTAssertTrue(memories.isHittable, app.debugDescription)
+        memories.tap()
+        let toggle = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "走访笔记优先记录原话")).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
+        let control = toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle
+        XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(control.value as? String, "1")
+        control.tap()
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: toggle)], timeout: 5)
+        XCTAssertEqual(control.value as? String, "0")
+        capture("Review with memory excluded")
+        review.buttons["取消"].tap()
+        XCTAssertTrue(review.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "帮我把这份走访笔记整理成三个要点。")
+    }
+
     func testWritingEditorOnlyOffersSingleModelPicker() {
         let app = launch(personas: true, showHistory: false,
                          extraArguments: ["-ui-test-model-details", "-iosbox.pref.simpleDailyMode", "YES"])
@@ -170,7 +201,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let edited = NSPredicate(format: "value CONTAINS %@", "x")
         wait(for: [XCTNSPredicateExpectation(predicate: edited, object: input)], timeout: 5)
         input.typeText(XCUIKeyboardKey.delete.rawValue)
-        wait(for: [XCTNSPredicateExpectation(predicate: loaded, object: input)], timeout: 5)
+        // Query the restored text on its own. The keyboard can be relaying out the
+        // composer while the accessibility service resolves the edit.
+        let restored = NSPredicate(format: "value == %@", expected)
+        wait(for: [XCTNSPredicateExpectation(predicate: restored, object: input)], timeout: 5)
+        XCTAssertTrue(input.exists && input.isHittable)
         XCTAssertEqual(input.value as? String, expected)
         tapAfterKeyboardLayout(control, beside: input, in: app, writingDraft: true)
         return input
@@ -652,14 +687,17 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         }
         expectTail()
         let prompt = output("第499次现场记录", in: timeline)
-        for _ in 0..<12 {
-            if prompt.exists && prompt.isHittable && timeline.frame.contains(prompt.frame) { break }
-            let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-            let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.3)
+        func revealPreviousPrompt() {
+            for _ in 0..<12 {
+                if prompt.exists && timeline.frame.contains(prompt.frame) && prompt.isHittable { break }
+                let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                let end = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.3)
+            }
+            expectVisible(prompt)
+            expectVisible(latest)
         }
-        expectVisible(prompt)
-        expectVisible(latest)
+        revealPreviousPrompt()
         capture("History before background")
         roundTrip()
         expectVisible(prompt)
@@ -669,6 +707,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         expectTail()
         roundTrip()
         expectTail()
+        // Check that earlier rows remain reachable from the rebuilt bottom page.
+        revealPreviousPrompt()
+        latest.tap()
+        expectTail()
+        capture("Latest reply after a second return")
     }
 
     func testPadMixedMarkdownKeepsControlsAndPageBoundaryDuringFastScrolling() throws {
@@ -939,6 +982,9 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             XCTAssertTrue(keyboard.keys["q"].wait(for: \.isHittable, toEqual: true, timeout: 5))
             print("Duo composer \(input.frame) and keyboard \(keyboard.frame)")
             XCTAssertLessThanOrEqual(input.frame.maxY, keyboard.frame.minY, "The input must stay visible above the keyboard")
+            // Having returned to the latest reply, changing screens with a focused
+            // composer must not take us back to an unrelated historical turn.
+            expectVisible(output("Batch 2, observation 8.", in: timeline))
         }
 
         awaitPose(.regular, "initial open")
@@ -1090,7 +1136,13 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         expectTail(1)
         scrollToHistory(in: timeline, awayFrom: tail(1))
         let prompts = timeline.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "第", "次现场记录"))
-        let anchor = try XCTUnwrap(prompts.allElementsBoundByIndex.first(where: { $0.isHittable }))
+        // Lazy rows can be present in the accessibility tree far outside the viewport.
+        // Only ask XCTest for an activation point on a fully visible prompt.
+        let viewport = timeline.frame
+        let anchor = try XCTUnwrap(prompts.allElementsBoundByIndex.first { element in
+            let frame = element.frame
+            return !frame.isEmpty && viewport.contains(frame) && element.isHittable
+        })
         let label = anchor.label
         let y = anchor.frame.midY
         advance.tap()
@@ -1098,6 +1150,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(latest.isHittable)
         XCTAssertFalse(tail(2).isHittable)
         let samePrompt = timeline.staticTexts[label]
+        XCTAssertTrue(timeline.frame.contains(samePrompt.frame))
         XCTAssertTrue(samePrompt.isHittable)
         XCTAssertEqual(samePrompt.frame.midY, y, accuracy: 4, "New output should leave the historical message in place")
 
@@ -1335,6 +1388,9 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch.tap()
         let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 8), app.debugDescription)
+        let timeline = app.scrollViews["chat.timeline"]
+        let question = timeline.staticTexts["作者怎样写出雨后的变化？"]
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
         input.tap()
         input.typeText("保留这份草稿")
         app.buttons["添加附件与能力"].tap()
@@ -1345,8 +1401,18 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         for _ in 0..<4 where !newTopic.isHittable { settings.swipeLeft() }
         XCTAssertTrue(newTopic.isHittable, app.debugDescription)
         newTopic.tap()
-        XCTAssertTrue(app.staticTexts["已清除上文，以下开启新话题"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["作者怎样写出雨后的变化？"].exists)
+        let divider = timeline.staticTexts["已清除上文，以下开启新话题"]
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "保留这份草稿")
+        // The keyboard can leave only the divider and the last lines of the reply
+        // visible in landscape. Read back the earlier question from this same chat.
+        for _ in 0..<3 {
+            if question.exists && timeline.frame.contains(question.frame) { break }
+            timeline.swipeDown(velocity: .slow)
+        }
+        XCTAssertTrue(question.exists)
+        expectVisible(question)
+        XCTAssertTrue(timeline.frame.contains(question.frame))
         XCTAssertEqual(input.value as? String, "保留这份草稿")
     }
 
