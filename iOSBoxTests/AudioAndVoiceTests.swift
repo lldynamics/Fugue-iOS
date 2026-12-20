@@ -123,6 +123,34 @@ final class AudioAndVoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testExclusiveSessionRejectsTakeoverAndRollsBackFailedActivation() async {
+        let session = VoiceAudioSession(deactivate: {})
+        let owner = UUID()
+        let failed = expectation(description: "configuration rolled back")
+        session.activate(owner: owner, exclusive: true, perform: { throw CocoaError(.fileReadUnknown) }) { error in
+            XCTAssertNotNil(error)
+            XCTAssertNil(session.owner)
+            failed.fulfill()
+        }
+        session.activate(owner: UUID(), perform: { XCTFail("must not preempt a call") }) { error in
+            XCTAssertNotNil(error)
+        }
+        XCTAssertEqual(session.owner, owner)
+        await fulfillment(of: [failed], timeout: 3)
+    }
+
+    @MainActor
+    func testReleasingCoachDuringActivationFreesSessionForNextCall() {
+        let session = VoiceAudioSession(configure: { _, _, _ in }, deactivate: {})
+        var coach: CoachSpeechRuntime? = CoachSpeechRuntime(audioSession: session)
+        coach?.speak("Practice greeting")
+        XCTAssertNotNil(session.owner)
+        coach = nil
+        XCTAssertNil(session.owner)
+        XCTAssertTrue(session.canClaimExclusively(nil))
+    }
+
+    @MainActor
     func testIdleCoachAndRecorderPreserveAnotherAudioSession() async {
         let session = VoiceAudioSession(configure: { _, _, _ in XCTFail("Unexpected activation") },
                                        deactivate: { XCTFail("Idle exit released another session") })

@@ -56,7 +56,8 @@ struct ConversationVoiceView<Timeline: View>: View {
         _writer = State(initialValue: writer)
     }
 
-    private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+    private var appEnvironment: AppEnvironment { injectedAppEnvironment ?? .shared }
+    private var theme: DS.AccentTheme { appEnvironment.preferences.accentTheme }
 
     private func preferenceKey(_ backend: RealtimeVoiceBackend) -> String {
         let subject = FriendMemorySubject.subjects(in: chat).first?.friendKey ?? chat.id.uuidString
@@ -89,18 +90,10 @@ struct ConversationVoiceView<Timeline: View>: View {
         !omitMemory && chat.assistanceSettings.usePersonalMemory
     }
 
-    private var hasShareablePDFBook: Bool {
-        boundVolumeIDs.contains { BookPDFSourceStore.shared.hasOriginalPDF(for: $0) && (try? BookLibrary.find($0, in: context)) != nil }
-    }
-
+    @State private var availablePDFs: [(id: UUID, title: String, pdfURL: URL)] = []
     private var shareablePDFBooks: [(id: UUID, title: String, pdfURL: URL)] {
-        boundVolumeIDs.compactMap { id in
-            guard BookPDFSourceStore.shared.hasOriginalPDF(for: id),
-                  let book = try? BookLibrary.find(id, in: context) else {
-                return nil
-            }
-            return (id: book.id, title: book.title, pdfURL: BookPDFSourceStore.shared.fileURL(for: book.id))
-        }
+        let authorized = Set(boundVolumeIDs)
+        return availablePDFs.filter { authorized.contains($0.id) }
     }
 
     private func snapshot(_ target: ResolvedModelTarget, now: Date, includeFriendMemory override: Bool? = nil) -> ConversationVoiceContext {
@@ -195,6 +188,10 @@ struct ConversationVoiceView<Timeline: View>: View {
                 }
             }
         }
+        .task(id: boundVolumeIDs) {
+            let books = await LiveCallBookPDFPageSheet.loadPDFs(boundVolumeIDs, in: context.container)
+            if !Task.isCancelled { availablePDFs = books }
+        }
         .sheet(isPresented: $showBookPagePicker) {
             LiveCallBookPDFPageSheet(books: shareablePDFBooks) { image, caption in
                 Task { await voice.sendImage(image, caption: caption) }
@@ -250,7 +247,11 @@ struct ConversationVoiceView<Timeline: View>: View {
     }
 
     private var setupScrollContent: some View {
-        ScrollView {
+        let review = selectedAccount.map { provider in
+            let model = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
+            return snapshot(provider.makeTarget(for: ModelSpec(id: model)), now: .now, includeFriendMemory: true)
+        }
+        return ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.lg) {
                 VStack(alignment: .leading, spacing: DS.Spacing.sm) {
                     HStack(spacing: 10) {
@@ -317,7 +318,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                             LiveVoiceOptions(key: preferenceKey(backend), backend: backend)
                                 .id(preferenceKey(backend))
                         }
-                        memorySharingReview
+                        memorySharingReview(count: review?.personalMemoryCount ?? 0)
 
                         if !allowedMemories.isEmpty {
                             Divider().overlay(DS.Surface.hairline)
@@ -342,10 +343,8 @@ struct ConversationVoiceView<Timeline: View>: View {
                             .font(.caption.weight(.semibold))
                         }
 
-                        if !omitMemory, let provider = selectedAccount {
-                            let model = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
-                            let target = provider.makeTarget(for: ModelSpec(id: model))
-                            if let friendText = snapshot(target, now: .now, includeFriendMemory: true).friendMemoryText {
+                        if !omitMemory {
+                            if let friendText = review?.friendMemoryText {
                                 Divider().overlay(DS.Surface.hairline)
                                 Toggle("本次发送好友记忆", isOn: $includeFriendMemory)
                                     .font(.caption.weight(.semibold))
@@ -397,13 +396,11 @@ struct ConversationVoiceView<Timeline: View>: View {
         }
     }
 
-    private var memorySharingReview: some View {
+    private func memorySharingReview(count: Int) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.xs) {
             if let provider = selectedAccount {
                 let model = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
                 if !model.isEmpty {
-                    let target = provider.makeTarget(for: ModelSpec(id: model))
-                    let count = snapshot(target, now: .now).personalMemoryCount
                     if count > 0 {
                         Text("本次会向 \(provider.name) · \(model) 发送 \(count) 条个人记忆。", tableName: "VoiceMemory")
                     } else {
@@ -503,7 +500,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                     immersive: immersive,
                     onCaptureCamera: { showCameraPicker = true },
                     onPickPhoto: { showPhotoPicker = true },
-                    onShareBookPage: hasShareablePDFBook ? { showBookPagePicker = true } : nil,
+                    onShareBookPage: !shareablePDFBooks.isEmpty ? { showBookPagePicker = true } : nil,
                     onResumeInterrupted: (!voice.state.isRunning && selectedAccount != nil) ? {
                         if let account = selectedAccount {
                             resumeInSameBranch(account)
@@ -540,7 +537,7 @@ struct ConversationVoiceView<Timeline: View>: View {
         let connectionCheck = provider.transmissionCheck()
         let current = {
             visible && phase == .active && chat.modelContext != nil && !chat.isDeleted &&
-            !chat.isGroupMode && !(injectedAppEnvironment ?? .shared).sessionStore.isGenerating(in: chat.id) &&
+            !chat.isGroupMode && !appEnvironment.sessionStore.isGenerating(in: chat.id) &&
             accounts.contains(where: { $0.id == target.providerID }) && snapshot(target, now: now) == prepared &&
             microphone == LiveVoicePolicy.microphoneApproval(provider: provider, model: id, coaching: false) &&
             (try? connectionCheck()) != nil
@@ -604,8 +601,8 @@ struct ConversationVoiceView<Timeline: View>: View {
                     )
                 }
             }
-            SpeechService.shared.stopSpeaking()
-            SpeechService.shared.stopDictationIfActive()
+            appEnvironment.speech.stopSpeaking()
+            appEnvironment.speech.stopDictationIfActive()
             startTask?.cancel()
             startTask = Task {
                 guard visible, phase == .active, writer === sink else { return }
@@ -668,7 +665,7 @@ struct ConversationVoiceView<Timeline: View>: View {
                 transaction.insert(PersonalMemory(content: trimmed))
                 try transaction.save()
                 context.processPendingChanges()
-                CloudSyncRuntime.shared.markWorkspaceChanged(in: context)
+                appEnvironment.sync.markWorkspaceChanged(in: context)
             }
             proposedCallMemories.removeAll { $0 == fact }
         } catch {
@@ -693,120 +690,5 @@ struct ConversationVoiceView<Timeline: View>: View {
             voice.stop()
         }
         saveAndReleaseAudio()
-    }
-}
-
-private struct LiveCallBookPDFPageSheet: View {
-    let books: [(id: UUID, title: String, pdfURL: URL)]
-    let onSendPage: (UIImage, String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var selectedBookIndex = 0
-    @State private var pageIndex = 0
-    @State private var pageCount = 1
-    @State private var previewImage: UIImage?
-
-    private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
-
-    private var activeBook: (id: UUID, title: String, pdfURL: URL)? {
-        guard books.indices.contains(selectedBookIndex) else { return books.first }
-        return books[selectedBookIndex]
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: DS.Spacing.md) {
-                if books.count > 1 {
-                    Picker("选择书籍", selection: $selectedBookIndex) {
-                        ForEach(Array(books.enumerated()), id: \.offset) { idx, book in
-                            Text(book.title).tag(idx)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, DS.Spacing.md)
-                }
-
-                Group {
-                    if let previewImage {
-                        Image(uiImage: previewImage)
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                    .strokeBorder(DS.Surface.hairline, lineWidth: 1)
-                            )
-                    } else {
-                        ContentUnavailableView("无法预览此 PDF 页面", systemImage: "doc.questionmark")
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, DS.Spacing.md)
-
-                HStack(spacing: DS.Spacing.md) {
-                    pageStepButton("chevron.left", disabled: pageIndex <= 0, step: -1)
-                    Text("第 \(pageIndex + 1) / \(max(1, pageCount)) 页")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                    pageStepButton("chevron.right", disabled: pageIndex + 1 >= pageCount, step: 1)
-                }
-
-                Button {
-                    guard let book = activeBook, let previewImage else { return }
-                    let caption = String(localized: "这是《\(book.title)》第 \(pageIndex + 1) 页的画面，请结合当前讨论查看。")
-                    onSendPage(previewImage, caption)
-                    dismiss()
-                } label: {
-                    Label("发送这一页到通话", systemImage: "paperplane.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(theme.solidForeground)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(theme.solidFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(previewImage == nil)
-                .padding(.horizontal, DS.Spacing.md)
-                .padding(.bottom, DS.Spacing.md)
-            }
-            .padding(.top, DS.Spacing.sm)
-            .background(DS.Surface.grouped.ignoresSafeArea())
-            .navigationTitle("发送书页画面")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-            .onAppear { reloadBook(resetPage: true) }
-            .onChange(of: selectedBookIndex) { _, _ in reloadBook(resetPage: true) }
-            .onChange(of: pageIndex) { _, _ in reloadBook(resetPage: false) }
-        }
-    }
-
-    private func pageStepButton(_ systemImage: String, disabled: Bool, step: Int) -> some View {
-        Button { pageIndex += step } label: {
-            Image(systemName: systemImage).frame(width: 44, height: 44).background(DS.Surface.subtle, in: Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-    }
-
-    private func reloadBook(resetPage: Bool) {
-        guard let book = activeBook else {
-            previewImage = nil
-            pageCount = 0
-            return
-        }
-        if let doc = PDFDocument(url: book.pdfURL) {
-            pageCount = max(1, doc.pageCount)
-            if resetPage || pageIndex >= pageCount {
-                pageIndex = 0
-            }
-        }
-        previewImage = BookPDFSourceStore.renderCroppedRegion(
-            pdfURL: book.pdfURL,
-            pageIndex: pageIndex,
-            normalizedRect: CGRect(x: 0, y: 0, width: 1, height: 1),
-            scale: 1.5
-        )
     }
 }

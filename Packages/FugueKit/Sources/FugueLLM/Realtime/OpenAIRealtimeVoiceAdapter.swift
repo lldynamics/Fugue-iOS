@@ -8,7 +8,8 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     public let supportsInPlaceTurnModeSwitch: Bool = true
     public let suppressesInterimUserTranscriptsInCoaching: Bool = true
 
-    private var expectsTurnModeAck = false
+    private var pendingTapMode: Bool?
+    private var toolCallsInResponse = 0
 
     public init() {}
 
@@ -62,8 +63,13 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         } else {
             duration = config.pace.silence(coaching: config.isCoaching) + 200
         }
-        let silence = Data(count: inputSampleRate * 2 * duration / 1_000)
-        return [audioAppendFrame(pcmBytes: silence)]
+        // During long pauses the runtime stops sending as soon as the pending turn commits.
+        let frameDuration = config.pace == .patient ? 500 : duration
+        let full = audioAppendFrame(pcmBytes: Data(count: inputSampleRate * 2 * frameDuration / 1_000))
+        var frames = Array(repeating: full, count: duration / frameDuration)
+        let tail = duration % frameDuration
+        if tail > 0 { frames.append(audioAppendFrame(pcmBytes: Data(count: inputSampleRate * 2 * tail / 1_000))) }
+        return frames
     }
 
     public func connectFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
@@ -176,8 +182,13 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     }
 
     public mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]] {
-        expectsTurnModeAck = true
+        pendingTapMode = true
         return switchToTapTurnsFrames()
+    }
+
+    public mutating func prepareSwitchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        pendingTapMode = false
+        return switchToAutomaticTurnsFrames(for: config)
     }
 
     public func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]] {
@@ -197,7 +208,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
     }
 
     public mutating func markExpectingTurnModeUpdate(_ expecting: Bool) {
-        expectsTurnModeAck = expecting
+        pendingTapMode = expecting ? true : nil
     }
 
     public func cancelResponseFrame(responseID: String, eventID: String) -> [String: Any]? {
@@ -272,9 +283,9 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
         switch event["type"] as? String {
         case "session.updated":
             out.append(.setupCompleted)
-            if expectsTurnModeAck {
-                expectsTurnModeAck = false
-                out.append(.turnModeUpdated(usesTapTurns: true))
+            if let pendingTapMode {
+                self.pendingTapMode = nil
+                out.append(.turnModeUpdated(usesTapTurns: pendingTapMode))
             }
 
         case "conversation.item.added", "conversation.item.created":
@@ -283,6 +294,7 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             }
 
         case "response.created":
+            toolCallsInResponse = 0
             if let response = event["response"] as? [String: Any], let id = response["id"] as? String {
                 out.append(.usageMeterStarted(key: id, kind: .practiceVoice))
                 out.append(.responseCreated(responseID: id))
@@ -391,6 +403,11 @@ public struct OpenAIRealtimeVoiceAdapter: RealtimeVoiceProtocolAdapter {
             if let name = event["name"] as? String, !name.isEmpty {
                 let callID = (event["call_id"] as? String) ?? itemID ?? UUID().uuidString
                 let arguments = (event["arguments"] as? String) ?? "{}"
+                guard toolCallsInResponse < 16, !callID.isEmpty, callID.utf8.count <= 256,
+                      name.utf8.count <= 128, arguments.utf8.count <= 64 * 1024 else {
+                    return [.serverError(code: "tool_limit", eventID: nil, message: "Invalid realtime tool call")]
+                }
+                toolCallsInResponse += 1
                 out.append(.toolCall(callID: callID, name: name, argumentsJSON: arguments))
             }
 

@@ -41,6 +41,13 @@ final class CoachSpeechRuntime {
         }
     }
 
+    isolated deinit {
+        // An owner may disappear while an asynchronous activation is still queued.
+        // Release only the tokens owned by this runtime.
+        player.stopSpeaking()
+        recognizer.stopRecording()
+    }
+
     var isSpeaking: Bool { player.isSpeaking }
     var isSynthesizingCloudSpeech: Bool { player.isSynthesizingCloudSpeech }
     var isRecording: Bool { recognizer.isRecording }

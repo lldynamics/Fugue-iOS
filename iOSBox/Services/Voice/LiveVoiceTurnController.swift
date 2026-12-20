@@ -37,6 +37,7 @@ final class LiveVoiceTurnController {
     }
 
     private var sender: Task<Void, Never>?
+    private var captureEpoch: UInt64 = 0
     private(set) var turnAudio = Data()
     var automaticUtterance: String?
     var waitingForCommit = false
@@ -54,6 +55,7 @@ final class LiveVoiceTurnController {
     }
 
     func setMuted(_ muted: Bool) {
+        captureEpoch &+= 1
         captureMuted.muted.store(muted, ordering: .relaxed)
     }
 
@@ -102,12 +104,22 @@ final class LiveVoiceTurnController {
                         wasMuted = state.muted
                         captureRate = pipeline.emittedCaptureSampleRate
                     }
+                    let epoch = captureEpoch
+                    let targetRate = adapterProvider()?.inputSampleRate ?? 24_000
                     let effectiveBytes: Data
+                    let manualPCM: Data?
                     if state.muted {
+                        manualPCM = nil
                         meters.inputAudioLevel = 0
                         effectiveBytes = Data(repeating: 0, count: rawBytes.count)
                     } else {
-                        meters.inputAudioLevel = PCM16Resampler.normalizedAudioLevel(rawBytes)
+                        let prepared = await Self.prepareCapture(rawBytes, sourceRate: captureRate,
+                                                                 manualRate: state.usesTapTurns ? targetRate : nil)
+                        try Task.checkCancellation()
+                        guard epoch == captureEpoch, state.phase.generation == id, !state.muted,
+                              captureRate == pipeline.emittedCaptureSampleRate else { continue }
+                        meters.inputAudioLevel = prepared.level
+                        manualPCM = prepared.manual
                         effectiveBytes = rawBytes
                     }
                     observeMicrophoneProvider()?(effectiveBytes)
@@ -120,7 +132,6 @@ final class LiveVoiceTurnController {
                         continue
                     }
 
-                    let targetRate = adapterProvider()?.inputSampleRate ?? 24_000
                     let maxTurnBytes = targetRate * 2 * 60
 
                     if state.usesTapTurns {
@@ -133,8 +144,7 @@ final class LiveVoiceTurnController {
                               self.turnAudio.count < maxTurnBytes else {
                             continue
                         }
-                        let converted = Self.resampledIfNeeded(effectiveBytes, sourceRate: pipeline.emittedCaptureSampleRate, targetRate: targetRate)
-                        guard !converted.isEmpty else { continue }
+                        guard let converted = manualPCM, !converted.isEmpty else { continue }
                         self.turnAudio.append(converted.prefix(maxTurnBytes - self.turnAudio.count))
                         if self.turnAudio.count == maxTurnBytes { state.status = String(localized: "已录满一分钟，点「说完了」发送。") }
                         continue
@@ -160,11 +170,15 @@ final class LiveVoiceTurnController {
                         guard let gated = filtered else { continue }
                         packet = gated
                     }
-                    let dataToSend = Self.resampledIfNeeded(packet, sourceRate: captureRate, targetRate: targetRate)
-                    guard !dataToSend.isEmpty, let currentSocket = transport.socket, let currentAdapter = adapterProvider() else {
-                        continue
-                    }
-                    try await transport.send(currentAdapter.audioAppendFrame(pcmBytes: dataToSend), to: currentSocket)
+                    guard let currentSocket = transport.socket, let currentAdapter = adapterProvider() else { continue }
+                    let muted = state.muted
+                    let frame = try await Self.encodeAudio(packet, sourceRate: captureRate, adapter: currentAdapter)
+                    try Task.checkCancellation()
+                    guard let frame, epoch == captureEpoch, state.phase.generation == id, transport.isCurrentSocket(currentSocket),
+                          state.isReadyForSpeech, !state.isFinishing, !state.changingTurnMode, !state.sendingText,
+                          !state.usesTapTurns, state.muted == muted else { continue }
+                    try transport.validateOutbound()
+                    try await currentSocket.send(.string(frame))
                 }
             } catch {
                 if state.phase.generation == id, !Task.isCancelled { onFail(error) }
@@ -174,7 +188,13 @@ final class LiveVoiceTurnController {
 
     func flushAutomaticTurn(config: RealtimeSessionConfiguration, adapter: (any RealtimeVoiceProtocolAdapter)?, socket: any LiveVoiceSocket, transport: LiveVoiceTransport) async throws {
         guard let adapter else { return }
-        try await sendFrames(adapter.flushAutomaticTurnFrames(for: config), to: socket, transport: transport)
+        let pending = automaticUtterance
+        for frame in adapter.flushAutomaticTurnFrames(for: config) {
+            try Task.checkCancellation()
+            guard transport.isCurrentSocket(socket), pending == automaticUtterance else { break }
+            try transport.validateOutbound()
+            try await transport.send(frame, to: socket)
+        }
     }
 
     func switchToTapTurns(
@@ -198,6 +218,10 @@ final class LiveVoiceTurnController {
             return
         }
         state.changingTurnMode = true
+        var awaitingNewSocket = false
+        defer {
+            if !awaitingNewSocket, state.phase.generation == id { state.changingTurnMode = false }
+        }
         do {
             try transport.validateOutbound()
             if automaticUtterance != nil {
@@ -222,6 +246,7 @@ final class LiveVoiceTurnController {
                 }
             } else {
                 try await rotateSocket(true, id)
+                awaitingNewSocket = true
             }
         } catch {
             failIfCurrent(error, generationID: id, state: state, onFail: onFail)
@@ -234,6 +259,7 @@ final class LiveVoiceTurnController {
         config: RealtimeSessionConfiguration,
         transport: LiveVoiceTransport,
         adapter: (any RealtimeVoiceProtocolAdapter)?,
+        updateAdapter: @MainActor (any RealtimeVoiceProtocolAdapter) -> Void,
         rotateSocket: @MainActor (_ tapToTalk: Bool, _ generationID: UUID) async throws -> Void,
         onFail: @MainActor (Error) -> Void
     ) async {
@@ -245,24 +271,28 @@ final class LiveVoiceTurnController {
               !state.isFinishing,
               state.manualTurn == .idle,
               let socket = transport.socket,
-              let currentAdapter = adapter,
+              var currentAdapter = adapter,
               let id = state.phase.generation else {
             return
         }
         state.changingTurnMode = true
+        var awaitingNewSocket = false
+        defer {
+            if !awaitingNewSocket, state.phase.generation == id { state.changingTurnMode = false }
+        }
         do {
             try transport.validateOutbound()
             if currentAdapter.supportsInPlaceTurnModeSwitch {
-                try await sendFrames(
-                    currentAdapter.switchToAutomaticTurnsFrames(for: config),
-                    to: socket, transport: transport
-                )
-                state.changingTurnMode = false
-                state.usesTapTurns = false
-                state.manualTurn = .idle
-                state.status = String(localized: "正在通话 · 可以直接插话")
+                let frames = currentAdapter.prepareSwitchToAutomaticTurnsFrames(for: config)
+                updateAdapter(currentAdapter)
+                try await sendFrames(frames, to: socket, transport: transport)
+                guard try await waitWhile(ticks: 50, generationID: id, state: state, { state.changingTurnMode }) else { return }
+                if state.phase.generation == id && state.changingTurnMode {
+                    onFail(ModelTaskError.invalid(String(localized: "语音服务未确认发言方式。")))
+                }
             } else {
                 try await rotateSocket(false, id)
+                awaitingNewSocket = true
             }
         } catch {
             failIfCurrent(error, generationID: id, state: state, onFail: onFail)
@@ -283,6 +313,7 @@ final class LiveVoiceTurnController {
               let id = state.phase.generation else {
             return
         }
+        captureEpoch &+= 1
         turnAudio.removeAll(keepingCapacity: true)
         state.manualTurn = .preparing
         let truncate = interruptPlayback()
@@ -314,6 +345,7 @@ final class LiveVoiceTurnController {
               let id = state.phase.generation else {
             return
         }
+        captureEpoch &+= 1
         let audio = turnAudio
         turnAudio = Data()
         let minBytes = (adapter.inputSampleRate * 2) / 10 // 100 ms minimum utterance
@@ -329,23 +361,50 @@ final class LiveVoiceTurnController {
         state.status = isInChat ? String(localized: "正在等待回应…") : String(localized: "正在等待陪练回应…")
         do {
             waitingForCommit = true
-            let submission = adapter.manualTurnSubmission(pcmBytes: audio)
-            for frame in submission.commitFrames {
-                guard state.phase.generation == id else { return }
+            let submission = try await Self.encodeSubmission(audio, adapter: adapter)
+            for frame in submission.commit {
+                try Task.checkCancellation()
+                guard state.phase.generation == id, transport.isCurrentSocket(socket) else { return }
                 try transport.validateOutbound()
-                try await transport.send(frame, to: socket)
+                try await socket.send(.string(frame))
             }
-            for frame in submission.triggerFrames {
-                guard state.phase.generation == id, !state.isFinishing else { return }
+            for frame in submission.trigger {
+                try Task.checkCancellation()
+                guard state.phase.generation == id, !state.isFinishing, transport.isCurrentSocket(socket) else { return }
                 try transport.validateOutbound()
-                try await transport.send(frame, to: socket)
+                try await socket.send(.string(frame))
             }
         } catch {
             failIfCurrent(error, generationID: id, state: state, onFail: onFail)
         }
     }
 
-    private static func resampledIfNeeded(_ data: Data, sourceRate: Int, targetRate: Int) -> Data {
+    @concurrent
+    private static func prepareCapture(_ pcm: Data, sourceRate: Int, manualRate: Int?) async -> (level: Double, manual: Data?) {
+        (PCM16Resampler.normalizedAudioLevel(pcm),
+         manualRate.map { resampledIfNeeded(pcm, sourceRate: sourceRate, targetRate: $0) })
+    }
+
+    @concurrent
+    private static func encodeSubmission(_ pcm: Data, adapter: any RealtimeVoiceProtocolAdapter) async throws
+        -> (commit: [String], trigger: [String]) {
+        let submission = adapter.manualTurnSubmission(pcmBytes: pcm)
+        func encode(_ frame: [String: Any]) throws -> String {
+            try Task.checkCancellation()
+            return try String(decoding: JSONSerialization.data(withJSONObject: frame), as: UTF8.self)
+        }
+        return try (submission.commitFrames.map(encode), submission.triggerFrames.map(encode))
+    }
+
+    @concurrent
+    private static func encodeAudio(_ data: Data, sourceRate: Int, adapter: any RealtimeVoiceProtocolAdapter) async throws -> String? {
+        let pcm = resampledIfNeeded(data, sourceRate: sourceRate, targetRate: adapter.inputSampleRate)
+        guard !pcm.isEmpty else { return nil }
+        let json = try JSONSerialization.data(withJSONObject: adapter.audioAppendFrame(pcmBytes: pcm))
+        return String(decoding: json, as: UTF8.self)
+    }
+
+    nonisolated private static func resampledIfNeeded(_ data: Data, sourceRate: Int, targetRate: Int) -> Data {
         sourceRate == 24_000 && targetRate == 16_000 ? PCM16Resampler.downsample24kTo16k(data) : data
     }
 

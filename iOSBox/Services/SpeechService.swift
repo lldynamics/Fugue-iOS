@@ -137,6 +137,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             stopSpeaking()
             return
         }
+        guard canBeginSpeech() else { return }
         if dictationToken != nil {
             stopDictation()
         }
@@ -190,7 +191,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                 state.startPrefetchIfNeeded()
             }
         }
-        if isPlaybackSessionActive && audioSessionToken != nil {
+        if isPlaybackSessionActive, let audioSessionToken, VoiceAudioSession.shared.owner == audioSessionToken {
             startPlayback(nil)
         } else {
             activateAudioSession(forRecording: false, completion: startPlayback)
@@ -244,8 +245,9 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         speakingMessageID = messageID
         activateAudioSession(forRecording: false) { [weak self] error in
             guard let self, self.activeUtteranceID == ObjectIdentifier(utterance) else { return }
-            if error is CancellationError {
+            if let error {
                 self.stopSpeaking()
+                if !(error is CancellationError) { self.speechError = error.localizedDescription }
                 return
             }
             self.synthesizer.speak(utterance)
@@ -409,10 +411,10 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     // Keep activate/deactivate in request order, including when a user rapidly switches
     // between speech and dictation. Audio hardware negotiation can block for hundreds of ms.
     private func activateAudioSession(forRecording: Bool, completion: @escaping @MainActor (Error?) -> Void) {
-        let token = UUID()
+        let token = audioSessionToken ?? UUID()
         audioSessionToken = token
         isPlaybackSessionActive = false
-        VoiceAudioSession.shared.activate(owner: token,
+        VoiceAudioSession.shared.activate(owner: token, exclusive: true,
                                           category: forRecording ? .record : .playback,
                                           mode: forRecording ? .measurement : .spokenAudio,
                                           options: forRecording ? [.allowBluetoothHFP] : [.duckOthers]) { [weak self] error in
@@ -435,6 +437,14 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         VoiceAudioSession.shared.release(owner: token)
     }
 
+    private func canBeginSpeech() -> Bool {
+        guard !LiveVoiceRegistry.shared.hasRunningCall, VoiceAudioSession.shared.canClaimExclusively(audioSessionToken) else {
+            speechError = VoiceAudioSession.busyError.localizedDescription
+            return false
+        }
+        return true
+    }
+
     // MARK: - Speech-to-Text Dictation
 
     func startDictation(
@@ -444,6 +454,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             stopDictation()
             return
         }
+        guard canBeginSpeech() else { return }
         speechError = nil
         let token = UUID()
         dictationToken = token
@@ -620,11 +631,20 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
 @MainActor
 final class VoiceAudioSession {
     static let shared = VoiceAudioSession()
+    static var busyError: NSError {
+        NSError(domain: NSOSStatusErrorDomain, code: Int(AVAudioSession.ErrorCode.isBusy.rawValue))
+    }
     private let queue = DispatchQueue(label: "com.iosbox.voice.audio-session", qos: .userInitiated)
     typealias Configuration = @Sendable (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions) throws -> Void
     private let configure: Configuration
     private let deactivate: @Sendable () -> Void
     private(set) var owner: UUID?
+    private var exclusiveOwner: UUID?
+    private var activationID: UUID?
+
+    func canClaimExclusively(_ token: UUID?) -> Bool {
+        owner == nil || owner == token
+    }
 
     init(configure: @escaping Configuration = { category, mode, options in
         let session = AVAudioSession.sharedInstance()
@@ -637,16 +657,24 @@ final class VoiceAudioSession {
         self.deactivate = deactivate
     }
 
-    func activate(owner: UUID, category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+    func activate(owner: UUID, exclusive: Bool = false, category: AVAudioSession.Category, mode: AVAudioSession.Mode,
                   options: AVAudioSession.CategoryOptions = [], completion: @escaping @MainActor (Error?) -> Void) {
-        activate(owner: owner, perform: { [configure] in
+        activate(owner: owner, exclusive: exclusive, perform: { [configure] in
             try configure(category, mode, options)
         }, completion: completion)
     }
 
-    func activate(owner: UUID, perform: @escaping @Sendable () throws -> Void,
+    func activate(owner: UUID, exclusive: Bool = false, perform: @escaping @Sendable () throws -> Void,
                   completion: @escaping @MainActor (Error?) -> Void) {
+        // Calls and dictation/playback are exclusive. Cancellable previews may replace each other.
+        guard self.owner == nil || self.owner == owner || (!exclusive && exclusiveOwner == nil) else {
+            completion(Self.busyError)
+            return
+        }
+        let attempt = UUID()
+        activationID = attempt
         self.owner = owner
+        if exclusive { exclusiveOwner = owner }
         queue.async {
             let error: Error?
             do {
@@ -656,7 +684,12 @@ final class VoiceAudioSession {
                 error = configurationError
             }
             DispatchQueue.main.async {
-                completion(self.owner == owner ? error : CancellationError())
+                guard self.owner == owner, self.activationID == attempt else {
+                    completion(CancellationError())
+                    return
+                }
+                if error != nil { self.release(owner: owner) }
+                completion(error)
             }
         }
     }
@@ -664,6 +697,8 @@ final class VoiceAudioSession {
     func release(owner: UUID) {
         guard self.owner == owner else { return }
         self.owner = nil
+        exclusiveOwner = nil
+        activationID = nil
         queue.async(execute: deactivate)
     }
 }

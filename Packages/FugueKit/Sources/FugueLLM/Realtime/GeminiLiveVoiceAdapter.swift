@@ -287,6 +287,9 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
 
         if let toolCall = event["toolCall"] as? [String: Any],
            let functionCalls = toolCall["functionCalls"] as? [[String: Any]] {
+            guard functionCalls.count <= 16 else {
+                return [.serverError(code: "tool_limit", eventID: nil, message: "Too many realtime tool calls")]
+            }
             for call in functionCalls {
                 guard let name = call["name"] as? String, !name.isEmpty else { continue }
                 let callID = (call["id"] as? String) ?? UUID().uuidString
@@ -298,6 +301,10 @@ public struct GeminiLiveVoiceAdapter: RealtimeVoiceProtocolAdapter {
                     argsJSON = str
                 } else {
                     argsJSON = "{}"
+                }
+                guard !callID.isEmpty, callID.utf8.count <= 256, name.utf8.count <= 128,
+                      argsJSON.utf8.count <= 64 * 1024 else {
+                    return [.serverError(code: "tool_limit", eventID: nil, message: "Invalid realtime tool call")]
                 }
                 out.append(.toolCall(callID: callID, name: name, argumentsJSON: argsJSON))
             }

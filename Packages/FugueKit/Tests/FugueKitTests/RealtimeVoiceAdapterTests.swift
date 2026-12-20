@@ -37,6 +37,25 @@ struct RealtimeVoiceAdapterTests {
         parametersSchemaJSON: #"{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"#
     )
 
+    @Test("Realtime adapters reject oversized arguments, identifiers and batches")
+    func boundedToolCalls() {
+        var openAI = OpenAIRealtimeVoiceAdapter()
+        var gemini = GeminiLiveVoiceAdapter()
+        func rejected(_ events: [RealtimeServerEvent]) -> Bool {
+            if case .serverError(let code, _, _) = events.first { return code == "tool_limit" }
+            return false
+        }
+        let call = ["type": "response.function_call_arguments.done", "name": "echo", "call_id": "t"]
+        #expect(rejected(openAI.decodeServerFrame(call.merging(["arguments": String(repeating: "字", count: 22000)]) { $1 }, rates: nil)))
+        #expect(rejected(openAI.decodeServerFrame(call.merging(["call_id": String(repeating: "x", count: 257)]) { $1 }, rates: nil)))
+        for i in 0..<16 {
+            #expect(!rejected(openAI.decodeServerFrame(call.merging(["call_id": "id-\(i)"]) { $1 }, rates: nil)))
+        }
+        #expect(rejected(openAI.decodeServerFrame(call, rates: nil)))
+        let batch = Array(repeating: ["name": "echo", "id": "t"], count: 17)
+        #expect(rejected(gemini.decodeServerFrame(["toolCall": ["functionCalls": batch]], rates: nil)))
+    }
+
     @Test("OpenAI Realtime encodes tools, image frames, and decodes/responds to function calls")
     func openAIRealtimeToolsAndVision() {
         var adapter = OpenAIRealtimeVoiceAdapter()
@@ -205,6 +224,13 @@ struct RealtimeVoiceAdapterTests {
                 }
             }
         }
+        var patient = RealtimeSessionConfiguration(model: "gpt-realtime")
+        patient.pace = .patient
+        let packets = try openAI.flushAutomaticTurnFrames(for: patient).map { frame in
+            try #require(Data(base64Encoded: frame["audio"] as? String ?? "")).count
+        }
+        #expect(packets.allSatisfy { $0 <= openAI.inputSampleRate })
+        #expect(packets.reduce(0, +) == openAI.inputSampleRate * 2 * 8200 / 1000)
         let flush = try #require(openAI.flushAutomaticTurnFrames(for: .init(model: "gpt-realtime")).first?["audio"] as? String)
         #expect((Data(base64Encoded: flush)?.count ?? 0) > openAI.inputSampleRate * 2 * 4)
         let frame = try #require(gemini.flushAutomaticTurnFrames().first?["realtimeInput"] as? [String: Any])
@@ -223,6 +249,9 @@ struct RealtimeVoiceAdapterTests {
         let ackEvents = adapter.decodeServerFrame(["type": "session.updated"], rates: nil)
         #expect(ackEvents == [.setupCompleted, .turnModeUpdated(usesTapTurns: true)])
 
+        _ = adapter.prepareSwitchToAutomaticTurnsFrames(for: .init(model: "gpt-realtime"))
+        #expect(adapter.decodeServerFrame(["type": "session.updated"], rates: nil) == [.setupCompleted, .turnModeUpdated(usesTapTurns: false)])
+        #expect(adapter.decodeServerFrame(["type": "session.updated"], rates: nil) == [.setupCompleted])
         let autoFrames = adapter.switchToAutomaticTurnsFrames(isCoaching: true, builtInSpeakerActive: true)
         #expect(autoFrames.count == 1)
         let session = autoFrames[0]["session"] as? [String: Any]

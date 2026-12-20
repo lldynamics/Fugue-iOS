@@ -174,6 +174,7 @@ struct LiveVoiceMultimodalTests {
             tapToTalk: true,
             tools: tools
         )
+        try #require(voice.state.lastFailure == nil)
         try await waitUntil { voice.state.isReadyForSpeech }
 
         // Verify setup frame carries NON_BLOCKING tool declarations.
@@ -277,6 +278,7 @@ struct LiveVoiceMultimodalTests {
             tapToTalk: true,
             tools: tools
         )
+        try #require(voice.state.lastFailure == nil)
         try await waitUntil { voice.state.isReadyForSpeech }
 
         await voice.sendImage(makeSampleImage(), caption: "Check page")

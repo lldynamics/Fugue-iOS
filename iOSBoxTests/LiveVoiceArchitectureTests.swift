@@ -386,7 +386,7 @@ final class LiveVoiceArchitectureTests: XCTestCase {
         KeychainService.shared.deleteAPIKey(for: provider.credentialID)
         XCTAssertTrue(KeychainService.shared.saveAPIKey(originalKey, for: provider.credentialID))
         mic.continuation.yield(Data(repeating: 2, count: 960))
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil { socket.closed }
         XCTAssertEqual(socket.sentEvents.filter { $0["type"] as? String == "input_audio_buffer.append" }.count, before)
         XCTAssertTrue(socket.closed)
     }

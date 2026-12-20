@@ -266,6 +266,7 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
 
     /// Mutating wrapper allowing adapters to arm any internal mode-switch acknowledgement state.
     mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]]
+    mutating func prepareSwitchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]]
 
     /// Frames sent to switch back from manual tap-to-talk to automatic VAD in-place (when supported).
     func switchToAutomaticTurnsFrames(isCoaching: Bool, builtInSpeakerActive: Bool) -> [[String: Any]]
@@ -320,6 +321,10 @@ public extension RealtimeVoiceProtocolAdapter {
 
     func switchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
         switchToAutomaticTurnsFrames(isCoaching: config.isCoaching, builtInSpeakerActive: config.builtInSpeakerActive)
+    }
+
+    mutating func prepareSwitchToAutomaticTurnsFrames(for config: RealtimeSessionConfiguration) -> [[String: Any]] {
+        switchToAutomaticTurnsFrames(for: config)
     }
 
     mutating func prepareSwitchToTapTurnsFrames() -> [[String: Any]] {

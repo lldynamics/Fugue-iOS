@@ -19,6 +19,10 @@ final class LiveVoiceRegistry {
         entries.append(WeakBox(value: runtime))
     }
 
+    var hasRunningCall: Bool {
+        entries.contains { $0.value?.state.isRunning == true }
+    }
+
     var registeredCount: Int {
         prune()
         return entries.count

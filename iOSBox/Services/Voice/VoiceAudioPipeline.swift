@@ -202,14 +202,14 @@ final class VoiceAudioPipeline {
     ) async throws {
         isVoiceProcessingEnabled = voiceProcessing
         graphHasCapturedAudio = false
-        suppressRouteRebuildUntil = ContinuousClock.now + .milliseconds(500)
+        suppressRouteRebuildUntil = ContinuousClock.now + .milliseconds(1_500)
         let audio = AVAudioSession.sharedInstance()
         let usesMicrophone = pcmInput == nil
 
         let token = audioSessionToken ?? UUID()
         audioSessionToken = token
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            VoiceAudioSession.shared.activate(owner: token, perform: {
+            VoiceAudioSession.shared.activate(owner: token, exclusive: true, perform: {
                 if usesMicrophone {
                     try audio.setCategory(.playAndRecord, mode: voiceProcessing ? .voiceChat : .default,
                                           options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -471,9 +471,11 @@ final class VoiceAudioPipeline {
                 let rawReason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                 let reason = rawReason.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.audioSessionToken != nil else { return }
                     switch reason {
                     case .newDeviceAvailable, .oldDeviceUnavailable:
+                        // Explicit hardware changes must not be lost during graph negotiation.
+                        self.suppressRouteRebuildUntil = nil
                         self.fallbackDisabledVoiceProcessingForCurrentRoute = false
                         self.scheduleHotRouteRebuild(
                             onFirstAudioCaptured: onFirstAudioCaptured,
@@ -560,15 +562,7 @@ final class VoiceAudioPipeline {
     func playedFrames() -> AVAudioFramePosition { output?.renderedFrames ?? 0 }
     func stopAndDiscardPlayback(resumePlayer: Bool) {
         output?.discardPlayback()
-        if !resumePlayer && engine != nil {
-            if pcmInput == nil {
-                engine?.inputNode.removeTap(onBus: 0)
-            }
-            engine?.stop()
-            engine = nil
-            output?.stop()
-            output = nil
-        }
+        if !resumePlayer { tearDownNodesOnly() }
     }
 
     private func tearDownNodesOnly() {
