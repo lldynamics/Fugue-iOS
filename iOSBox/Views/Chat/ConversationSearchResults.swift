@@ -282,6 +282,8 @@ struct ConversationSearchDestination: View {
     @Environment(\.modelContext) private var context
     @State private var switchError: String?
     @State private var enteredChat = false
+    @State private var rowSheet: MessageRowSheet?
+    @State private var rowAlert: ChatAlertItem?
 
     var body: some View {
         let chat = route.conversation
@@ -295,7 +297,13 @@ struct ConversationSearchDestination: View {
                 ScrollView {
                     LazyVStack(spacing: 18) {
                         ForEach(path) { message in
-                            MessageRowView(message: message)
+                            MessageRowView(
+                                message: message,
+                                actions: MessageRowActions(
+                                    onPresentSheet: { rowSheet = $0 },
+                                    onPresentAlert: { rowAlert = $0 }
+                                )
+                            )
                                 .id(message.id)
                         }
                     }
@@ -303,6 +311,7 @@ struct ConversationSearchDestination: View {
                 }
                 .task(id: target.id) { proxy.scrollTo(target.id, anchor: .top) }
             }
+            .modifier(MessageRowSheetHost(sheet: $rowSheet, alert: $rowAlert))
             .navigationTitle("其他分支")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) {

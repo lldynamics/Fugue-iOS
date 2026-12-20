@@ -306,3 +306,118 @@ struct ReplyActivityShareSheet: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+
+private struct MessageEditResendSheet: View {
+    @State var draftText: String
+    let hasAttachments: Bool
+    let onResend: @MainActor (String) -> Void
+    @FocusState private var editFieldFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: DS.Spacing.md) {
+                TextEditor(text: $draftText)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .focused($editFieldFocused)
+                    .padding(DS.Spacing.sm)
+                    .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                            .strokeBorder(DS.Surface.hairline, lineWidth: 1)
+                    )
+                    .padding()
+                    .onAppear {
+                        editFieldFocused = true
+                    }
+
+                Text("保存后将生成新的对话分支并保留原有历史记录。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, DS.Spacing.md)
+            }
+            .navigationTitle("编辑提问并重发")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    let canResend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasAttachments
+                    Button("重新发送") {
+                        let updated = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !updated.isEmpty || hasAttachments else { return }
+                        dismiss()
+                        onResend(updated)
+                    }
+                    .fontWeight(.semibold)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!canResend)
+                }
+            }
+        }
+        .presentationDetents(horizontalSizeClass == .regular ? [.large] : [.medium, .large])
+    }
+}
+
+struct MessageRowSheetHost: ViewModifier {
+    @Binding var sheet: MessageRowSheet?
+    var alert: Binding<ChatAlertItem?>? = nil
+    @State private var pendingSelectedQuote: (String, @MainActor (String) -> Void)?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $sheet, onDismiss: {
+                if let (quote, handler) = pendingSelectedQuote {
+                    pendingSelectedQuote = nil
+                    handler(quote)
+                }
+            }) { active in
+                switch active {
+                case .previewImage(let wrapper):
+                    ImageFullScreenSheet(image: wrapper.image)
+                case .previewDocument(let doc):
+                    SentDocumentPreviewSheet(attachment: doc)
+                case .textSelection(_, let text, let onQuote):
+                    TextSelectionSheet(text: text, onQuote: onQuote.map { handler in
+                        { pendingSelectedQuote = ($0, handler) }
+                    })
+                case .editMessage(_, let initialText, let hasAttachments, let onResend):
+                    MessageEditResendSheet(draftText: initialText, hasAttachments: hasAttachments, onResend: onResend)
+                case .workDocument(let doc, let message):
+                    WorkDocumentEditor(seed: doc, message: message)
+                case .workshop(_, let text):
+                    NavigationStack { ModelWorkshop(mode: .local, input: text) }
+                case .meetingReminders(let message):
+                    MeetingRemindersSheet(reply: message)
+                case .practiceMaterial(let material):
+                    LearningMaterialSheet(material: material)
+                case .claimCheck(_, let message, let text, let version, let sources, let onOpenCitation):
+                    ClaimCheckSheet(
+                        message: message,
+                        version: version,
+                        sources: sources,
+                        open: onOpenCitation,
+                        allowedBook: message.conversation?.activeBookFriend?.bookID,
+                        chapterLimits: message.conversation?.readingChapterLimits ?? [:],
+                        claim: text
+                    )
+                case .exportShare(let payload):
+                    ReplyActivityShareSheet(items: [payload.url])
+                }
+            }
+            .alert(
+                alert?.wrappedValue?.title ?? "",
+                isPresented: Binding(
+                    get: { alert?.wrappedValue != nil },
+                    set: { if !$0 { alert?.wrappedValue = nil } }
+                )
+            ) {
+                Button("好", role: .cancel) { alert?.wrappedValue = nil }
+            } message: {
+                Text(alert?.wrappedValue?.message ?? "")
+            }
+    }
+}

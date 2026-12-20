@@ -70,19 +70,48 @@ struct SourceRelationships: View {
     @Query private var books: [BookVolume]
     @Query(filter: #Predicate<WorkspaceRecord> { $0.kind == "project" }) private var stored: [WorkspaceRecord]
     @State private var book: UUID?
+    @State private var volumes: [BookVolume] = []
+    @State private var projectMemberIDs: Set<UUID>?
+    @State private var savedNotes: [NoteRow] = []
     @State private var links: [LinkRow] = []
     @State private var error: String?
     @State private var loading = false
-    private struct LinkRow: Identifiable {
-        let chat: Conversation
+
+    private struct LinkRow: Identifiable, Sendable {
+        let conversationID: UUID
+        let chatTitle: String
         let id: UUID
         let references: [ReadingCitation]
         let summary: String?
     }
 
+    private struct GoalRow: Identifiable, Sendable {
+        let id: UUID
+        let title: String
+    }
+
+    private struct NoteRow: Identifiable, Sendable {
+        let id: UUID
+        let excerpt: String
+        let citation: ReadingCitation
+        let matchingLinks: [LinkRow]
+        let matchingGoals: [GoalRow]
+    }
+
+    private struct ProjectScopeKey: Equatable {
+        let projectID: UUID?
+        let chatCount: Int
+        let bookCount: Int
+        let storedCount: Int
+    }
+
+    private struct ScanKey: Equatable {
+        let book: UUID?
+        let projectMemberIDs: Set<UUID>?
+        let noteCount: Int
+    }
+
     var body: some View {
-        let project = ChatProject.groups(in: chats, stored: stored).first { $0.id == projectID }
-        let volumes = books.filter { projectID == nil || project?.project.bookIDs.contains($0.id) == true }
         List {
             Picker("书架", selection: $book) {
                 Text("选择").tag(UUID?.none)
@@ -90,18 +119,21 @@ struct SourceRelationships: View {
             }
             if loading { ProgressView() }
             if let error { Text(error).foregroundStyle(DS.StatusText.error) }
-            if let book {
-                let saved = notes.filter { $0.volumeID == book }
+            if book != nil {
                 Section("阅读笔记") {
-                    ForEach(saved) { note in
+                    ForEach(savedNotes) { note in
                         DisclosureGroup {
-                            NavigationLink("回到原文") { SourceReader(source: note.snapshot.citation) }
-                            ForEach(links.filter { row in row.references.contains { VersionLink.overlaps(note.snapshot.citation, $0) } }) { row in
+                            NavigationLink("回到原文") { SourceReader(source: note.citation) }
+                            ForEach(note.matchingLinks) { row in
                                 destination(row)
                             }
-                            if projectID == nil {
-                                ForEach(chats.filter { $0.modeRaw == "study" && $0.assistanceSettings.studyCheckpoint?.material?.contains(note.excerpt) == true }) { goal in
-                                    Button { open(goal) } label: { Label { Text(verbatim: goal.title) } icon: { Image(systemName: "graduationcap") } }
+                            ForEach(note.matchingGoals) { goal in
+                                Button {
+                                    if let chat = chats.first(where: { $0.id == goal.id && !$0.isDeleted }) {
+                                        open(chat)
+                                    }
+                                } label: {
+                                    Label { Text(verbatim: goal.title) } icon: { Image(systemName: "graduationcap") }
                                 }
                             }
                         } label: { Text(verbatim: note.excerpt).lineLimit(2) }
@@ -116,44 +148,108 @@ struct SourceRelationships: View {
             }
         }
         .navigationTitle("引用关系")
-        .task(id: book) {
+        .task(id: ProjectScopeKey(projectID: projectID, chatCount: chats.count, bookCount: books.count, storedCount: stored.count)) {
+            if let projectID {
+                let group = ChatProject.groups(in: chats, stored: stored).first { $0.id == projectID }
+                let allowedBooks = Set(group?.project.bookIDs ?? [])
+                volumes = books.filter { allowedBooks.contains($0.id) }
+                projectMemberIDs = Set(group?.members.map(\.id) ?? [])
+            } else {
+                volumes = books
+                projectMemberIDs = nil
+            }
+        }
+        .task(id: ScanKey(book: book, projectMemberIDs: projectMemberIDs, noteCount: notes.count)) {
             links = []
+            savedNotes = []
             error = nil
             guard let book else { loading = false; return }
             loading = true
             defer { if !Task.isCancelled { loading = false } }
+            let container = context.container
+            let memberIDs = projectMemberIDs
+            let includeStudyGoals = projectID == nil
+            let noteSnapshots = notes.compactMap { note -> ReadingAnnotation.Snapshot? in
+                note.volumeID == book ? note.snapshot : nil
+            }
             do {
-                let members = projectID == nil ? chats : project?.members ?? []
-                var rows: [LinkRow] = []
-                for chat in members where !chat.isDeleted {
-                    try Task.checkCancellation()
-                    await Task.yield()
-                    for message in chat.messages where !message.isDeleted && !message.isContextDivider {
-                        let meta = message.assistanceMetadata
-                        guard !message.isStreaming, !meta.isExcludedFromContext, message.role == .user || message.role == .assistant else { continue }
-                        var refs = ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply,
-                                                     friend: chat.activeBookFriend, limits: chat.readingChapterLimits).sources
-                        if case .book(let source) = meta.quoteOrigin { refs.append(source) }
-                        for material in meta.quotedMaterials ?? [] {
-                            if case .book(let source) = material.origin { refs.append(source) }
-                        }
-                        let used = refs.filter { $0.volumeID == book }
-                        guard !used.isEmpty else { continue }
-                        let stage = chat.assistanceSettings.stageSummaries?.first { $0.sourceIDs.contains(message.id) }
-                        rows.append(.init(chat: chat, id: message.id, references: used, summary: stage?.notes.text))
-                    }
-                }
+                let result = try await Self.scanInBackground(
+                    container: container,
+                    bookID: book,
+                    memberIDs: memberIDs,
+                    noteSnapshots: noteSnapshots,
+                    includeStudyGoals: includeStudyGoals
+                )
                 try Task.checkCancellation()
-                links = rows
+                links = result.links
+                savedNotes = result.notes
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
 
+    @concurrent
+    private static func scanInBackground(
+        container: ModelContainer,
+        bookID: UUID,
+        memberIDs: Set<UUID>?,
+        noteSnapshots: [ReadingAnnotation.Snapshot],
+        includeStudyGoals: Bool
+    ) async throws -> (links: [LinkRow], notes: [NoteRow]) {
+        let bg = ModelContext(container)
+        let allChats = try bg.fetch(FetchDescriptor<Conversation>())
+        var rows: [LinkRow] = []
+        var studyMaterials: [(id: UUID, title: String, material: String)] = []
+        for chat in allChats where !chat.isDeleted {
+            try Task.checkCancellation()
+            if includeStudyGoals, chat.modeRaw == "study",
+               let material = chat.assistanceSettings.studyCheckpoint?.material {
+                studyMaterials.append((chat.id, chat.title, material))
+            }
+            if let memberIDs, !memberIDs.contains(chat.id) { continue }
+            let friend = chat.activeBookFriend
+            let limits = chat.readingChapterLimits
+            let stageSummaries = chat.assistanceSettings.stageSummaries
+            for message in chat.messages where !message.isDeleted && !message.isContextDivider {
+                let meta = message.assistanceMetadata
+                guard !message.isStreaming, !meta.isExcludedFromContext, message.role == .user || message.role == .assistant else { continue }
+                var refs = ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply,
+                                             friend: friend, limits: limits).sources
+                if case .book(let source) = meta.quoteOrigin { refs.append(source) }
+                for material in meta.quotedMaterials ?? [] {
+                    if case .book(let source) = material.origin { refs.append(source) }
+                }
+                let used = refs.filter { $0.volumeID == bookID }
+                guard !used.isEmpty else { continue }
+                let stage = stageSummaries?.first { $0.sourceIDs.contains(message.id) }
+                rows.append(.init(conversationID: chat.id, chatTitle: chat.title, id: message.id, references: used, summary: stage?.notes.text))
+            }
+        }
+        try Task.checkCancellation()
+        let noteRows = noteSnapshots.map { snapshot -> NoteRow in
+            let matchingLinks = rows.filter { row in
+                row.references.contains { VersionLink.overlaps(snapshot.citation, $0) }
+            }
+            let matchingGoals: [GoalRow] = includeStudyGoals
+                ? studyMaterials.compactMap { $0.material.contains(snapshot.excerpt) ? GoalRow(id: $0.id, title: $0.title) : nil }
+                : []
+            return NoteRow(
+                id: snapshot.id,
+                excerpt: snapshot.excerpt,
+                citation: snapshot.citation,
+                matchingLinks: matchingLinks,
+                matchingGoals: matchingGoals
+            )
+        }
+        return (rows, noteRows)
+    }
+
     private func destination(_ row: LinkRow) -> some View {
         Button {
-            if !row.chat.isDeleted { onMessage(.init(conversation: row.chat, messageID: row.id)) }
+            if let chat = chats.first(where: { $0.id == row.conversationID && !$0.isDeleted }) {
+                onMessage(.init(conversation: chat, messageID: row.id))
+            }
         } label: {
-            Label { Text(verbatim: row.chat.title) } icon: { Image(systemName: "arrow.turn.down.right") }
+            Label { Text(verbatim: row.chatTitle) } icon: { Image(systemName: "arrow.turn.down.right") }
         }
     }
 }

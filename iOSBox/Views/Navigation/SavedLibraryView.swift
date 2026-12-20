@@ -99,7 +99,7 @@ struct SavedLibraryItem: Identifiable, Sendable {
     var quoteIsTruncated: Bool { preparedQuote.truncated }
 
     static func markdown(_ items: [Self]) -> String {
-        (["# " + String(localized: "已保存资料", table: "SavedLibrary")] + items.map { item in
+        (["# " + String(localized: "已保存资料")] + items.map { item in
             let sourceID: String
             switch item.origin {
             case .message(let chat, let message):
@@ -116,13 +116,23 @@ struct SavedLibraryItem: Identifiable, Sendable {
 }
 
 struct SavedLibrarySnapshot: Sendable {
-    let id = UUID()
+    let id: Int
     let items: [SavedLibraryItem]
 
     init(_ items: [SavedLibraryItem]) {
-        self.items = items.sorted { lhs, rhs in
+        let sorted = items.sorted { lhs, rhs in
             lhs.date == rhs.date ? lhs.id < rhs.id : lhs.date > rhs.date
         }
+        self.items = sorted
+        var hasher = Hasher()
+        hasher.combine(sorted.count)
+        for item in sorted {
+            hasher.combine(item.id)
+            hasher.combine(item.date.timeIntervalSinceReferenceDate.bitPattern)
+            hasher.combine(item.text.utf8.count)
+            hasher.combine(item.annotation.utf8.count)
+        }
+        self.id = hasher.finalize()
     }
 
     @concurrent func search(_ query: String) async throws -> [SavedLibraryItem] {
@@ -221,7 +231,7 @@ struct SavedLibraryContents: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private struct SearchKey: Equatable {
-        let snapshotID: UUID
+        let snapshotID: Int
         let query: String
     }
 
@@ -244,7 +254,7 @@ struct SavedLibraryContents: View {
     private var showingSaved: Bool { search == nil || scope == .saved }
 
     private var fieldPrompt: Text {
-        if showingSaved { return Text("搜索收藏、摘录或批注", tableName: "SavedLibrary") }
+        if showingSaved { return Text("搜索收藏、摘录或批注") }
         return scope == .books ? Text("搜索书名或章节") : Text("搜索对话")
     }
 
@@ -287,7 +297,7 @@ struct SavedLibraryContents: View {
             }
         } footer: {
             if showingSaved {
-                Text("这里只搜索你主动保存的资料，不搜索个人记忆。", tableName: "SavedLibrary")
+                Text("这里只搜索你主动保存的资料，不搜索个人记忆。")
                     .foregroundStyle(DS.Surface.inkSecondary)
             }
         }
@@ -364,10 +374,10 @@ struct SavedLibraryContents: View {
         .sheet(item: $collected) { WorkDocumentEditor(seed: $0) }
         .fileExporter(isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }),
                       document: export, contentType: ReadingNotesDocument.markdownType,
-                      defaultFilename: String(localized: "已保存资料", table: "SavedLibrary") + ".md") { result in
+                      defaultFilename: String(localized: "已保存资料") + ".md") { result in
             if case .failure(let failure) = result { error = failure.localizedDescription }
         }
-        .alert(Text("无法打开资料", tableName: "SavedLibrary"), isPresented: Binding(
+        .alert(Text("无法打开资料"), isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) { Button("好") { error = nil } } message: { Text(verbatim: error ?? "") }
     }
@@ -389,7 +399,7 @@ struct SavedLibraryContents: View {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(DS.Surface.card)
             } else if items.isEmpty {
                 ContentUnavailableView {
-                    Label { Text("没有可显示的已保存资料", tableName: "SavedLibrary") } icon: { Image(systemName: "bookmark") }
+                    Label { Text("没有可显示的已保存资料") } icon: { Image(systemName: "bookmark") }
                 }
                 .listRowBackground(Color.clear)
             } else {
@@ -427,7 +437,7 @@ struct SavedLibraryContents: View {
         .scrollContentBackground(.hidden)
         .background(DS.Surface.canvas.ignoresSafeArea())
         .accessibilityIdentifier("library.saved.list")
-        .navigationTitle(search == nil ? Text("已保存资料", tableName: "SavedLibrary") : Text("搜索资料库"))
+        .navigationTitle(search == nil ? Text("已保存资料") : Text("搜索资料库"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
@@ -440,7 +450,7 @@ struct SavedLibraryContents: View {
             if showingSaved && !choosing {
                 ToolbarItem(placement: .primaryAction) {
                     Button { export = ReadingNotesDocument(markdown: SavedLibraryItem.markdown(items)) } label: {
-                        Label { Text("导出这些资料", tableName: "SavedLibrary") } icon: { Image(systemName: "square.and.arrow.up") }
+                        Label { Text("导出这些资料") } icon: { Image(systemName: "square.and.arrow.up") }
                     }
                     .disabled(items.isEmpty)
                     .accessibilityIdentifier("library.saved.export")
@@ -519,11 +529,11 @@ struct SavedLibraryContents: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "查看出处", table: "SavedLibrary"))))
+                .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "查看出处"))))
                 .accessibilityIdentifier(isPreview ? "library.preview.source" : "library.saved.source")
             } else {
                 title
-                Text("原始资料不在这台设备", tableName: "SavedLibrary").font(.caption).foregroundStyle(DS.Surface.inkSecondary)
+                Text("原始资料不在这台设备").font(.caption).foregroundStyle(DS.Surface.inkSecondary)
             }
             if item.canQuote { Text(verbatim: item.text).lineLimit(4) }
             attachmentLabels(for: item)
@@ -551,12 +561,12 @@ struct SavedLibraryContents: View {
             do { try onQuote([item]) }
             catch { self.error = error.localizedDescription }
         } label: {
-            Label { Text("引用到新对话", tableName: "SavedLibrary") } icon: { Image(systemName: "quote.bubble") }
+            Label { Text("引用到新对话") } icon: { Image(systemName: "quote.bubble") }
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: DS.TouchTarget.minimum)
         }
         .tint(AppPreferences.shared.accentTheme.readableText)
-        .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "引用到新对话", table: "SavedLibrary"))))
+        .accessibilityLabel(Text(verbatim: item.actionLabel(String(localized: "引用到新对话"))))
         .accessibilityIdentifier(isPreview ? "library.preview.quote" : "library.saved.quote")
 
         LearningMaterialButton(text: item.text, sourceTitle: item.sourceLabel, origin: item.origin)

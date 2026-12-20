@@ -13,33 +13,10 @@ struct MessageRowView: View {
 
     var isReading: Bool { message.conversation?.readingVolumeID != nil }
 
-    struct WorkshopLaunch: Identifiable {
-        let id = UUID()
-        let text: String
-    }
-    struct ClaimLaunch: Identifiable {
-        let id = UUID()
-        let text: String
-        let version: ClaimCheckRecord.Version
-    }
-    @State var workDocument: WorkDocument?
-    @State var workshop: WorkshopLaunch?
-    @State var practiceMaterial: LearningMaterial?
-    @State var showsMeetingReminders = false
-    @State var checkingClaim: ClaimLaunch?
     @State var copiedToastText: String?
     @State var copyToastToken = UUID()
-    @State var exportShareItem: ExportSharePayload?
-    @State var exportErrorMessage: String?
-    @State var previewImage: IdentifiableImage?
-    @State var previewDocument: MessageAttachment?
-    @State var showEditSheet = false
-    @FocusState var editFieldFocused: Bool
-    @State var showTextSelectionSheet = false
-    @State var pendingSelectedQuote: String?
     @State var inlineSelection = ReplyTextSelection()
     @State var showReplyDetails = false
-    @State var editDraftText = ""
     @State var preferences = AppPreferences.shared
     @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
     @Environment(\.colorScheme) var colorScheme

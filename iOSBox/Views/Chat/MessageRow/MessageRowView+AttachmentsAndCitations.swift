@@ -152,60 +152,6 @@ extension MessageRowView {
                 }
             }
         }
-        .sheet(item: $previewImage) { wrapper in
-            ImageFullScreenSheet(image: wrapper.image)
-        }
-        .sheet(item: $previewDocument) { doc in
-            SentDocumentPreviewSheet(attachment: doc)
-        }
-        .sheet(isPresented: $showEditSheet) {
-            NavigationStack {
-                VStack(spacing: DS.Spacing.md) {
-                    TextEditor(text: $editDraftText)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
-                        .focused($editFieldFocused)
-                        .padding(DS.Spacing.sm)
-                        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                .strokeBorder(DS.Surface.hairline, lineWidth: 1)
-                        )
-                        .padding()
-                        .onAppear {
-                            editFieldFocused = true
-                        }
-
-                    Text("保存后将生成新的对话分支并保留原有历史记录。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, DS.Spacing.md)
-                }
-                .navigationTitle("编辑提问并重发")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showEditSheet = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        let canResend = !editDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
-                        Button("重新发送") {
-                            let updated = editDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !updated.isEmpty || !attachments.isEmpty else { return }
-                            showEditSheet = false
-                            actions.onEditAndResend?(updated)
-                        }
-                        .fontWeight(.semibold)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!canResend)
-                    }
-                }
-            }
-            .presentationDetents(horizontalSizeClass == .regular ? [.large] : [.medium, .large])
-        }
-        .sheet(isPresented: $showTextSelectionSheet) {
-            TextSelectionSheet(text: message.content)
-        }
     }
 
     func quotedExcerptBox(_ quote: String, theme: DS.AccentTheme) -> some View {
@@ -278,7 +224,7 @@ extension MessageRowView {
                         if let uiImg = att.cachedImage {
                             VStack(alignment: .leading, spacing: 0) {
                                 Button {
-                                    previewImage = IdentifiableImage(image: uiImg)
+                                    actions.onPresentSheet?(.previewImage(IdentifiableImage(image: uiImg)))
                                 } label: {
                                     Image(uiImage: uiImg)
                                         .resizable()
@@ -301,7 +247,7 @@ extension MessageRowView {
                                             Button(version.instruction) {
                                                 if let data = version.hydratedPNG(from: .shared),
                                                    let image = UIImage(data: data) {
-                                                    previewImage = IdentifiableImage(image: image)
+                                                    actions.onPresentSheet?(.previewImage(IdentifiableImage(image: image)))
                                                 }
                                             }
                                         }
@@ -323,7 +269,7 @@ extension MessageRowView {
 
             ForEach(items.filter { $0.kind == .document }) { doc in
                 Button {
-                    previewDocument = doc
+                    actions.onPresentSheet?(.previewDocument(doc))
                 } label: {
                     HStack(spacing: DS.Spacing.sm) {
                         Image(systemName: doc.mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")

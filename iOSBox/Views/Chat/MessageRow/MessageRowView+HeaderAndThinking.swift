@@ -259,7 +259,14 @@ extension MessageRowView {
                     allowedBook: message.conversation?.activeBookFriend?.bookID,
                     chapterLimits: message.conversation?.readingChapterLimits ?? [:])
                 Button {
-                    checkingClaim = .init(text: message.content, version: .init(message))
+                    actions.onPresentSheet?(.claimCheck(
+                        id: UUID(),
+                        message: message,
+                        text: message.content,
+                        version: .init(message),
+                        sources: claimSources(),
+                        onOpenCitation: actions.onOpenCitation
+                    ))
                 } label: {
                     if let latest {
                         Label(latest.summary, systemImage: latest.needsReview ? "exclamationmark.triangle" : "text.badge.checkmark")
@@ -271,7 +278,7 @@ extension MessageRowView {
                 }.font(.footnote).accessibilityIdentifier("reply.claimRecords")
             }
             if !message.isStreaming, MeetingActionItem.hasActionList(message.content) {
-                Button { showsMeetingReminders = true } label: {
+                Button { actions.onPresentSheet?(.meetingReminders(message)) } label: {
                     Label("选择会议待办", systemImage: "checklist")
                 }
                 .accessibilityIdentifier("reply.meetingReminders")
@@ -291,38 +298,26 @@ extension MessageRowView {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(item: $previewImage) { wrapper in
-            ImageFullScreenSheet(image: wrapper.image)
-        }
-        .sheet(item: $previewDocument) { doc in
-            SentDocumentPreviewSheet(attachment: doc)
-        }
-        .sheet(isPresented: $showTextSelectionSheet, onDismiss: {
-            if let quote = pendingSelectedQuote {
-                pendingSelectedQuote = nil
-                actions.onQuote?(quote)
+    }
+
+    func resolvedClaimSources() -> [ReadingCitation] {
+        let meta = message.assistanceMetadata
+        let references = actions.onOpenCitation != nil && (meta.knowledgeEvidence != nil || meta.bookReply != nil)
+            ? ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply, friend: message.conversation?.activeBookFriend,
+                                limits: message.conversation?.readingChapterLimits ?? [:])
+            : ReadingReferences()
+        if !references.sources.isEmpty { return references.sources }
+        guard message.isSynthesis, let group = message.comparisonGroupID, let conversation = message.conversation else { return [] }
+        var sources: [ReadingCitation] = []
+        for candidate in ArenaSynthesis.eligibleSources(in: conversation.messages, groupID: group) {
+            let info = candidate.assistanceMetadata
+            let refs = ReadingReferences(knowledge: info.knowledgeEvidence, book: info.bookReply,
+                                         friend: conversation.activeBookFriend, limits: conversation.readingChapterLimits)
+            for source in refs.sources where !sources.contains(where: { $0.volumeID == source.volumeID && $0.excerpt == source.excerpt }) {
+                sources.append(source)
             }
-        }) {
-            TextSelectionSheet(text: message.content, onQuote: actions.onQuote != nil ? { pendingSelectedQuote = $0 } : nil)
         }
-        .sheet(item: $workDocument) { WorkDocumentEditor(seed: $0, message: message) }
-        .sheet(item: $workshop) { item in NavigationStack { ModelWorkshop(mode: .local, input: item.text) } }
-        .sheet(isPresented: $showsMeetingReminders) { MeetingRemindersSheet(reply: message) }
-        .sheet(item: $practiceMaterial) { LearningMaterialSheet(material: $0) }
-        .sheet(item: $checkingClaim) { item in
-            ClaimCheckSheet(message: message, version: item.version, sources: claimSources(), open: actions.onOpenCitation, allowedBook: message.conversation?.activeBookFriend?.bookID, chapterLimits: message.conversation?.readingChapterLimits ?? [:], claim: item.text)
-        }
-        .sheet(item: $exportShareItem) { payload in
-            ReplyActivityShareSheet(items: [payload.url])
-        }
-        .alert("导出失败", isPresented: Binding(
-            get: { exportErrorMessage != nil },
-            set: { if !$0 { exportErrorMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { exportErrorMessage = nil }
-        } message: {
-            Text(exportErrorMessage ?? "")
-        }
+        return sources
     }
 
     func triggerCopiedToast(_ label: String) {
@@ -349,9 +344,9 @@ extension MessageRowView {
                 date: message.createdAt,
                 markdown: message.content
             )
-            exportShareItem = ExportSharePayload(url: url)
+            actions.onPresentSheet?(.exportShare(ExportSharePayload(url: url)))
         } catch {
-            exportErrorMessage = error.localizedDescription
+            actions.onPresentAlert?(ChatAlertItem(title: String(localized: "导出失败"), message: error.localizedDescription))
         }
     }
 

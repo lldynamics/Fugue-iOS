@@ -70,6 +70,7 @@ struct ChatDetailView: View {
     @State var readingPlace = BookReadingPlace()
     @State var hasInlineBook = false
     @State var sheetHandoff = SheetHandoffState<ChatActiveSheet>()
+    @State var rowSheet: MessageRowSheet?
     @State var pendingSheetDismissAction: (() -> Void)?
     @State var pendingReaderCoverDismissAction: (() -> Void)?
     @State var infoAlert: ChatAlertItem?
@@ -208,6 +209,8 @@ struct ChatDetailView: View {
         var actions = MessageRowActions()
         actions.onOpenCitation = { openCitation($0) }
         actions.onOpenQuoteOrigin = { openQuoteOrigin($0) }
+        actions.onPresentSheet = { rowSheet = $0 }
+        actions.onPresentAlert = { infoAlert = $0 }
         // Legacy comparisons remain readable and editable as history, but do not
         // expose branch/revision switching or generation against an archived candidate.
         let isGroup = conversation.isGroupMode
@@ -256,7 +259,7 @@ struct ChatDetailView: View {
                     presentHistoryError(String(localized: "更改未保存，请重试。"))
                 }
             }
-            if !preferences.simpleDailyMode && !isGroup {
+            if !AppPreferences.shared.simpleDailyMode && !isGroup {
                 actions.onToggleExcludeFromContext = {
                     if !chat.mutations.toggleContextExclusion(for: msg, context: modelContext) {
                         presentHistoryError(String(localized: "更改未保存，请重试。"))
@@ -385,6 +388,7 @@ struct ChatDetailView: View {
             // Resolve the selected sheet’s view type when the sheet opens.
             AnyView(sheetContent(for: sheet))
         }
+        .modifier(MessageRowSheetHost(sheet: $rowSheet))
         .sheet(item: $collapsedArtifactSheet) { item in
             ArtifactPreviewSheet(language: item.language, code: item.code)
         }

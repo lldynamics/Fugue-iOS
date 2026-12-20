@@ -20,8 +20,46 @@ struct MeetingActionItem: Identifiable {
     private static let bullet = try! NSRegularExpression(pattern: #"^(?:[-*+•]|\d+[.)、．])\s+"#)
     private static let datePattern = try! NSRegularExpression(pattern: #"(?<![0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[ T]([0-9]{2}:[0-9]{2}))?(?![0-9:])"#)
 
+    private static let fastActionTokens = [
+        "- [ ] ", "待办", "待辦", "行动项", "行動項", "后续行动", "後續行動",
+        "action item", "next step", "todo", "to-do",
+        "アクションアイテム", "対応事項", "タスク"
+    ]
+    private final class CacheBox: NSObject {
+        let value: Bool
+        init(_ value: Bool) { self.value = value }
+    }
+    private nonisolated(unsafe) static let actionListCache: NSCache<NSString, CacheBox> = {
+        let cache = NSCache<NSString, CacheBox>()
+        cache.countLimit = 256
+        return cache
+    }()
+
     static func hasActionList(_ text: String) -> Bool {
-        heading.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil || text.contains("- [ ] ")
+        guard text.utf8.count >= 4 else { return false }
+        let key: NSString
+        if text.utf8.count <= 256 {
+            key = text as NSString
+        } else {
+            let digest = SHA256.hash(data: Data(text.utf8))
+            key = "h:\(text.utf8.count):\(digest.map { String(format: "%02x", $0) }.joined())" as NSString
+        }
+        if let cached = actionListCache.object(forKey: key) {
+            return cached.value
+        }
+        let result: Bool
+        if text.contains("- [ ] ") {
+            result = true
+        } else {
+            let lowered = text.lowercased()
+            if fastActionTokens.contains(where: { lowered.contains($0) }) {
+                result = heading.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+            } else {
+                result = false
+            }
+        }
+        actionListCache.setObject(CacheBox(result), forKey: key)
+        return result
     }
 
     static func parse(_ text: String) -> [Self] {

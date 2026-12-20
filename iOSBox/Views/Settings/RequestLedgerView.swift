@@ -15,6 +15,7 @@ private struct RequestLedgerRecordsProvider<Content: View>: View {
         period: LedgerPeriod,
         referenceDate: Date,
         now: Date,
+        allTimeFetchLimit: Int,
         @ViewBuilder content: @escaping ([RequestRecord], [RequestRecord]) -> Content
     ) {
         self.content = content
@@ -27,7 +28,11 @@ private struct RequestLedgerRecordsProvider<Content: View>: View {
                 order: .reverse
             )
         } else {
-            _periodRecords = Query(sort: \RequestRecord.startedAt, order: .reverse)
+            var descriptor = FetchDescriptor<RequestRecord>(
+                sortBy: [SortDescriptor(\RequestRecord.startedAt, order: .reverse)]
+            )
+            descriptor.fetchLimit = allTimeFetchLimit
+            _periodRecords = Query(descriptor)
         }
         let monthInterval = Calendar.current.dateInterval(of: .month, for: now) ?? DateInterval(start: now, duration: 0)
         let monthStart = monthInterval.start
@@ -66,6 +71,7 @@ struct RequestLedgerView: View {
     @State private var providerID: UUID?
     @State private var modelID: String?
     @State private var visibleLimit = 50
+    @State private var allTimeFetchLimit = 500
     @State private var showsFilters = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -140,6 +146,7 @@ struct RequestLedgerView: View {
 
     private func resetListingPagination() {
         visibleLimit = 50
+        allTimeFetchLimit = 500
         autoPriceFeedback = nil
     }
 
@@ -187,7 +194,12 @@ struct RequestLedgerView: View {
     }
 
     var body: some View {
-        RequestLedgerRecordsProvider(period: period, referenceDate: referenceDate, now: currentMonthAnchor) { records, currentMonthModelRecords in
+        RequestLedgerRecordsProvider(
+            period: period,
+            referenceDate: referenceDate,
+            now: currentMonthAnchor,
+            allTimeFetchLimit: allTimeFetchLimit
+        ) { records, currentMonthModelRecords in
             ledgerContent(records: records, currentMonthModelRecords: currentMonthModelRecords)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
@@ -428,10 +440,9 @@ struct RequestLedgerView: View {
                     }
                 }
 
-                let groups = RequestLedger.groups(modelRows)
-                let rankedSpeedGroups = Array(groups.filter { $0.medianTPS != nil }.prefix(6))
-
                 if benchmarkOnly {
+                    let groups = RequestLedger.groups(modelRows)
+                    let rankedSpeedGroups = Array(groups.filter { $0.medianTPS != nil }.prefix(6))
                     let speedSummary = overallMedianTPS(in: modelRows)
                     if let speedSummary {
                         Section {
@@ -442,9 +453,8 @@ struct RequestLedgerView: View {
                     } else if groups.isEmpty {
                         Section { Text(emptyMessage).foregroundStyle(.secondary) }
                     }
-                }
 
-                if benchmarkOnly && !groups.isEmpty {
+                    if !groups.isEmpty {
                     Section {
                         if rankedSpeedGroups.count >= 2 {
                             VStack(alignment: .leading, spacing: 6) {
@@ -503,6 +513,7 @@ struct RequestLedgerView: View {
                     } footer: {
                         Text("按服务商、模型和请求类型分组。首段包含思考；正文为首个正文片段。速度仅统计完整流式回复，用 API 返回的输出 Token 除以首末输出间隔，可能包含思考 Token。不同提示词和输入长度会影响结果。")
                     }
+                    }
                 }
 
                 if !benchmarkOnly && !rows.isEmpty {
@@ -556,6 +567,11 @@ struct RequestLedgerView: View {
                         }
                         if rows.count > visibleLimit {
                             Button("显示更多") { visibleLimit += 50 }
+                        } else if period == .all && records.count >= allTimeFetchLimit {
+                            Button("显示更多") {
+                                allTimeFetchLimit += 500
+                                visibleLimit += 50
+                            }
                         }
                     }
                 }
@@ -564,7 +580,7 @@ struct RequestLedgerView: View {
             .frame(maxWidth: horizontalSizeClass == .regular ? 960 : .infinity)
             .frame(maxWidth: .infinity)
             .background(DS.Surface.grouped.ignoresSafeArea())
-            .navigationTitle(benchmarkOnly ? String(localized: "模型测速", table: "AdvancedSettings") : String(localized: "用量与费用账本"))
+            .navigationTitle(benchmarkOnly ? String(localized: "模型测速") : String(localized: "用量与费用账本"))
             .toolbar {
                 if let onClose {
                     ToolbarItem(placement: .cancellationAction) {

@@ -50,9 +50,40 @@ struct ChatAlertItem: Identifiable {
     let message: String
 }
 
+/// Consolidates message-row sheets hoisted to the enclosing timeline host so every row avoids mounting 10+ modal modifiers.
+enum MessageRowSheet: Identifiable {
+    case previewImage(IdentifiableImage)
+    case previewDocument(MessageAttachment)
+    case textSelection(id: UUID, text: String, onQuote: (@MainActor (String) -> Void)?)
+    case editMessage(id: UUID, initialText: String, hasAttachments: Bool, onResend: @MainActor (String) -> Void)
+    case workDocument(WorkDocument, message: ChatMessage)
+    case workshop(id: UUID, text: String)
+    case meetingReminders(ChatMessage)
+    case practiceMaterial(LearningMaterial)
+    case claimCheck(id: UUID, message: ChatMessage, text: String, version: ClaimCheckRecord.Version, sources: [ReadingCitation], onOpenCitation: (@MainActor (ReadingCitation) -> Void)?)
+    case exportShare(ExportSharePayload)
+
+    var id: String {
+        switch self {
+        case .previewImage(let img): return "img-\(img.id.uuidString)"
+        case .previewDocument(let doc): return "doc-\(doc.id.uuidString)"
+        case .textSelection(let id, _, _): return "sel-\(id.uuidString)"
+        case .editMessage(let id, _, _, _): return "edit-\(id.uuidString)"
+        case .workDocument(let doc, _): return "work-\(doc.id.uuidString)"
+        case .workshop(let id, _): return "shop-\(id.uuidString)"
+        case .meetingReminders(let msg): return "meet-\(msg.id.uuidString)"
+        case .practiceMaterial(let mat): return "prac-\(mat.id.uuidString)"
+        case .claimCheck(let id, _, _, _, _, _): return "claim-\(id.uuidString)"
+        case .exportShare(let payload): return "exp-\(payload.id.uuidString)"
+        }
+    }
+}
+
 /// Bundles optional message-level action callbacks to replace dozens of closure arguments on `MessageRowView`.
 @MainActor
 struct MessageRowActions {
+    var onPresentSheet: (@MainActor (MessageRowSheet) -> Void)? = nil
+    var onPresentAlert: (@MainActor (ChatAlertItem) -> Void)? = nil
     var onOpenQuoteOrigin: (@MainActor (QuoteOrigin) -> Void)? = nil
     var onOpenCitation: (@MainActor (ReadingCitation) -> Void)? = nil
     var onSwitchBranch: (@MainActor (ChatMessage) -> Void)? = nil

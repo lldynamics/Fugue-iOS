@@ -107,7 +107,7 @@ struct PhoneLibraryView: View {
                 .accessibilityIdentifier("library.projects")
                 Button { showsLearning = true } label: {
                     Label {
-                        Text("继续学习", tableName: "ContinueLearning")
+                        Text("继续学习")
                     } icon: { Image(systemName: "graduationcap") }
                     .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
                     .dsCard(fill: DS.Surface.card)
@@ -144,7 +144,7 @@ struct PhoneLibraryView: View {
             NavigationLink { PersonalMemoryView() } label: {
                 VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
                     Label("个人记忆", systemImage: "brain.head.profile").font(.subheadline.weight(.semibold))
-                    Text("记忆独立管理，不会混入资料搜索或引用。", tableName: "SavedLibrary")
+                    Text("记忆独立管理，不会混入资料搜索或引用。")
                         .font(.footnote).foregroundStyle(DS.Surface.inkSecondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
@@ -155,21 +155,25 @@ struct PhoneLibraryView: View {
         }
     }
 
-    private var previews: [SavedLibraryItem] {
-        guard wide, !dynamicTypeSize.isAccessibilitySize else { return [] }
-        let messages = bookmarkedMessages.compactMap(SavedLibraryItem.init(message:))
-        let notes = readingAnnotations.prefix(3).map { SavedLibraryItem(note: $0.snapshot) }
-        return SavedLibrarySnapshot(Array(messages) + notes).items.prefix(3).map { $0 }
+    private var previewSnapshot: SavedLibrarySnapshot? {
+        guard wide, !dynamicTypeSize.isAccessibilitySize else { return nil }
+        var combined = bookmarkedMessages.compactMap(SavedLibraryItem.init(message:))
+        combined.append(contentsOf: readingAnnotations.prefix(3).map { SavedLibraryItem(note: $0.snapshot) })
+        guard !combined.isEmpty else { return nil }
+        combined.sort { lhs, rhs in
+            lhs.date == rhs.date ? lhs.id < rhs.id : lhs.date > rhs.date
+        }
+        return SavedLibrarySnapshot(Array(combined.prefix(3)))
     }
 
     var body: some View {
-        let recent = previews
+        let recent = previewSnapshot
         ScrollView {
             HStack(alignment: .top, spacing: DS.Spacing.xxl) {
                 directory.frame(maxWidth: .infinity, alignment: .leading)
-                if !recent.isEmpty {
+                if let recent {
                     SavedLibraryContents(
-                        snapshot: SavedLibrarySnapshot(recent), bookIDs: Set(books.map(\.id)),
+                        snapshot: recent, bookIDs: Set(books.map(\.id)),
                         onOpenMessage: onOpenSavedMessage,
                         onQuote: { items in
                             onOpenConversation(try SavedLibraryDraft.create(for: items, in: modelContext))
@@ -179,7 +183,7 @@ struct PhoneLibraryView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .frame(maxWidth: recent.isEmpty ? 720 : 1160, alignment: .leading)
+            .frame(maxWidth: recent == nil ? 720 : 1160, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, DS.Spacing.lg)
             .padding(.top, DS.Spacing.xs)

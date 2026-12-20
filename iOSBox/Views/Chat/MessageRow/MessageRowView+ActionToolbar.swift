@@ -12,7 +12,7 @@ extension MessageRowView {
         }
 
         Button {
-            showTextSelectionSheet = true
+            actions.onPresentSheet?(.textSelection(id: UUID(), text: message.content, onQuote: nil))
         } label: {
             Label("选择文本", systemImage: "selection.pin.in.out")
         }
@@ -25,10 +25,14 @@ extension MessageRowView {
             }
         }
 
-        if actions.onEditAndResend != nil {
+        if let onEditAndResend = actions.onEditAndResend {
             Button {
-                editDraftText = message.content
-                showEditSheet = true
+                actions.onPresentSheet?(.editMessage(
+                    id: UUID(),
+                    initialText: message.content,
+                    hasAttachments: !message.attachments.isEmpty,
+                    onResend: onEditAndResend
+                ))
             } label: {
                 Label("编辑重发", systemImage: "pencil")
             }
@@ -93,10 +97,14 @@ extension MessageRowView {
 
     @ViewBuilder
     func userActionButtons(meta: AssistanceMetadata, attachments: [MessageAttachment]) -> some View {
-        if actions.onEditAndResend != nil && (!message.content.isEmpty || !attachments.isEmpty) {
+        if let onEditAndResend = actions.onEditAndResend, (!message.content.isEmpty || !attachments.isEmpty) {
             Button {
-                editDraftText = message.content
-                showEditSheet = true
+                actions.onPresentSheet?(.editMessage(
+                    id: UUID(),
+                    initialText: message.content,
+                    hasAttachments: !attachments.isEmpty,
+                    onResend: onEditAndResend
+                ))
             } label: {
                 Label("编辑重发", systemImage: "pencil")
                     .font(.footnote)
@@ -179,12 +187,23 @@ extension MessageRowView {
                     .accessibilityLabel("引用追问")
                     .accessibilityIdentifier("reply.followUp")
                     .contextMenu {
-                        Button("选择文本") { showTextSelectionSheet = true }
+                        Button("选择文本") {
+                            actions.onPresentSheet?(.textSelection(id: UUID(), text: message.content, onQuote: actions.onQuote))
+                        }
                     }
                 }
                 Menu {
                     if canCheckClaim {
-                        Button("逐条核对出处") { checkingClaim = .init(text: inlineSelection.text ?? message.content, version: .init(message)) }
+                        Button("逐条核对出处") {
+                            actions.onPresentSheet?(.claimCheck(
+                                id: UUID(),
+                                message: message,
+                                text: inlineSelection.text ?? message.content,
+                                version: .init(message),
+                                sources: resolvedClaimSources(),
+                                onOpenCitation: actions.onOpenCitation
+                            ))
+                        }
                     }
                     if !message.content.isEmpty {
                         if let mark = actions.onMarkStageConclusion {
@@ -193,19 +212,28 @@ extension MessageRowView {
                         }
                         Button("用这段练习") {
                             let origin = message.conversation.map { QuoteOrigin.message(conversationID: $0.id, messageID: message.id) }
-                            practiceMaterial = LearningMaterial(text: inlineSelection.text ?? message.content,
-                                                                sourceTitle: message.conversation?.title ?? exportSpeaker,
-                                                                origin: origin)
+                            actions.onPresentSheet?(.practiceMaterial(LearningMaterial(
+                                text: inlineSelection.text ?? message.content,
+                                sourceTitle: message.conversation?.title ?? exportSpeaker,
+                                origin: origin
+                            )))
                         }
                         .accessibilityIdentifier("reply.practiceMaterial")
                         Button("成果文档") {
-                            workDocument = WorkDocument(title: message.conversation?.title ?? exportSpeaker,
-                                                        body: inlineSelection.text ?? message.content,
-                                                        projectID: message.conversation?.assistanceSettings.project?.id)
+                            actions.onPresentSheet?(.workDocument(
+                                WorkDocument(
+                                    title: message.conversation?.title ?? exportSpeaker,
+                                    body: inlineSelection.text ?? message.content,
+                                    projectID: message.conversation?.assistanceSettings.project?.id
+                                ),
+                                message: message
+                            ))
                         }
-                        Button("选择会议待办") { showsMeetingReminders = true }
+                        Button("选择会议待办") { actions.onPresentSheet?(.meetingReminders(message)) }
                     }
-                    Button("在本机处理选文") { workshop = .init(text: inlineSelection.text ?? message.content) }
+                    Button("在本机处理选文") {
+                        actions.onPresentSheet?(.workshop(id: UUID(), text: inlineSelection.text ?? message.content))
+                    }
                     // Frequent, non-destructive actions sit in one compact row at the top of the menu.
                     if !message.content.isEmpty || actions.onToggleBookmark != nil {
                         ControlGroup {
@@ -229,7 +257,7 @@ extension MessageRowView {
                             }
                             if !message.content.isEmpty {
                                 Button {
-                                    showTextSelectionSheet = true
+                                    actions.onPresentSheet?(.textSelection(id: UUID(), text: message.content, onQuote: actions.onQuote))
                                 } label: {
                                     Label("选择文本", systemImage: "selection.pin.in.out")
                                 }

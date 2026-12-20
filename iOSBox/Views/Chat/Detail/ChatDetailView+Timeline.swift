@@ -394,9 +394,9 @@ extension ChatDetailView {
     private func historicalComparisonBadge(selected: Bool) -> some View {
         Label {
             if selected {
-                Text("历史对比 · 已标记采纳", tableName: "HistoricalComparison")
+                Text("历史对比 · 已标记采纳")
             } else {
-                Text("历史对比 · 未标记采纳", tableName: "HistoricalComparison")
+                Text("历史对比 · 未标记采纳")
             }
         } icon: {
             Image(systemName: selected ? "checkmark.circle" : "circle")
@@ -425,7 +425,7 @@ extension ChatDetailView {
             if let clearedHistory { undoClearBar(clearedHistory) }
             if let pending = session.pendingApproval { webpageApprovalBar(pending) }
             if conversation.isGroupMode {
-                Text(String(localized: "历史圆桌只供查看。可从右上角菜单分享与导出。", table: "HistoricalRoundtable"))
+                Text(String(localized: "历史圆桌只供查看。可从右上角菜单分享与导出。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, DS.Spacing.md)
@@ -529,9 +529,8 @@ extension ChatDetailView {
 
                 if !compact {
                     Text(
-                        friend.map { String(localized: "和《\($0.bookTitle)》中的\($0.name)聊聊天。") } ?? (conversation.isGroupMode
-                            ? String(localized: "像真人群聊一样抛出一句话，不同模型扮演的角色会互相接话、挑刺反驳或向你反问；你也可以随时输入 @ 点名或插话打断。")
-                            : String(localized: "支持随时在底部切换不同服务商的模型接力回答，也可发送图片与 PDF 文档。"))
+                        friend.map { String(localized: "和《\($0.bookTitle)》中的\($0.name)聊聊天。") }
+                            ?? String(localized: "支持随时在底部切换不同服务商的模型接力回答，也可发送图片与 PDF 文档。")
                     )
                     .font(.footnote)
                     .foregroundStyle(DS.Surface.inkSecondary)
@@ -548,10 +547,6 @@ extension ChatDetailView {
                 if friend != nil {
                     quickSuggestionButton(String(localized: "你好，可以讲讲你的故事吗？"))
                     quickSuggestionButton(String(localized: "遇到难以决定的事时，你会怎么做？"))
-                } else if conversation.isGroupMode {
-                    quickSuggestionButton(String(localized: "我想做一个面向独立开发者的订阅记账工具，大家觉得有戏吗？"))
-                    quickSuggestionButton(String(localized: "手里有两个 Offer：大厂边缘部门涨薪 30% vs 明星创业公司早期期权，怎么选？"))
-                    quickSuggestionButton(String(localized: "@所有人 帮我从各自角度挑一下这套新方案最容易翻车的风险点"))
                 } else {
                     let examples = welcomeExamples
                     ForEach(examples.prefix(compact ? 2 : examples.count), id: \.self) { example in
@@ -827,6 +822,8 @@ final class TimelineActionRelay {
     func bind(_ actions: MessageRowActions) -> MessageRowActions {
         let previous = availability
         current = actions
+        bind(\.onPresentSheet)
+        bind(\.onPresentAlert)
         bind(\.onOpenQuoteOrigin)
         bind(\.onOpenCitation)
         bind(\.onSwitchBranch)
