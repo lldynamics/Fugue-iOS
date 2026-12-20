@@ -125,7 +125,7 @@ public enum LLMResilienceExecutor {
                     var retriedPlanAuthorization = false
                     var rejectedPlanToken: String?
                     var transientRetriesUsed = 0
-                    var degradeRetriesUsed = 0
+                    var retriesRemaining = 5
                     let idleTimeout = resolvedIdleTimeout(for: request)
 
                     func markUnhealthy(key: String, statusCode: Int, retryAfter: TimeInterval?) {
@@ -192,22 +192,23 @@ public enum LLMResilienceExecutor {
                                 throw LLMError.httpError(statusErr.statusCode, statusErr.message)
                             }
                             let code = statusErr.statusCode
+                            if orderedKeys.count > 1, Self.keyRotationStatusCodes.contains(code) {
+                                markUnhealthy(key: activeKey, statusCode: code, retryAfter: statusErr.retryAfterSeconds)
+                            }
+                            guard retriesRemaining > 0 else { throw LLMError.httpError(code, statusErr.message) }
+                            retriesRemaining -= 1
                             if code == 401, let sentPlanToken, !retriedPlanAuthorization {
                                 retriedPlanAuthorization = true
                                 rejectedPlanToken = sentPlanToken
                                 continuation.yield(.retrying(httpStatus: code))
                                 continue
                             }
-                            if (400...422).contains(code), degradeRetriesUsed < 6,
+                            if code == 400 || code == 422,
                                degradeOn400(code, statusErr.message, &state, &newlyDisabled) {
-                                degradeRetriesUsed += 1
                                 continuation.yield(.retrying(httpStatus: code))
                                 continue
                             }
                             if Self.keyRotationStatusCodes.contains(code) {
-                                if orderedKeys.count > 1 {
-                                    markUnhealthy(key: activeKey, statusCode: code, retryAfter: statusErr.retryAfterSeconds)
-                                }
                                 if keyIndex + 1 < orderedKeys.count, keyRotationsUsed < 3 {
                                     keyIndex += 1
                                     keyRotationsUsed += 1
@@ -216,6 +217,7 @@ public enum LLMResilienceExecutor {
                                 }
                             }
                             if Self.transientRetryStatusCodes.contains(code), transientRetriesUsed < 2,
+                               code != 429 || orderedKeys.count == 1,
                                let waitSec = transientRetryDelay(
                                    statusCode: code, retryAfter: statusErr.retryAfterSeconds, message: statusErr.message
                                ) {
@@ -235,8 +237,9 @@ public enum LLMResilienceExecutor {
                             watchdog.stop()
                             if timedOut { throw URLError(.timedOut) }
                             if !acceptedFlag.isAccepted, !Task.isCancelled,
-                               transientRetriesUsed < 2, isTransientConnectionDrop(error),
+                               retriesRemaining > 0, transientRetriesUsed < 2, isTransientConnectionDrop(error),
                                attemptStartedAt.duration(to: .now) < .seconds(2) {
+                                retriesRemaining -= 1
                                 transientRetriesUsed += 1
                                 continuation.yield(.retrying(httpStatus: 0))
                                 try await Task.sleep(for: .milliseconds(200 * transientRetriesUsed))

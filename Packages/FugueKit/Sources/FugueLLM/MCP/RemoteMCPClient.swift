@@ -577,9 +577,21 @@ public enum RemoteMCPClient {
         guard let http = response as? HTTPURLResponse else { throw RemoteMCPError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             var data = Data()
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count == 4_096 { break }
+            let task = bytes.task
+            let deadline = Task {
+                try await Task.sleep(for: .seconds(2))
+                task.cancel()
+            }
+            defer { deadline.cancel() }
+            do {
+                for try await byte in bytes {
+                    try Task.checkCancellation()
+                    data.append(byte)
+                    if data.count == 4_096 { break }
+                }
+            } catch {
+                try Task.checkCancellation()
+                // The HTTP status is authoritative even if the diagnostic body stalls.
             }
             let detail = EndpointRedactor.redactSecrets(
                 in: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -597,8 +609,12 @@ public enum RemoteMCPClient {
         var previousWasCR = false
         var lineIsEmpty = true
         for try await byte in bytes {
+            try Task.checkCancellation()
             totalBytes += 1
-            guard totalBytes <= maximumResponseBytes else { throw RemoteMCPError.payloadTooLarge }
+            // Bound the retained event separately from discarded progress and keepalives.
+            guard totalBytes <= (isSSE ? maximumResponseBytes * 8 : maximumResponseBytes),
+                  data.count < maximumResponseBytes || (isSSE && lineIsEmpty && (byte == 10 || byte == 13))
+            else { throw RemoteMCPError.payloadTooLarge }
             if isSSE {
                 if previousWasCR && byte == 10 { previousWasCR = false; continue }
                 previousWasCR = byte == 13

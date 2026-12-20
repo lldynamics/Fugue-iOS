@@ -4,6 +4,15 @@ import FugueCore
 public enum AnthropicAdapter {
     private static let anthropicVersion = "2023-06-01"
 
+    static func boundedThinkingPrefix(_ text: String) -> String {
+        let prefix = text.utf8.prefix(512 * 1024)
+        // A partial UTF-8 scalar can leave at most three trailing bytes.
+        for trim in 0...min(3, prefix.count) {
+            if let chunk = String(bytes: prefix.dropLast(trim), encoding: .utf8) { return chunk }
+        }
+        return ""
+    }
+
     private struct WireOptions: Sendable {
         var useCache: Bool
         var useNativeSearch: Bool
@@ -60,7 +69,7 @@ public enum AnthropicAdapter {
                     newlyDisabled.insert(.promptCaching)
                     return true
                 }
-                if state.useThinking && (lower.contains("thinking") || lower.contains("budget_tokens") || lower.contains("adaptive") || lower.contains("display")) {
+                if state.useThinking && (lower.contains("thinking") || lower.contains("budget_tokens")) {
                     state.useThinking = false
                     newlyDisabled.insert(.thinkingConfig)
                     return true
@@ -173,7 +182,7 @@ public enum AnthropicAdapter {
                            initialSig.utf8.count <= 64 * 1024 {
                             pendingThinkingBlocks[index] = (thinking: initialThinking, signature: initialSig, truncated: false)
                         } else if (0..<64).contains(index) {
-                            pendingThinkingBlocks[index] = (thinking: String(initialThinking.utf8.prefix(512 * 1024)) ?? "", signature: "", truncated: true)
+                            pendingThinkingBlocks[index] = (thinking: boundedThinkingPrefix(initialThinking), signature: "", truncated: true)
                         }
                     } else if blockType == "redacted_thinking",
                               let data = block["data"] as? String, !data.isEmpty, data.utf8.count <= 256 * 1024 {

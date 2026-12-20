@@ -132,41 +132,36 @@ public enum OpenAICompatibleAdapter {
                     newlyDisabled.insert(.samplingParams)
                     return true
                 }
-                if state.useNativeSearch && (lower.contains("web_search") || lower.contains("plugins") || lower.contains("unknown") || lower.contains("unrecognized")) {
+                if state.useNativeSearch && (lower.contains("web_search") || lower.contains("plugins")) {
                     state.useNativeSearch = false
                     newlyDisabled.insert(.nativeSearch)
                     return true
                 }
+                // An unspecified rejection is evidence for this request only.
                 if LLMHTTPPolicy.isGenericParameterRejection400(lower) {
                     if state.usePromptCaching {
                         state.usePromptCaching = false
-                        newlyDisabled.insert(.promptCaching)
                         return true
                     }
                     if state.useNativeSearch {
                         state.useNativeSearch = false
-                        newlyDisabled.insert(.nativeSearch)
                         return true
                     }
                     if hasReasoningParams && state.useReasoningParams {
                         state.useReasoningParams = false
-                        newlyDisabled.insert(.reasoningParams)
                         return true
                     }
                     if state.useUsageOption {
                         state.useUsageOption = false
-                        newlyDisabled.insert(.streamOptions)
                         return true
                     }
                     if hasAssistantReasoningContent && state.useReasoningContent {
                         state.useReasoningContent = false
-                        newlyDisabled.insert(.reasoningContent)
                         return true
                     }
                     if hasMaxTokens && !state.hasToggledMaxTokensField && state.useMaxCompletionTokens {
                         state.useMaxCompletionTokens = false
                         state.hasToggledMaxTokensField = true
-                        newlyDisabled.insert(.maxCompletionTokens)
                         return true
                     }
                 }
@@ -423,12 +418,12 @@ public enum OpenAICompatibleAdapter {
             let roleStr = msg.role == .assistant ? "assistant" : "user"
             let combinedText = LLMMessagePreprocessor.composeTextWithDocuments(
                 text: msg.content,
-                attachments: msg.attachments.filter { !$0.hasRequestedPDFFile || msg.role != .user },
+                attachments: msg.attachments.filter { !$0.hasRequestedPDFFile || $0.dataBase64?.isEmpty != false || msg.role != .user },
                 includePDFText: true
             )
             let imageAttachments = msg.attachments.filter { $0.kind == .image && $0.dataBase64 != nil }
 
-            let pdfFiles = msg.attachments.filter(\.hasRequestedPDFFile)
+            let pdfFiles = msg.attachments.filter { $0.hasRequestedPDFFile && $0.dataBase64?.isEmpty == false }
             let newContent: Any
             if (imageAttachments.isEmpty && pdfFiles.isEmpty) || msg.role == .assistant {
                 if combinedText.isEmpty && msg.role == .assistant && !msg.attachments.isEmpty {

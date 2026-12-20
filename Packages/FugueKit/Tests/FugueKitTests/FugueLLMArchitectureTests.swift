@@ -32,6 +32,16 @@ private final class ManualWatchdogClock: Clock {
 
 @Suite("FugueLLM Transport & Resilience Architecture")
 struct FugueLLMArchitectureTests {
+    @Test("Anthropic retains complete UTF-8 scalars at the 512 KiB thinking limit")
+    func boundedThinkingPrefix() {
+        for (scalar, remaining) in [("中", 1), ("中", 2), ("🌙", 3), ("🌙", 4)] {
+            let base = String(repeating: "a", count: 512 * 1024 - remaining)
+            let result = AnthropicAdapter.boundedThinkingPrefix(base + scalar + "suffix")
+            #expect(result.utf8.count == base.utf8.count + (remaining == 4 ? 4 : 0))
+            #expect(result.last == (remaining == 4 ? "🌙" : "a"))
+        }
+    }
+
 
     private func makeIsolatedDefaults() -> (UserDefaults, String) {
         let suite = "com.fuguekit.tests.llm.\(UUID().uuidString)"

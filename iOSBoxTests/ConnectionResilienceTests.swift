@@ -88,6 +88,39 @@ final class ConnectionResilienceTests: XCTestCase {
         return URLSession(configuration: config)
     }
 
+    func testRetryBudgetCombinesDowngradesAndRotationsAndStopsOnExhausted429() async throws {
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        for exhausted in [false, true] {
+            let host = UUID().uuidString.lowercased() + ".invalid"
+            ResilienceMockURLProtocol.register(host: host) { request, attempt, proto, client in
+                let status = exhausted ? 429 : (attempt.isMultiple(of: 2) ? 401 : 400)
+                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+                client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data("{}".utf8))
+                client.urlProtocolDidFinishLoading(proto)
+            }
+            let base = "https://\(host)/v1"
+            let request = LLMChatRequest(providerName: "Test", protocolType: .openAICompatible, baseURL: base,
+                apiKey: "a", apiKeys: exhausted ? ["b"] : ["b", "c", "d"], customHeaders: [], modelID: "demo",
+                supportsReasoning: false, systemPrompt: "", messages: [], temperature: nil, topP: 1,
+                maxOutputTokens: nil, enableThinking: false, thinkingBudgetTokens: 0)
+            let stream = LLMResilienceExecutor.streamWithResilience(
+                request: request, initialState: 0, capabilityCache: GatewayCapabilityCache(defaults: nil),
+                keyRouter: APIKeyPoolRouter(), session: session,
+                buildURLRequest: { _, _ in URLRequest(url: URL(string: base)!) },
+                degradeOn400: { _, _, state, _ in state += 1; return true },
+                consumeStream: { _, _, _, _ in XCTFail("Unexpected successful response") })
+            do {
+                for try await _ in stream {}
+                XCTFail("Expected terminal HTTP error")
+            } catch LLMError.httpError(let code, _) {
+                XCTAssertEqual(code, exhausted ? 429 : 401)
+            }
+            XCTAssertEqual(ResilienceMockURLProtocol.count(for: host), exhausted ? 2 : 6)
+        }
+    }
+
     // MARK: - 1. Stream Idle Watchdog & Heartbeat Keep-Alive
 
     func testStreamIdleWatchdogFailsHungStreamTriggersFallbackAndHonorsHeartbeats() async throws {

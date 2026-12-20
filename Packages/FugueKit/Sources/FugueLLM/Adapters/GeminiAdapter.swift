@@ -70,12 +70,12 @@ public enum GeminiAdapter {
                 let mentionsCustomToolsOnly = !request.tools.isEmpty
                     && !mentionsNativeSearch
                     && (lower.contains("tools") || lower.contains("tool"))
+                // An unspecified rejection is evidence for this request only.
                 if !mentionsCustomToolsOnly
                     && LLMHTTPPolicy.isGenericParameterRejection400(lower)
                     && hasThinkingConfig
                     && state.includeThinkingConfig {
                     state.includeThinkingConfig = false
-                    newlyDisabled.insert(.thinkingConfig)
                     return true
                 }
                 return false

@@ -310,6 +310,15 @@ final class ProtocolAdapterTests: XCTestCase {
 }
 
 extension ProtocolAdapterTests {
+    func testPDFTextSurvivesUnavailableOriginal() throws {
+        let pdf = MessageAttachment(kind: .document, fileName: "file.pdf", mimeType: "application/pdf",
+                                    extractedText: "AVAILABLE_TEXT", byteSize: 7, sendOriginalPDF: true,
+                                    blobDigest: String(repeating: "a", count: 64))
+        let request = makeRequest(modelID: "test", messages: [.init(role: .user, content: "Read", attachments: [pdf])])
+        let wire = try JSONSerialization.data(withJSONObject: OpenAICompatibleAdapter.buildRequestBody(request))
+        XCTAssertTrue(String(decoding: wire, as: UTF8.self).contains("AVAILABLE_TEXT"))
+    }
+
     @MainActor
     func testReviewedPDFUsesTheSelectedFormatAcrossAllFourAdapters() throws {
         let pdf = MessageAttachment(kind: .document, fileName: "original.pdf", mimeType: "application/pdf",

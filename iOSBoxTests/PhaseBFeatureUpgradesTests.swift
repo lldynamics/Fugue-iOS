@@ -382,6 +382,8 @@ final class PhaseBFeatureUpgradesTests: XCTestCase {
         }
         XCTAssertEqual(stdOut, "OK")
         XCTAssertEqual(genericCounter.count, 2)
+        XCTAssertFalse(cache.isUnsupported(.streamOptions, protocolType: .openAICompatible,
+                                            baseURL: stdPing.baseURL, modelID: stdPing.modelID))
 
         // 9. Unrecoverable 400 ("Model Not Exist") fails fast on attempt 1
         let badCounter = Counter()

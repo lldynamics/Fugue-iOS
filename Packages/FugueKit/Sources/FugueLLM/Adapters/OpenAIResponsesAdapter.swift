@@ -131,7 +131,7 @@ public enum OpenAIResponsesAdapter {
                     return true
                 }
                 if state.useReasoningOption && state.useReasoningSummary
-                    && (lower.contains("summary") || lower.contains("verified") || lower.contains("organization")) {
+                    && lower.contains("reasoning") && lower.contains("summar") {
                     state.useReasoningSummary = false
                     newlyDisabled.insert(.reasoningSummary)
                     return true
@@ -155,20 +155,18 @@ public enum OpenAIResponsesAdapter {
                 let mentionsCustomToolsOnly = !request.tools.isEmpty
                     && !mentionsNativeSearch
                     && (lower.contains("tools") || lower.contains("tool"))
+                // An unspecified rejection is evidence for this request only.
                 if !mentionsCustomToolsOnly && LLMHTTPPolicy.isGenericParameterRejection400(lower) {
                     if state.useNativeSearch && request.tools.isEmpty {
                         state.useNativeSearch = false
-                        newlyDisabled.insert(.nativeSearch)
                         return true
                     }
                     if state.useReasoningOption && state.useReasoningSummary {
                         state.useReasoningSummary = false
-                        newlyDisabled.insert(.reasoningSummary)
                         return true
                     }
                     if state.useReasoningOption {
                         state.useReasoningOption = false
-                        newlyDisabled.insert(.reasoningParams)
                         return true
                     }
                 }
