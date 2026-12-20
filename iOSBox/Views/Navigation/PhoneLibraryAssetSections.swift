@@ -75,7 +75,7 @@ struct PhoneLibrarySavedSection: View {
 }
 
 struct PhoneLibraryDailyHighlightCard: View {
-    let highlight: ReadingAnnotation
+    let highlight: ReadingAnnotation.Snapshot
     let theme: DS.AccentTheme
     let onOpenNotes: () -> Void
 

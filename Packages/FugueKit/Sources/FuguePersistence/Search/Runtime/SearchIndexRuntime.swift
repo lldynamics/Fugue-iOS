@@ -232,11 +232,13 @@ public actor SearchIndexRuntime {
 
     /// A UI search reads all requested scopes in one SQLite snapshot, including across publication.
     public nonisolated func historyHits(
-        query: String, folderTag: String?, bookmarkedChatsOnly: Bool, includeReasoning: Bool, conversations: Bool, books: Bool
+        query: String, folderTag: String?, bookmarkedChatsOnly: Bool, includeReasoning: Bool, conversations: Bool, books: Bool,
+        conversationIDs: Set<UUID>? = nil, bookIDs: Set<UUID>? = nil
     ) async throws -> (conversations: [FTSHitRecord], messages: [FTSHitRecord], books: [FTSHitRecord]) {
         try await readPublished { repository in
             try repository.historyHits(query: query, folderTag: folderTag, bookmarkedChatsOnly: bookmarkedChatsOnly,
-                                       includeReasoning: includeReasoning, conversations: conversations, books: books)
+                                       includeReasoning: includeReasoning, conversations: conversations, books: books,
+                                       conversationIDs: conversationIDs, bookIDs: bookIDs)
         }
     }
 

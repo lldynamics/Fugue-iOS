@@ -9,7 +9,7 @@ struct PhoneLibrarySearchButton: View {
             HStack(spacing: DS.Spacing.xs) {
                 Image(systemName: "magnifyingglass")
                     .accessibilityHidden(true)
-                Text("搜索书架、收藏与对话")
+                Text("搜索书架、收藏、对话和文档")
                     .lineLimit(2)
                 Spacer(minLength: 0)
             }
@@ -21,7 +21,7 @@ struct PhoneLibrarySearchButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("搜索书架、收藏与对话")
+        .accessibilityLabel("搜索书架、收藏、对话和文档")
         .accessibilityIdentifier("library.search")
     }
 }

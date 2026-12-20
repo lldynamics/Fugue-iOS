@@ -6,6 +6,122 @@ import FuguePersistence
 
 @MainActor
 final class SearchScopeRegressionTests: XCTestCase {
+    func testProjectScopePrecedesMessageAndBookLimitsAndEmptyScopeIsEmpty() async throws {
+        let index = SearchIndexRuntime(databaseURL: nil)
+        let chat = UUID(), book = UUID()
+        for (type, parent, count) in [(FTSIndexEntityType.message, chat, 125), (.bookChunk, book, 35)] {
+            let rows = (0..<count).map { position -> FTSIndexedDocument in
+                let key = "\(type.rawValue)-\(position)"
+                let date = Date(timeIntervalSince1970: Double(position))
+                return .init(docKey: key, entityType: type, parentID: (position == 0 ? parent : UUID()).uuidString,
+                             itemID: UUID().uuidString, title: "", subtitle: "", rawBody: "needle", rawAux: "",
+                             folderTag: nil, isBookmarked: false, isOtherBranch: false, role: nil, speaker: nil,
+                             chapterIndex: type == .bookChunk ? 0 : nil, utf16Offset: nil,
+                             createdAt: date, updatedAt: date, fingerprint: key)
+            }
+            try await index.syncDocuments(entityType: type, documents: rows)
+        }
+        let global = try await index.historyHits(query: "needle", folderTag: nil, bookmarkedChatsOnly: false,
+                                                 includeReasoning: false, conversations: true, books: true)
+        XCTAssertEqual(global.messages.count, 120)
+        XCTAssertEqual(global.books.count, 30)
+        XCTAssertFalse(global.messages.contains { $0.parentID == chat.uuidString })
+        XCTAssertFalse(global.books.contains { $0.parentID == book.uuidString })
+        var members = Set((0..<1_200).map { _ in UUID() })
+        members.insert(chat)
+        let scoped = try await index.historyHits(query: "needle", folderTag: nil, bookmarkedChatsOnly: false,
+                                                 includeReasoning: false, conversations: true, books: true,
+                                                 conversationIDs: members, bookIDs: [book])
+        XCTAssertEqual(scoped.messages.map(\.parentID), [chat.uuidString])
+        XCTAssertEqual(scoped.books.map(\.parentID), [book.uuidString])
+        let empty = try await index.historyHits(query: "needle", folderTag: nil, bookmarkedChatsOnly: false,
+                                                includeReasoning: false, conversations: true, books: true,
+                                                conversationIDs: [], bookIDs: [])
+        XCTAssertTrue(empty.messages.isEmpty && empty.books.isEmpty)
+    }
+
+    func testIdenticalDocumentExcerptsRemainSelectableUntilExplicitCollapse() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let db = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let project = ChatProject(name: "Current", bookIDs: [UUID()])
+        let chat = Conversation()
+        chat.assistanceSettings.project = project
+        db.mainContext.insert(chat)
+        let body = String(repeating: "common header ", count: 300) + "needle"
+        let docs = ["One", "Two"].map { WorkDocument(title: $0, body: body, projectID: project.id) }
+        for doc in docs + [WorkDocument(title: "Other", body: body, projectID: UUID())] {
+            try doc.save(replacing: nil, in: db.mainContext)
+        }
+        try db.mainContext.save()
+        let snapshot = try await KnowledgeSearchProjection.load(in: db, projectID: project.id, keyword: "needle", related: [])
+        XCTAssertEqual(snapshot.conversationIDs, [chat.id])
+        XCTAssertEqual(snapshot.bookIDs, Set(project.bookIDs))
+        let rows = KnowledgeMatch.unique(snapshot.local + snapshot.local)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(Set(rows.map(\.id)), Set(docs.map { KnowledgeMatch.Source.document($0.id) }))
+        XCTAssertTrue(rows.allSatisfy { $0.item.text.contains("needle") })
+        XCTAssertEqual(KnowledgeMatch.unique(rows, collapse: true).count, 1)
+        let missing = try await KnowledgeSearchProjection.load(in: db, projectID: UUID(), keyword: "needle", related: [])
+        XCTAssertEqual(missing.conversationIDs, [])
+        XCTAssertEqual(missing.bookIDs, [])
+        XCTAssertTrue(missing.local.isEmpty)
+    }
+
+    func testSavedHitsIncludeTheMatchingTailAndKeepAttachmentOnlyOriginsWithoutFakeQuotes() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let db = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let chat = Conversation(title: "Samples")
+        db.mainContext.insert(chat)
+        let body = String(repeating: "🧭 chapter ", count: 400) + "needlefound"
+        let long = ChatMessage(role: .assistant, content: body)
+        let attachment = ChatMessage(role: .user, content: " ")
+        attachment.attachments = [.init(kind: .document, fileName: "needlefound.pdf", mimeType: "application/pdf", byteSize: 80)]
+        for message in [long, attachment] {
+            message.conversation = chat
+            message.assistanceMetadata.isBookmarked = true
+            db.mainContext.insert(message)
+        }
+        let note = ReadingAnnotation.Snapshot(id: UUID(), volumeID: UUID(), bookTitle: "Reading", chapterTitle: "First",
+            chapterIndex: 0, utf16Offset: 0, excerpt: "An excerpt", note: body, updatedAt: .now)
+        db.mainContext.insert(ReadingAnnotation(note))
+        try db.mainContext.save()
+        let snapshot = try await KnowledgeSearchProjection.load(in: db, projectID: nil, keyword: "needlefound", related: [])
+        let found = KnowledgeMatch.unique(snapshot.local)
+        XCTAssertEqual(found.count, 3)
+        for id in ["chat-\(long.id)", "note-\(note.id)"] {
+            let hit = try XCTUnwrap(found.first { $0.id == .saved(id) })
+            XCTAssertTrue(hit.item.text.contains("needlefound"))
+            XCTAssertLessThanOrEqual(hit.item.text.count, 1200)
+            XCTAssertNotNil(hit.item.origin)
+        }
+        let file = try XCTUnwrap(found.first { $0.id == .saved("chat-\(attachment.id)") })
+        XCTAssertEqual(file.fileNames, ["needlefound.pdf"])
+        XCTAssertEqual(file.item.origin, .message(conversationID: chat.id, messageID: attachment.id))
+        XCTAssertNil(ChatMaterial.composed([file.item]))
+        XCTAssertTrue(file.isFileMatchOnly)
+
+        let filename = try XCTUnwrap(SearchExcerpt(in: "needlefound.pdf", query: "needlefound"))
+        let hit = ConversationSearchResult.Hit(id: attachment.id, createdAt: .now, groupID: nil, excerpt: filename,
+                                               speaker: "Me", isOtherBranch: false, matchedField: .attachment)
+        let conversations = try await snapshot.messages([.init(id: chat.id, matchesDetails: false, hits: [hit])], in: db)
+        XCTAssertTrue(try XCTUnwrap(conversations.first).isFileMatchOnly)
+        XCTAssertNil(ChatMaterial.composed(conversations.map(\.item)))
+        XCTAssertEqual(KnowledgeMatch.unique(conversations + [file], collapse: true).count, 2)
+    }
+
+    func testRemovedProjectDoesNotExposeOrphanedDocumentInScopedResults() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let db = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let id = UUID()
+        let doc = WorkDocument(title: "Sample", body: "orphaned", projectID: id)
+        try doc.save(replacing: nil, in: db.mainContext)
+        try db.mainContext.save()
+        let scoped = try await KnowledgeSearchProjection.load(in: db, projectID: id, keyword: "orphaned", related: [])
+        XCTAssertTrue(scoped.local.isEmpty)
+        let all = try await KnowledgeSearchProjection.load(in: db, projectID: nil, keyword: "orphaned", related: [])
+        XCTAssertEqual(all.local.map(\.id), [.document(doc.id)])
+    }
+
     func testSparseTreeWithoutActiveLeafReconcilesTheOtherBranchOnPartialUpdate() async throws {
         let schema = Schema(versionedSchema: CurrentSchema.self)
         let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))

@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import FuguePersistence
 
 /// A projection of existing local bookmarks and book notes. No new store, memory, or model access.
-struct SavedLibraryItem: Identifiable, Sendable {
+struct SavedLibraryItem: Identifiable, Hashable, Sendable {
     typealias Origin = QuoteOrigin
 
     let id: String
@@ -32,9 +32,7 @@ struct SavedLibraryItem: Identifiable, Sendable {
             let type = attachment.mimeType.isEmpty ? attachment.kind.rawValue : attachment.mimeType
             return name.isEmpty ? type : "\(name) · \(type)"
         }
-        if let stamp = message.assistanceMetadata.bookmarkUpdatedTimestamp, stamp.isFinite, stamp > 0 {
-            date = Date(timeIntervalSince1970: stamp)
-        } else { date = message.createdAt }
+        date = message.effectiveBookmarkDate
     }
 
     init(note: ReadingAnnotation.Snapshot) {
@@ -82,21 +80,37 @@ struct SavedLibraryItem: Identifiable, Sendable {
         preparedHeading(source).text
     }
 
-    private var preparedQuote: (text: String, truncated: Bool) {
+    private func preparedQuote(matching terms: [String] = []) -> (text: String, truncated: Bool) {
+        // Keep all normal saved-item exports unchanged. In search, a long selection
+        // or note needs to show the actual hit even when it falls past the quote limit.
+        func excerpt(_ value: String, limit: Int) -> String {
+            let prefix = Self.bounded(value, to: limit)
+            guard value.count > limit, !terms.isEmpty else { return prefix }
+            for term in terms where !term.isEmpty {
+                guard let hit = SearchExcerpt(in: value, query: term) else { continue }
+                if prefix.localizedStandardContains(hit.match) { return prefix }
+                return Self.bounded(hit.fullSnippet, to: limit)
+            }
+            return prefix
+        }
         let (heading, headingTruncated) = Self.preparedHeading(sourceLabel)
         let budget = max(0, 1197 - heading.count)
         let separator = "\n\n" + String(localized: "批注") + "："
         let noteBudget = annotation.isEmpty ? 0 : min(annotation.count, max(budget / 3, budget - separator.count - text.count))
         let textBudget = budget - (noteBudget == 0 ? 0 : noteBudget + separator.count)
-        let body = Self.bounded(text, to: textBudget)
-            + (noteBudget == 0 ? "" : separator + Self.bounded(annotation, to: noteBudget))
+        let body = excerpt(text, limit: textBudget)
+            + (noteBudget == 0 ? "" : separator + excerpt(annotation, limit: noteBudget))
         return ("《\(heading)》 " + body,
                 headingTruncated || text.count > textBudget || annotation.count > noteBudget)
     }
 
-    var quoteText: String { preparedQuote.text }
+    var quoteText: String { preparedQuote().text }
     var material: ChatMaterial { .init(text: quoteText, origin: origin) }
-    var quoteIsTruncated: Bool { preparedQuote.truncated }
+    var quoteIsTruncated: Bool { preparedQuote().truncated }
+
+    func searchMaterial(matching terms: [String]) -> ChatMaterial {
+        .init(text: canQuote ? preparedQuote(matching: terms).text : "", origin: origin)
+    }
 
     static func markdown(_ items: [Self]) -> String {
         (["# " + String(localized: "已保存资料")] + items.map { item in
@@ -124,15 +138,8 @@ struct SavedLibrarySnapshot: Sendable {
             lhs.date == rhs.date ? lhs.id < rhs.id : lhs.date > rhs.date
         }
         self.items = sorted
-        var hasher = Hasher()
-        hasher.combine(sorted.count)
-        for item in sorted {
-            hasher.combine(item.id)
-            hasher.combine(item.date.timeIntervalSinceReferenceDate.bitPattern)
-            hasher.combine(item.text.utf8.count)
-            hasher.combine(item.annotation.utf8.count)
-        }
-        self.id = hasher.finalize()
+        // The search task must restart for a rename, a same-size edit or a new source.
+        self.id = sorted.hashValue
     }
 
     @concurrent func search(_ query: String) async throws -> [SavedLibraryItem] {
@@ -203,16 +210,37 @@ struct SavedLibraryView: View {
 
     var search: LibrarySearchActions?
 
-    @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked && !$0.isContextDivider }) private var bookmarks: [ChatMessage]
-    @Query private var annotations: [ReadingAnnotation]
+    @Environment(\.modelContext) private var context
     @Query private var books: [BookVolume]
+    @State private var version = 0
+    @State private var snapshot: SavedLibrarySnapshot?
+    @State private var failed = false
+    @State private var useSaved = false
 
     var body: some View {
-        let items = bookmarks.compactMap(SavedLibraryItem.init(message:))
-            + annotations.map { SavedLibraryItem(note: $0.snapshot) }
         NavigationStack {
-            SavedLibraryContents(snapshot: SavedLibrarySnapshot(items), bookIDs: Set(books.lazy.map(\.id)),
-                                 onOpenMessage: onOpenMessage, onQuote: onQuote, search: search)
+            SavedLibraryContents(snapshot: snapshot ?? SavedLibrarySnapshot([]), bookIDs: Set(books.lazy.map(\.id)),
+                                 onOpenMessage: onOpenMessage, onQuote: onQuote, search: search,
+                                 loadingSaved: snapshot == nil && !failed,
+                                 retryLoading: failed ? { version &+= 1 } : nil,
+                                 savedUsage: { useSaved = $0 })
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
+            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation"], in: context.container) {
+                version &+= 1
+            }
+        }
+        .task(id: useSaved ? version : nil) {
+            guard useSaved else { snapshot = nil; return }
+            failed = false
+            do {
+                let next = try await SavedLibrarySnapshot.load(container: context.container)
+                try Task.checkCancellation()
+                snapshot = next
+            } catch where !Task.isCancelled {
+                snapshot = nil
+                failed = true
+            } catch {}
         }
     }
 }
@@ -225,6 +253,9 @@ struct SavedLibraryContents: View {
 
     var search: LibrarySearchActions? = nil
     var isPreview = false
+    var loadingSaved = false
+    var retryLoading: (() -> Void)?
+    var savedUsage: ((Bool) -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -235,8 +266,8 @@ struct SavedLibraryContents: View {
         let query: String
     }
 
-    private enum LibraryScope: Hashable { case books, saved, conversations }
-    @State private var scope: LibraryScope = .books
+    private enum LibraryScope: Hashable { case all, books, saved, conversations }
+    @State private var scope: LibraryScope = .all
     @State private var searchHit: BookSearchHit?
     @FocusState private var searchFocused: Bool
     @State private var query = ""
@@ -255,6 +286,7 @@ struct SavedLibraryContents: View {
 
     private var fieldPrompt: Text {
         if showingSaved { return Text("搜索收藏、摘录或批注") }
+        if scope == .all { return Text("搜索书架、收藏、对话和文档") }
         return scope == .books ? Text("搜索书名或章节") : Text("搜索对话")
     }
 
@@ -286,6 +318,7 @@ struct SavedLibraryContents: View {
             .listRowBackground(DS.Surface.card)
             if search != nil {
                 Picker("搜索范围", selection: $scope) {
+                    Text("全部").tag(LibraryScope.all)
                     Text("书架").tag(LibraryScope.books)
                     Text("已保存").tag(LibraryScope.saved)
                     Text("对话").tag(LibraryScope.conversations)
@@ -328,6 +361,7 @@ struct SavedLibraryContents: View {
                 resultsList(items, searching: searching)
             }
         }
+        .onChange(of: showingSaved, initial: true) { _, value in savedUsage?(value) }
         // Keep the reader on the search stack. Lazy result rows can disappear as the keyboard closes.
         .navigationDestination(item: $searchHit) { hit in
             if let search {
@@ -382,57 +416,72 @@ struct SavedLibraryContents: View {
         )) { Button("好") { error = nil } } message: { Text(verbatim: error ?? "") }
     }
 
-    private func resultsList(_ items: [SavedLibraryItem], searching: Bool) -> some View {
-        List {
-            searchSection
-            if let search, !showingSaved {
-                let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !keyword.isEmpty {
-                    LibraryIndexResults(
-                        query: HistorySearchQuery(text: keyword, scope: scope == .books ? .books : .conversations,
-                                                  includeReasoning: false),
-                        openConversation: search.openConversation, openMessage: onOpenMessage,
-                        openBookHit: { searchHit = $0 }
-                    )
-                }
-            } else if searching {
-                ProgressView().frame(maxWidth: .infinity).listRowBackground(DS.Surface.card)
-            } else if items.isEmpty {
-                ContentUnavailableView {
-                    Label { Text("没有可显示的已保存资料") } icon: { Image(systemName: "bookmark") }
-                }
-                .listRowBackground(Color.clear)
-            } else {
-                ForEach(items) { item in
-                    if choosing && item.canQuote {
-                        Button {
-                            if let index = selection.firstIndex(of: item.id) { selection.remove(at: index) }
-                            else if selection.count < ChatMaterial.maximum { selection.append(item.id) }
-                            else { error = ChatMaterial.Failure.limit.localizedDescription }
-                        } label: {
-                            HStack {
-                                if let index = selection.firstIndex(of: item.id) {
-                                    Image(systemName: "\(index + 1).circle.fill")
-                                } else { Image(systemName: "circle") }
-                                Text(verbatim: item.quoteText).lineLimit(4).foregroundStyle(.primary)
-                            }
-                        }.accessibilityIdentifier("library.saved.select")
-                        .accessibilityAddTraits(selection.contains(item.id) ? .isSelected : [])
-                    } else if choosing && !item.attachmentLabels.isEmpty {
-                        // Keep an attachment-only search match visible even when it cannot be quoted.
-                        VStack(alignment: .leading, spacing: DS.Spacing.xs) {
-                            attachmentLabels(for: item)
-                            Text("这条收藏只有附件，请查看出处。")
-                                .font(.caption)
-                                .foregroundStyle(DS.Surface.inkSecondary)
+    @ViewBuilder
+    private func scopedList(_ items: [SavedLibraryItem], searching: Bool) -> some View {
+        if let search, scope == .all {
+            KnowledgeFinderList(onMessage: onOpenMessage, open: search.openConversation,
+                                onBookHit: { searchHit = $0 }, query: $query) { searchSection }
+        } else {
+            List { scopedRows(items, searching: searching) }
+        }
+    }
+
+    @ViewBuilder
+    private func scopedRows(_ items: [SavedLibraryItem], searching: Bool) -> some View {
+        searchSection
+        if let search, !showingSaved {
+            let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !keyword.isEmpty {
+                LibraryIndexResults(
+                    query: HistorySearchQuery(text: keyword, scope: scope == .books ? .books : .conversations,
+                                              includeReasoning: false),
+                    openConversation: search.openConversation, openMessage: onOpenMessage,
+                    openBookHit: { searchHit = $0 }
+                )
+            }
+        } else if let retryLoading {
+            Button("资料加载失败，点击重试", action: retryLoading)
+        } else if searching || loadingSaved {
+            ProgressView().frame(maxWidth: .infinity).listRowBackground(DS.Surface.card)
+        } else if items.isEmpty {
+            ContentUnavailableView {
+                Label { Text("没有可显示的已保存资料") } icon: { Image(systemName: "bookmark") }
+            }
+            .listRowBackground(Color.clear)
+        } else {
+            ForEach(items) { item in
+                if choosing && item.canQuote {
+                    Button {
+                        if let index = selection.firstIndex(of: item.id) { selection.remove(at: index) }
+                        else if selection.count < ChatMaterial.maximum { selection.append(item.id) }
+                        else { error = ChatMaterial.Failure.limit.localizedDescription }
+                    } label: {
+                        HStack {
+                            if let index = selection.firstIndex(of: item.id) {
+                                Image(systemName: "\(index + 1).circle.fill")
+                            } else { Image(systemName: "circle") }
+                            Text(verbatim: item.quoteText).lineLimit(4).foregroundStyle(.primary)
                         }
-                        .listRowBackground(DS.Surface.card)
-                    } else if !choosing {
-                        itemRow(item).listRowBackground(DS.Surface.card)
+                    }.accessibilityIdentifier("library.saved.select")
+                    .accessibilityAddTraits(selection.contains(item.id) ? .isSelected : [])
+                } else if choosing && !item.attachmentLabels.isEmpty {
+                    // Keep an attachment-only search match visible even when it cannot be quoted.
+                    VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                        attachmentLabels(for: item)
+                        Text("这条收藏只有附件，请查看出处。")
+                            .font(.caption)
+                            .foregroundStyle(DS.Surface.inkSecondary)
                     }
+                    .listRowBackground(DS.Surface.card)
+                } else if !choosing {
+                    itemRow(item).listRowBackground(DS.Surface.card)
                 }
             }
         }
+    }
+
+    private func resultsList(_ items: [SavedLibraryItem], searching: Bool) -> some View {
+        scopedList(items, searching: searching)
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(DS.Surface.canvas.ignoresSafeArea())

@@ -5,6 +5,72 @@ import FugueCore
 
 @MainActor
 final class SavedLibraryTests: XCTestCase {
+    func testLibraryOverviewMatchesFullSnapshotAndOnlyShowsThreeValidRows() async throws {
+        let schema = Schema(versionedSchema: CurrentSchema.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let chat = Conversation(title: "Examples")
+        context.insert(chat)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        for index in 0..<15 {
+            let row = ChatMessage(role: .assistant, content: index >= 12 ? "" : "Item \(index)",
+                                  createdAt: start.addingTimeInterval(Double(index)))
+            row.conversation = chat
+            var meta = AssistanceMetadata()
+            meta.isBookmarked = true
+            if index == 0 { meta.bookmarkUpdatedTimestamp = start.timeIntervalSince1970 + 20 }
+            row.assistanceMetadata = meta
+            context.insert(row)
+        }
+        for index in 0..<4 {
+            context.insert(ReadingAnnotation(.init(id: UUID(), volumeID: UUID(), bookTitle: "Notes", chapterTitle: "N",
+                chapterIndex: 0, utf16Offset: 0, excerpt: "Text \(index)", note: "",
+                updatedAt: start.addingTimeInterval(8.5 + Double(index)))))
+        }
+        try context.save()
+        let phone = try await LibraryOverview.load(container: container, includePreview: false, date: start)
+        XCTAssertNil(phone.preview)
+        XCTAssertEqual(phone.noteCount, 4)
+        XCTAssertEqual(phone.bookmarkCount, 15)
+        let pad = try await LibraryOverview.load(container: container, includePreview: true, date: start)
+        let full = try await SavedLibrarySnapshot.load(container: container)
+        XCTAssertEqual(full.items.count, 16)
+        XCTAssertEqual(pad.daily, phone.daily)
+        XCTAssertNotNil(pad.daily)
+        XCTAssertEqual(pad.preview?.items, Array(full.items.prefix(3)))
+        XCTAssertEqual(pad.preview?.items.map(\.text), ["Item 0", "Text 3", "Item 11"])
+        let first = try XCTUnwrap(chat.messages.first { $0.content == "Item 0" })
+        let previous = first.assistanceMetadataData
+        first.assistanceMetadata.isBookmarked = false
+        XCTAssertNil(first.bookmarkSortDate)
+        first.restoreMetadataBlob(previous)
+        XCTAssertEqual(first.bookmarkSortDate, start.addingTimeInterval(20))
+        try context.save()
+    }
+
+    func testActiveSearchReissuesForRenamesAndSameLengthChanges() throws {
+        let chat = Conversation(title: "Old")
+        let msg = ChatMessage(role: .assistant, content: "abcd")
+        msg.conversation = chat
+        msg.assistanceMetadata.isBookmarked = true
+        func snapshot() throws -> SavedLibrarySnapshot {
+            SavedLibrarySnapshot([try XCTUnwrap(SavedLibraryItem(message: msg))])
+        }
+        let before = try snapshot()
+        chat.title = "New"
+        let renamed = try snapshot()
+        XCTAssertNotEqual(before.id, renamed.id)
+        XCTAssertEqual(renamed.matching("New").count, 1)
+        msg.assistanceMetadata.bookmarkedText = "efgh"
+        let edited = try snapshot()
+        XCTAssertNotEqual(renamed.id, edited.id)
+        XCTAssertTrue(edited.matching("abcd").isEmpty)
+        msg.attachments = [.init(kind: .document, fileName: "notes.pdf", mimeType: "application/pdf", byteSize: 0)]
+        let attached = try snapshot()
+        XCTAssertNotEqual(edited.id, attached.id)
+        XCTAssertEqual(attached.matching("notes.pdf").count, 1)
+    }
+
     func testActionsDistinguishSameNamedChatAndBookWithoutReadingPrivateText() throws {
         let chat = Conversation(title: "山路手记")
         let message = ChatMessage(role: .assistant, content: "private message")

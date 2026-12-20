@@ -377,18 +377,19 @@ struct GlobalFTSRepository {
     }
 
     func historyHits(
-        query: String, folderTag: String?, bookmarkedChatsOnly: Bool, includeReasoning: Bool, conversations: Bool, books: Bool
+        query: String, folderTag: String?, bookmarkedChatsOnly: Bool, includeReasoning: Bool, conversations: Bool, books: Bool,
+        conversationIDs: Set<UUID>? = nil, bookIDs: Set<UUID>? = nil
     ) throws -> (conversations: [FTSHitRecord], messages: [FTSHitRecord], books: [FTSHitRecord]) {
         let handle = try database.ensureOpen()
         var titles: [FTSHitRecord] = [], messages: [FTSHitRecord] = [], chapters: [FTSHitRecord] = []
         try database.withTransaction(handle, deferred: true) {
             if conversations {
                 titles = try search(query: query, entityTypes: [.conversation], folderTag: folderTag,
-                                    bookmarkedChatsOnly: bookmarkedChatsOnly, limit: 120)
+                                    bookmarkedChatsOnly: bookmarkedChatsOnly, parentIDs: conversationIDs, limit: 120)
                 messages = try search(query: query, entityTypes: [.message], folderTag: folderTag,
-                                      bookmarkedChatsOnly: bookmarkedChatsOnly, includeAux: includeReasoning, limit: 120)
+                                      bookmarkedChatsOnly: bookmarkedChatsOnly, includeAux: includeReasoning, parentIDs: conversationIDs, limit: 120)
             }
-            if books { chapters = try search(query: query, entityTypes: [.bookChunk], limit: 30) }
+            if books { chapters = try search(query: query, entityTypes: [.bookChunk], parentIDs: bookIDs, limit: 30) }
         }
         return (titles, messages, chapters)
     }
@@ -399,10 +400,11 @@ struct GlobalFTSRepository {
         folderTag: String? = nil,
         bookmarkedChatsOnly: Bool = false,
         includeAux: Bool = true,
+        parentIDs: Set<UUID>? = nil,
         limit: Int = 30
     ) throws -> [FTSHitRecord] {
         let parsed = SearchTokenizer.parseQuery(query)
-        guard !parsed.isEmpty, !entityTypes.isEmpty else { return [] }
+        guard !parsed.isEmpty, !entityTypes.isEmpty, parentIDs?.isEmpty != true else { return [] }
         let handle = try database.ensureOpen()
 
         let typePlaceholders = entityTypes.map { _ in "?" }.joined(separator: ",")
@@ -427,6 +429,10 @@ struct GlobalFTSRepository {
         if bookmarkedChatsOnly {
             sql += " AND m.parent_id IN (SELECT parent_id FROM search_meta WHERE entity_type = 'message' AND is_bookmarked = 1)"
         }
+        if parentIDs != nil {
+            // One bound value also covers projects larger than the SQLite host parameter limit.
+            sql += " AND m.parent_id IN (SELECT value FROM json_each(?))"
+        }
         sql += " ORDER BY rank_score ASC, m.updated_at DESC, m.doc_key ASC LIMIT ?;"
 
         let stmt = try database.prepare(handle, sql)
@@ -441,6 +447,11 @@ struct GlobalFTSRepository {
         }
         if let folderTag {
             database.bindText(stmt, paramIdx, folderTag)
+            paramIdx += 1
+        }
+        if let parentIDs {
+            let encoded = try JSONEncoder().encode(parentIDs.map(\.uuidString))
+            database.bindText(stmt, paramIdx, String(decoding: encoded, as: UTF8.self))
             paramIdx += 1
         }
         sqlite3_bind_int(stmt, paramIdx, Int32(clamping: max(1, limit)))

@@ -166,4 +166,6 @@ struct HistorySearchQuery: Equatable, Sendable {
     var bookmarkedChatsOnly = false
     var scope: GlobalSearchScope = .all
     var includeReasoning: Bool = true
+    var conversationIDs: Set<UUID>?
+    var bookIDs: Set<UUID>?
 }

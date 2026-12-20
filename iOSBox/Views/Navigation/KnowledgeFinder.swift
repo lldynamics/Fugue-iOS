@@ -89,54 +89,61 @@ struct KnowledgeFinder: View {
     var projectID: UUID?
     let onMessage: (ConversationMessageRoute) -> Void
     let open: (Conversation) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        KnowledgeFinderList(projectID: projectID, onMessage: onMessage, open: open, query: $query) {
+            EmptyView()
+        }
+        .navigationTitle("跨资料搜索")
+        .searchable(text: $query)
+    }
+}
+
+/// The project and library use one search pipeline. The library owns its text
+/// field so readers can switch scopes without retyping their query.
+struct KnowledgeFinderList<Header: View>: View {
+    var projectID: UUID?
+    let onMessage: (ConversationMessageRoute) -> Void
+    let open: (Conversation) -> Void
+    var onBookHit: ((BookSearchHit) -> Void)?
+    @Binding var query: String
+    @ViewBuilder var header: () -> Header
+
     @Environment(\.modelContext) private var context
-    @Query private var chats: [Conversation]
-    @Query private var notes: [ReadingAnnotation]
-    @Query(filter: #Predicate<ChatMessage> { $0.isBookmarked }) private var bookmarks: [ChatMessage]
-    @Query private var store: [WorkspaceRecord]
+    @Query(filter: #Predicate<WorkspaceRecord> { $0.kind == "search" }) private var store: [WorkspaceRecord]
     @Query(sort: \BookVolume.importedAt, order: .reverse) private var books: [BookVolume]
     @State private var broaden = false
     @State private var searchID = UUID()
-    @State private var query = ""
     @State private var filter = 0
     @State private var days = 0
     @State private var model = ""
     @State private var fileType = ""
     @State private var collapse = false
     @State private var editing: WorkDocument?
-    @State private var results: [Match] = []
-    @State private var selected: [ChatMaterial] = []
+    @State private var results: [KnowledgeMatch] = []
+    @State private var selected: [KnowledgeMatch] = []
+    @State private var selectionChanged = false
     @State private var report: WorkDocument?
     @State private var error: String?
     @State private var loading = false
-    private struct Match: Identifiable {
-        let title: String
-        let item: ChatMaterial
-        let kind: Int
-        var model = ""
-        var date: Date?
-        var fileNames: [String] = []
-        var document: WorkDocument?
-        var id: ChatMaterial { item }
-    }
-    private var groups: [ChatProject.Group] {
-        ChatProject.groups(in: chats, stored: store).filter { projectID == nil || $0.id == projectID }
-    }
-    private var visible: [Match] {
-        var seen = Set<String>()
+    private var visible: [KnowledgeMatch] {
         let cutoff = Date.now.addingTimeInterval(-Double(days) * 86400)
-        return results.filter { row in
+        let filtered = results.filter { row in
             guard filter == 0 || filter == row.kind,
                   model.isEmpty || row.model.localizedStandardContains(model),
                   days == 0 || (row.date ?? .distantPast) >= cutoff,
                   fileType.isEmpty || row.fileNames.contains(where: { SavedKnowledgeQuery.matchesFile($0, filter: fileType) })
             else { return false }
-            return !collapse || seen.insert(SavedKnowledgeQuery.normalized(row.item.text)).inserted
+            return true
         }
+        return collapse ? KnowledgeMatch.unique(filtered, collapse: true) : filtered
     }
 
     var body: some View {
+        let displayed = visible
         List {
+            header()
             DisclosureGroup("筛选") {
                 Toggle("关键词联想与本机语义检索", isOn: $broaden)
                 if broaden { Text("按关键词扩展匹配，并在最近 12 本资料中按意思检索。").font(.footnote) }
@@ -162,6 +169,7 @@ struct KnowledgeFinder: View {
                     }
                 }
             }
+            .accessibilityIdentifier("library.find")
             if loading { ProgressView() }
             if let error { Text(error).foregroundStyle(DS.StatusText.error) }
             if query.isEmpty {
@@ -187,26 +195,36 @@ struct KnowledgeFinder: View {
                             catch { self.error = error.localizedDescription }
                         } }
                 }
-            } else if visible.isEmpty && !loading {
+            } else if displayed.isEmpty && !loading {
                 Text("没有相关资料")
             }
-            ForEach(visible) { result in row(result) }
+            ForEach(displayed) { result in row(result) }
         }
-        .navigationTitle("跨资料搜索")
-        .searchable(text: $query)
         .onChange(of: query) { searchID = UUID() }
         .onChange(of: broaden) { searchID = UUID() }
+        .onChange(of: projectID) { selected = []; searchID = UUID() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
+            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation", "WorkspaceRecord", "BookVolume"], in: context.container) {
+                // A selected excerpt can disappear or change while keeping the same ID.
+                if !selected.isEmpty {
+                    selected = []
+                    selectionChanged = true
+                }
+                searchID = UUID()
+            }
+        }
+        .alert("资料已更新，请重新选择引用。", isPresented: $selectionChanged) { Button("好") {} }
         .task(id: searchID) { await search() }
         .safeAreaInset(edge: .bottom) {
             if !selected.isEmpty {
                 HStack {
                     Button("取消") { selected = [] }
                     Button("组合提问（\(selected.count)）") {
-                        do { open(try SavedLibraryDraft.create(materials: selected, in: context)) }
+                        do { open(try SavedLibraryDraft.create(materials: selected.map(\.item), in: context)) }
                         catch { self.error = error.localizedDescription }
                     }
                     Button("成果文档") {
-                        report = WorkDocument(title: query, body: selected.map(\.text).joined(separator: "\n\n"), projectID: projectID)
+                        report = WorkDocument(title: query, body: selected.map(\.item.text).joined(separator: "\n\n"), projectID: projectID)
                     }
                 }.padding().background(.bar)
             }
@@ -215,27 +233,63 @@ struct KnowledgeFinder: View {
         .sheet(item: $report) { WorkDocumentEditor(seed: $0) }
     }
 
-    private func row(_ match: Match) -> some View {
+    private func row(_ match: KnowledgeMatch) -> some View {
         VStack(alignment: .leading) {
-            Button {
-                if selected.contains(match.item) { selected.removeAll { $0 == match.item } }
-                else if selected.count < ChatMaterial.maximum { selected.append(match.item) }
-                else { error = ChatMaterial.Failure.limit.localizedDescription }
-            } label: {
-                Label { Text(verbatim: match.title) }
-                    icon: { Image(systemName: selected.contains(match.item) ? "checkmark.circle.fill" : "circle") }
+            let chosen = selected.contains { $0.id == match.id }
+            HStack(spacing: DS.Spacing.sm) {
+                if match.isFileMatchOnly {
+                    Image(systemName: "paperclip").accessibilityLabel("附件")
+                } else {
+                    Button {
+                        if chosen { selected.removeAll { $0.id == match.id } }
+                        else if selected.count < ChatMaterial.maximum { selected.append(match) }
+                        else { error = ChatMaterial.Failure.limit.localizedDescription }
+                    } label: {
+                        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    }
+                    .accessibilityLabel(chosen ? Text("取消选择") : Text("选择资料"))
+                    .accessibilityValue(Text(verbatim: match.title))
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+                if let hit = match.bookHit, let onBookHit {
+                    Button { onBookHit(hit) } label: {
+                        Text(verbatim: match.title).frame(minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    }.accessibilityIdentifier("library.find.book")
+                } else {
+                    Text(verbatim: match.title).font(.headline)
+                }
             }
-            Text(verbatim: match.item.text).lineLimit(5).font(.callout).textSelection(.enabled)
+            if match.isFileMatchOnly {
+                Text(verbatim: match.fileNames.joined(separator: " · ")).lineLimit(2).font(.callout)
+                if case .saved = match.id { Text("这条收藏只有附件，请查看出处。").font(.footnote) }
+            } else {
+                Text(verbatim: match.item.text).lineLimit(5).font(.callout).textSelection(.enabled)
+            }
             switch match.item.origin {
-            case .book(let source): NavigationLink("回到原文") { SourceReader(source: source) }
+            case .book(let source):
+                if match.bookHit == nil || onBookHit == nil {
+                    NavigationLink("回到原文") { SourceReader(source: source) }
+                }
             case .message(let chat, let message):
                 Button("打开对话") {
-                    if let source = chats.first(where: { $0.id == chat && !$0.isDeleted }) {
+                    if let source = try? context.fetch(FetchDescriptor<Conversation>(predicate: #Predicate { $0.id == chat })).first, !source.isDeleted {
                         onMessage(.init(conversation: source, messageID: message))
                     }
                 }
             case nil:
-                if let doc = match.document { Button("成果文档") { editing = doc } }
+                if case .document(let id) = match.id {
+                    Button("成果文档") {
+                        do {
+                            guard let record = try WorkspaceRecord.find(id, in: context), record.kind == "document",
+                                  let doc = try? JSONDecoder().decode(WorkDocument.self, from: record.data),
+                                  doc.id == id, projectID == nil || doc.projectID == projectID else {
+                                throw ChatMaterial.Failure.changed
+                            }
+                            editing = doc
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
             }
         }.buttonStyle(.borderless)
     }
@@ -250,86 +304,40 @@ struct KnowledgeFinder: View {
         do {
             try await Task.sleep(for: .milliseconds(220))
             let terms = broaden ? RelatedMaterials.terms(keyword) : []
+            let container = context.container
+            let scope = try await KnowledgeSearchProjection.load(in: container, projectID: projectID, keyword: keyword, related: terms)
+            try Task.checkCancellation()
             let engine = SearchRuntime.shared.historySearch
-            var found = try await engine.searchAll(for: .init(text: keyword, includeReasoning: false), in: context.container)
+            var found = try await engine.searchAll(for: scope.request(keyword), in: container)
             for term in terms.prefix(3) where term != keyword {
-                let more = try await engine.searchAll(for: .init(text: term, includeReasoning: false), in: context.container)
+                try Task.checkCancellation()
+                let more = try await engine.searchAll(for: scope.request(term), in: container)
                 found.conversations.append(contentsOf: more.conversations)
+                found.books.append(contentsOf: more.books)
             }
             try Task.checkCancellation()
-            let scope = groups
-            let bookIDs = Set(scope.flatMap { $0.project.bookIDs })
-            let members = projectID == nil ? chats : scope.flatMap(\.members)
-            let index = Dictionary(members.filter { !$0.isDeleted }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            var matches: [Match] = []
-            var seen = Set<ChatMaterial>()
-            func add(_ row: Match) {
-                if seen.insert(row.item).inserted && !row.item.text.isEmpty { matches.append(row) }
-            }
-            func relevant(_ text: String) -> Bool {
-                SearchTokenizer.matchesAllTerms(in: text, query: keyword) || terms.contains { text.localizedStandardContains($0) }
-            }
+            let eligible = books.filter { scope.bookIDs?.contains($0.id) != false }
+            let dates = Dictionary(uniqueKeysWithValues: eligible.map { ($0.id, $0.importedAt) })
+            var matches: [KnowledgeMatch] = []
             if broaden {
-                let ids = books.lazy.filter { projectID == nil || bookIDs.contains($0.id) }.prefix(12).map(\.id)
-                let docs = KnowledgeRuntime.snapshots(for: Array(ids), in: context)
+                let docs = KnowledgeRuntime.snapshots(for: eligible.prefix(12).map(\.id), in: context)
                 do {
-                    let matches = try await KnowledgeRuntime.shared.retrieve(from: docs, query: keyword, maxPassages: 12, semantic: true)
+                    let related = try await KnowledgeRuntime.shared.retrieve(from: docs, query: keyword, maxPassages: 12, semantic: true)
                     try Task.checkCancellation()
-                    for passage in matches.passages {
-                        let source = ReadingCitation(passage)
-                        add(.init(title: source.quoteHeading, item: .init(text: source.quotedText, origin: .book(source)), kind: 2,
-                                  date: books.first(where: { $0.id == source.volumeID })?.importedAt))
+                    for passage in related.passages where dates[passage.volumeID] != nil {
+                        matches.append(.book(ReadingCitation(passage), date: dates[passage.volumeID]))
                     }
                 } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-                try Task.checkCancellation()
             }
-            for note in notes where projectID == nil || bookIDs.contains(note.volumeID) {
-                let saved = SavedLibraryItem(note: note.snapshot)
-                if relevant(saved.sourceLabel + " " + saved.text + " " + saved.annotation) {
-                    add(.init(title: saved.sourceLabel, item: saved.material, kind: 3, date: saved.date))
-                }
+            try Task.checkCancellation()
+            for hit in found.books where dates[hit.volumeID] != nil {
+                if let citation = hit.citation { matches.append(.book(citation, date: dates[hit.volumeID], hit: hit)) }
             }
-            for msg in bookmarks {
-                if let chat = msg.conversation, index[chat.id] != nil, let saved = SavedLibraryItem(message: msg),
-                   relevant(saved.sourceLabel + " " + saved.text) {
-                    add(.init(title: saved.sourceLabel, item: saved.material, kind: 3, model: msg.modelID, date: saved.date, fileNames: msg.attachments.map(\.fileName)))
-                }
-            }
-            for group in scope where relevant(group.project.name + " " + group.project.notes) {
-                add(.init(title: group.project.name, item: .init(text: group.project.notes, origin: nil), kind: 4,
-                          date: Date(timeIntervalSince1970: group.project.modifiedAt)))
-            }
-            for chat in members {
-                for stage in chat.assistanceSettings.stageSummaries ?? [] where relevant(stage.notes.text) {
-                    add(.init(title: chat.title, item: .init(text: stage.notes.text, origin: stage.sourceIDs.last.map { .message(conversationID: chat.id, messageID: $0) }),
-                              kind: 5, date: Date(timeIntervalSince1970: stage.editedAt)))
-                }
-            }
-            for record in store where record.kind == "document" {
-                if let doc = try? JSONDecoder().decode(WorkDocument.self, from: record.data),
-                   projectID == nil || doc.projectID == projectID, relevant(doc.title + " " + doc.body) {
-                    add(.init(title: doc.title, item: .init(text: doc.body, origin: nil), kind: 6, date: record.updated, document: doc))
-                }
-            }
-            for hit in found.books where projectID == nil || bookIDs.contains(hit.volumeID) {
-                if let citation = hit.citation { add(.init(title: hit.bookTitle, item: .init(text: citation.quotedText, origin: .book(citation)), kind: 2, date: books.first(where: { $0.id == hit.volumeID })?.importedAt)) }
-            }
-            let ids = Set(found.conversations.filter { index[$0.id] != nil }.flatMap { $0.hits.map(\.id) })
-            let messageIDs = Array(ids)
-            let messages = try context.fetch(FetchDescriptor<ChatMessage>(predicate: #Predicate { messageIDs.contains($0.id) }))
-            let map = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
-            for group in found.conversations {
-                guard let chat = index[group.id] else { continue }
-                for hit in group.hits {
-                    guard let msg = map[hit.id], msg.conversation?.id == chat.id, !msg.isDeleted, !msg.assistanceMetadata.isExcludedFromContext,
-                          !msg.isStreaming, msg.role == .user || msg.role == .assistant else { continue }
-                    let kind = msg.assistanceMetadata.isLiveVoiceTranscript == true ? 7 : 1
-                    add(.init(title: chat.title + " · " + hit.speaker, item: .init(text: hit.excerpt.fullSnippet,
-                              origin: .message(conversationID: chat.id, messageID: hit.id)), kind: kind, model: msg.modelID, date: hit.createdAt, fileNames: msg.attachments.map(\.fileName)))
-                }
-            }
+            matches.append(contentsOf: scope.local)
+            matches += try await scope.messages(found.conversations, in: container)
+            try Task.checkCancellation()
             guard !AppLockController.shared.effectiveIsLocked() else { return }
-            results = matches
+            results = KnowledgeMatch.unique(matches)
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }

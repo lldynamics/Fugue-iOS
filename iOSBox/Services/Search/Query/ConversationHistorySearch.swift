@@ -85,7 +85,8 @@ actor ConversationHistorySearch {
 
         let (convHits, msgHits, rawBookHits) = try await index.historyHits(
             query: trimmedQuery, folderTag: activeTag, bookmarkedChatsOnly: request.bookmarkedChatsOnly,
-            includeReasoning: request.includeReasoning, conversations: wantConversations, books: wantBooks
+            includeReasoning: request.includeReasoning, conversations: wantConversations, books: wantBooks,
+            conversationIDs: request.conversationIDs, bookIDs: request.bookIDs
         )
 
         try Task.checkCancellation()
