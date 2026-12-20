@@ -46,6 +46,8 @@ struct StreamSlot {
     var validateReviewedHistory: (@MainActor @Sendable () throws -> Void)?
     var validateMemory: (@MainActor @Sendable () throws -> Void)?
     var approvedNativeSearch: Bool = false
+    var startsWithFallback = false
+    var requiresVision = false
     var approvedFallbackEpoch: UInt64 = 0
     var approvedFallbackOnExtendedErrors: Bool = false
     var approvedNativeSearchEpoch: UInt64 = 0
@@ -231,7 +233,7 @@ final class SlotStreamRunner {
                 slot.approvedFallbackEpoch = fallbackEpoch
                 slot.approvedFallbackOnExtendedErrors = approvedFallbackOnExtendedErrors
                 slot.approvedNativeSearchEpoch = nativeSearchEpoch
-                if usesKnowledge || !slot.tools.isEmpty {
+                if usesKnowledge || slot.tools.contains(where: { $0.name == "search_documents" }) {
                     slot.knowledgeChapterLimits = limits
                     slot.approvedKnowledgeIDs = approvedIDs
                 }
@@ -361,7 +363,8 @@ final class SlotStreamRunner {
             guard ChatExecutionUtilities.isAlive(message) else { return }
 
             guard let provider = providers.first(where: { $0.id == target.providerID && $0.isEnabled && !$0.isDeleted }),
-                  let currentSpec = provider.enabledModels.first(where: { $0.id == target.modelID }) else {
+                  let currentSpec = provider.enabledModels.first(where: { $0.id == target.modelID }),
+                  !slot.requiresVision || currentSpec.supportsVision else {
                 if candidateIndex + 1 < slot.candidates.count { continue }
                 message.errorMessage = LLMError.unavailableModel.localizedDescription
                 message.isStreaming = false
@@ -552,7 +555,7 @@ final class SlotStreamRunner {
                         guard let check = checks[target.id] else { throw AppCompliance.RequestChanged() }
                         try check()
                     }
-                    if candidateIndex > 0 {
+                    if candidateIndex > 0 || slot.startsWithFallback {
                         guard let conversation, conversation.fallbackAuthorizationEpoch == slot.approvedFallbackEpoch,
                               conversation.assistanceSettings.fallbackEnabled,
                               conversation.assistanceSettings.fallbackTargets.prefix(AssistancePolicy.maxFallbackTargets)

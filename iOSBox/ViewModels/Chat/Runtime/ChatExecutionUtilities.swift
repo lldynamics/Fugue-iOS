@@ -10,6 +10,7 @@ enum SendOutcome: Equatable, Sendable {
     case busy
     case noAvailableModel
     case invalidSearch
+    case originalQuestionUnavailable
     case saveFailed
 }
 

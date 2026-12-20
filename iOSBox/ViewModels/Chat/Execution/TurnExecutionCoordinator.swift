@@ -36,6 +36,7 @@ final class TurnExecutionCoordinator {
         let retry = options.retryReplyID.flatMap { id in
             TurnRetry.question(in: ConversationTree.activeMessages(in: conversation), replyID: id)
         }
+        guard options.retryReplyID == nil || retry != nil else { return .originalQuestionUnavailable }
         return sendUserMessageInternal(
             text: text,
             attachments: attachments,
@@ -59,6 +60,7 @@ final class TurnExecutionCoordinator {
         context: ModelContext,
         keepBranch: Bool = false,
         automaticAIPlan: AutomaticAIRecipientPlan? = nil,
+        reviewedMemoryIDs: Set<UUID>? = nil,
         authorizationIsCurrent: () -> Bool = { true }
     ) async -> SendOutcome {
         guard !conversation.isGroupMode else { return .noAvailableModel }
@@ -78,17 +80,13 @@ final class TurnExecutionCoordinator {
 
         guard authorizationIsCurrent() else { return .noAvailableModel }
         let attachmentsSnapshot = userMessage.attachments
-        let nextAssistantMeta = active[(idx + 1)...].first(where: { $0.role == .assistant })?.assistanceMetadata
-        let preservedOptions = GenerationOptions(
-            selectedMemoryIDs: userMessage.assistanceMetadata.selectedMemoryIDs ?? nextAssistantMeta?.selectedMemoryIDs,
-            omitMemory: userMessage.assistanceMetadata.omittedMemory || nextAssistantMeta?.omittedMemory == true,
-            omitKnowledge: userMessage.assistanceMetadata.omittedKnowledge || nextAssistantMeta?.omittedKnowledge == true,
-            quotedExcerpt: userMessage.assistanceMetadata.quotedExcerpt,
-            quoteOrigin: userMessage.assistanceMetadata.quoteOrigin,
-            quotedMaterials: userMessage.assistanceMetadata.quotedMaterials,
-            historySelection: userMessage.assistanceMetadata.historySelection,
-            automaticAIPlan: automaticAIPlan
-        )
+        var preservedOptions = SendTargetPlanner.editOptions(question: userMessage, active: active, index: idx)
+        if let reviewedMemoryIDs {
+            preservedOptions.selectedMemoryIDs = preservedOptions.selectedMemoryIDs?.intersection(reviewedMemoryIDs) ?? reviewedMemoryIDs
+        }
+        preservedOptions.automaticAIPlan = automaticAIPlan
+        preservedOptions.searchDestinationWasReviewed = conversation.assistanceSettings.enableAgentTools
+        preservedOptions.approvedSearchDestination = WebSearchClient.manualDestination(query: nil)
 
         return sendUserMessageInternal(
             text: trimmed,
@@ -109,7 +107,8 @@ final class TurnExecutionCoordinator {
         in conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext,
-        automaticAIPlan: AutomaticAIRecipientPlan? = nil
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil,
+        reviewedMemoryIDs: Set<UUID>? = nil
     ) {
         guard !conversation.isGroupMode else { return }
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
@@ -122,7 +121,8 @@ final class TurnExecutionCoordinator {
               ChatExecutionUtilities.isAlive(assistantMessage) else { return }
 
         let active = ConversationTree.activeMessages(in: conversation)
-        guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
+        guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }),
+              let question = PromptAssembler.originalQuestion(for: assistantMessage, in: active) else { return }
 
         if let existingSummary = mutator.rollingSummaryStore.summary(for: conversation.id) {
             let summaryIdx = active.firstIndex(where: { $0.id == existingSummary.lastCoveredMessageID })
@@ -133,13 +133,13 @@ final class TurnExecutionCoordinator {
 
         let cutoffMessages = Array(active[..<targetIdx])
 
-        let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: cutoffMessages)
+        let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: cutoffMessages, reviewedMemoryIDs: reviewedMemoryIDs)
         let historySnapshot = PromptAssembler.buildPromptHistory(
             messages: cutoffMessages,
             limit: conversation.contextMessageLimit,
             conversation: conversation
         )
-        guard !historySnapshot.isEmpty else { return }
+        guard historySnapshot.last?.role == .user else { return }
 
         var preservedRevisions = prevMeta.revisions
         if prevMeta.activeRevisionIndex == nil,
@@ -157,7 +157,8 @@ final class TurnExecutionCoordinator {
         )
 
         let requiresVision = historySnapshot.last?.attachments.contains(where: { $0.kind == .image }) ?? false
-        let toolsToAttach = agentTools(
+        guard !requiresVision || resolvedTarget.supportsVision else { return }
+        let toolsToAttach = Self.agentTools(
             for: conversation,
             omitKnowledge: prevMeta.omittedKnowledge,
             enabled: conversation.assistanceSettings.enableAgentTools
@@ -182,6 +183,7 @@ final class TurnExecutionCoordinator {
         assistantMessage.isStreaming = true
 
         var freshMeta = AssistanceMetadata()
+        freshMeta.originalQuestionID = question.id
         freshMeta.arenaDecisions = prevMeta.arenaDecisions
         freshMeta.selectedMemoryIDs = prevMeta.selectedMemoryIDs
         freshMeta.historySelection = prevMeta.historySelection
@@ -197,7 +199,7 @@ final class TurnExecutionCoordinator {
         if freshMeta.hasPersistedContent {
             assistantMessage.assistanceMetadata = freshMeta
         } else {
-            assistantMessage.assistanceMetadataData = nil
+            assistantMessage.restoreMetadataBlob(nil)
         }
 
         do {
@@ -234,7 +236,8 @@ final class TurnExecutionCoordinator {
         in conversation: Conversation,
         providers: [ProviderConfig],
         context: ModelContext,
-        automaticAIPlan: AutomaticAIRecipientPlan? = nil
+        automaticAIPlan: AutomaticAIRecipientPlan? = nil,
+        reviewedMemoryIDs: Set<UUID>? = nil
     ) {
         guard !conversation.isGroupMode else { return }
         guard !sessionStore.isGenerating(in: conversation.id), !mutator.hasUnsavedTurn(in: conversation.id),
@@ -249,16 +252,16 @@ final class TurnExecutionCoordinator {
               ChatExecutionUtilities.isAlive(assistantMessage) else { return }
 
         let active = ConversationTree.activeMessages(in: conversation)
-        guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }) else { return }
+        guard let targetIdx = active.firstIndex(where: { $0.id == assistantMessage.id }),
+              PromptAssembler.originalQuestion(for: assistantMessage, in: active) != nil else { return }
 
         let upToMessage = Array(active[...targetIdx])
 
         guard let resolvedTarget = SendTargetPlanner.replyTarget(assistantMessage, in: conversation, providers: providers) else { return }
 
         guard assistantMessage.comparisonGroupID == nil, !assistantMessage.isSynthesis else { return }
-        let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: upToMessage)
+        let prevMeta = SendTargetPlanner.replyMetadata(for: assistantMessage, prior: upToMessage, reviewedMemoryIDs: reviewedMemoryIDs)
 
-        let continuationCue = "Continue writing directly from the exact point where your previous message stopped. Do not repeat any text already written or add introductory remarks."
         var built = PromptAssembler.buildPromptHistory(
             messages: upToMessage,
             limit: conversation.contextMessageLimit,
@@ -267,12 +270,14 @@ final class TurnExecutionCoordinator {
         guard built.last?.role == .assistant else { return }
         built.append(LLMPromptMessage(
             role: .user,
-            content: continuationCue,
+            content: PromptAssembler.continuationCue,
             attachments: []
         ))
         let historySnapshot = built
         guard !historySnapshot.isEmpty else { return }
 
+        let requiresVision = built.dropLast().last(where: { $0.role == .user })?.attachments.contains { $0.kind == .image } == true
+        guard !requiresVision || resolvedTarget.supportsVision else { return }
         let topic = PromptAssembler.bookQuestion(in: upToMessage)
         let memoryInfo = PromptAssembler.prepareMemory(
             conversation: conversation,
@@ -285,13 +290,14 @@ final class TurnExecutionCoordinator {
         let restoreReply = mutator.replyStartRollback(for: assistantMessage)
         assistantMessage.errorMessage = nil
         let original = ConversationMutator.snapshotRevision(of: assistantMessage)
+        var continuing = prevMeta
         if prevMeta.activeRevisionIndex != nil || prevMeta.claimChecks?.isEmpty == false || !prevMeta.revisions.isEmpty {
-            var meta = assistantMessage.assistanceMetadata
-            if meta.activeRevisionIndex == nil { meta.revisions.append(original) }
-            meta.activeRevisionIndex = nil
-            meta.claimChecks = nil
-            assistantMessage.assistanceMetadata = meta
+            if continuing.activeRevisionIndex == nil { continuing.revisions.append(original) }
+            continuing.activeRevisionIndex = nil
+            continuing.claimChecks = nil
         }
+        continuing.memoryCount = memoryInfo.count
+        assistantMessage.assistanceMetadata = continuing
         assistantMessage.finishReason = nil
         assistantMessage.isStreaming = true
         do {
@@ -315,7 +321,7 @@ final class TurnExecutionCoordinator {
             appendToExisting: true,
             continuationBase: original,
             continuationSelection: prevMeta.activeRevisionIndex,
-            requiresVision: false,
+            requiresVision: requiresVision,
             historySnapshot: historySnapshot,
             conversation: conversation,
             providers: providers,
@@ -324,7 +330,7 @@ final class TurnExecutionCoordinator {
         )
     }
 
-    private func agentTools(
+    static func agentTools(
         for conversation: Conversation,
         omitKnowledge: Bool,
         enabled: Bool
@@ -381,6 +387,7 @@ final class TurnExecutionCoordinator {
                 )
             }
         )
+        slot.requiresVision = requiresVision
         slot.continuationBase = continuationBase
         slot.continuationSelection = continuationSelection
         slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: omitMemory,
@@ -471,7 +478,7 @@ final class TurnExecutionCoordinator {
             context: context
         )
 
-        let toolsToAttach = agentTools(
+        let toolsToAttach = Self.agentTools(
             for: conversation,
             omitKnowledge: options.omitKnowledge,
             enabled: kind == .answer && conversation.assistanceSettings.enableAgentTools
@@ -487,6 +494,7 @@ final class TurnExecutionCoordinator {
             replyMsg.parentMessageID = turn.userMessage.id
         }
         var meta = AssistanceMetadata()
+        meta.originalQuestionID = turn.userMessage.id
         meta.selectedMemoryIDs = options.selectedMemoryIDs
         meta.historySelection = options.historySelection
         meta.omittedKnowledge = options.omitKnowledge
@@ -513,6 +521,8 @@ final class TurnExecutionCoordinator {
             userProvidedURLs: kind == .answer && original == nil
                 ? AgentToolRunner.extractUserProvidedURLs(from: [trimmed]) : []
         )
+        slot.startsWithFallback = plan.startsWithFallback
+        slot.requiresVision = attachments.contains { $0.kind == .image }
         slot.validateMemory = PromptAssembler.memoryValidator(conversation: conversation, omitMemory: options.omitMemory,
             selectedIDs: options.selectedMemoryIDs, topic: trimmed, expected: memoryInfo, context: context)
         let previousLeafBeforeTurn = conversation.activeLeafMessageID

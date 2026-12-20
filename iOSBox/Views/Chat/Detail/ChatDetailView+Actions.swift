@@ -535,6 +535,9 @@ extension ChatDetailView {
             draft.attachments = []
             draft.quotedText = nil
             saveDraft()
+        case .originalQuestionUnavailable:
+            requestOptions.retryReplyID = nil
+            sendBlockedReason = outcome
         case .noAvailableModel, .busy, .invalidSearch, .saveFailed:
             sendBlockedReason = outcome
         case .emptyInput:
@@ -559,6 +562,8 @@ extension ChatDetailView {
                 : String(localized: "请先在「设置」页面启用服务商并添加模型。你输入的内容已保留。")
         case .busy:
             return String(localized: "上一条回复仍在生成或正在停止，请稍候再发送。你输入的内容已保留。")
+        case .originalQuestionUnavailable:
+            return String(localized: "原问题已变更，草稿已保留。请检查当前分支后再次发送。")
         case .invalidSearch:
             return SearchError.invalidQuery.localizedDescription
         case .saveFailed:

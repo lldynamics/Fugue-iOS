@@ -141,6 +141,59 @@ final class ChatDefaultsPeopleAndShelfTests: XCTestCase {
         XCTAssertEqual(chat.primaryTarget?.id, targets[1].id)
     }
 
+    func testExcludedOriginalQuestionNeverRetriesWithPreviousTurn() async throws {
+        let db = try database(), ctx = db.mainContext, p = provider()
+        ctx.insert(p)
+        let chat = Conversation(title: "Retry", primaryTarget: p.makeTarget(for: p.models[0]))
+        ctx.insert(chat)
+        let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
+        let engine = recordingEngine(requests, friendMemoryStore: .shared)
+        for text in ["first private question", "second question"] {
+            XCTAssertEqual(engine.turns.sendUserMessage(text: text, attachments: [], in: chat, providers: [p],
+                                                       context: ctx, options: .init(historySelection: .question)), .sent)
+            await finish(engine, chat)
+        }
+        let question = try XCTUnwrap(chat.sortedMessages.last { $0.role == .user })
+        let answer = try XCTUnwrap(chat.sortedMessages.last)
+        question.assistanceMetadata.isExcludedFromContext = true
+        answer.content = "preserve this reply"
+        try ctx.save()
+        engine.turns.regenerate(assistantMessage: answer, in: chat, providers: [p], context: ctx)
+        await finish(engine, chat)
+        engine.turns.continueGeneration(assistantMessage: answer, in: chat, providers: [p], context: ctx)
+        await finish(engine, chat)
+        XCTAssertEqual(requests.withLock { $0.count }, 2)
+        XCTAssertEqual(answer.content, "preserve this reply")
+        XCTAssertTrue(answer.assistanceMetadata.revisions.isEmpty)
+        question.assistanceMetadata.isExcludedFromContext = false
+        engine.turns.regenerate(assistantMessage: answer, in: chat, providers: [p], context: ctx)
+        await finish(engine, chat)
+        XCTAssertEqual(requests.withLock { $0.last?.messages.filter { $0.role == .user }.map(\.content) }, ["second question"])
+    }
+
+    func testOmittingUnavailableKnowledgeStillAllowsUnrelatedTools() async throws {
+        let db = try database(), ctx = db.mainContext, p = provider()
+        ctx.insert(p)
+        let chat = Conversation(title: "Skip", primaryTarget: p.makeTarget(for: p.models[0]))
+        ctx.insert(chat)
+        let missing = UUID()
+        chat.assistanceSettings.knowledgeVolumeIDs = [missing]
+        chat.assistanceSettings.enableAgentTools = true
+        try ctx.save()
+        let requests = OSAllocatedUnfairLock(initialState: [LLMChatRequest]())
+        let engine = recordingEngine(requests, friendMemoryStore: .shared)
+        XCTAssertEqual(engine.turns.sendUserMessage(text: "hello", attachments: [], in: chat, providers: [p],
+                                                   context: ctx, options: .init(omitKnowledge: true)), .sent)
+        await finish(engine, chat)
+        let answer = try XCTUnwrap(chat.sortedMessages.last)
+        XCTAssertNil(answer.errorMessage)
+        XCTAssertEqual(answer.content, "Thank you.")
+        let request = try XCTUnwrap(requests.withLock { $0.first })
+        XCTAssertTrue(request.tools.contains { $0.name == "propose_memory" })
+        XCTAssertFalse(request.tools.contains { $0.name == "search_documents" })
+        XCTAssertEqual(chat.assistanceSettings.knowledgeVolumeIDs, [missing])
+    }
+
     func testSkippingKnowledgeKeepsBindingsAndRemovesBothRetrievalPathsIncludingOnRetry() async throws {
         let db = try database(), ctx = db.mainContext, p = provider(), book = try volume(in: ctx)
         ctx.insert(p)

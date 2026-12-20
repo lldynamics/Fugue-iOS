@@ -619,6 +619,19 @@ struct AuditP0ChatRuntimeRegressionTests {
         await waitUntilIdle(engine, conversationID: conv.id)
         #expect(conv.sortedMessages.last?.content == "Served by backup-vision")
 
+        // An enabled text model cannot become the primary recipient for an image.
+        primaryProvider.isEnabled = true
+        conv.assistanceSettings.imageTarget = nil
+        let prepared = try #require(SendTargetPlanner.sendTargets(text: "Inspect", attachments: [img], in: conv, providers: providers))
+        #expect(prepared.candidates.first?.map(\.modelID) == ["backup-vision"])
+        recorder.reset()
+        #expect(engine.turns.sendUserMessage(text: "Inspect", attachments: [img], in: conv,
+                                             providers: providers, context: context) == .sent)
+        await waitUntilIdle(engine, conversationID: conv.id)
+        #expect(recorder.requests.map(\.modelID) == ["backup-vision"])
+        #expect(conv.sortedMessages.last?.content == "Served by backup-vision")
+        primaryProvider.isEnabled = false
+
         // Part C: Archived group chats reject regenerate & continueGeneration
         let groupConv = Conversation(title: "Architecture Room", primaryTarget: backupTextTarget)
         let member = GroupMember(

@@ -182,7 +182,7 @@ final class ConversationMutator {
             row.reasoningContent = reasoning
             row.attachmentsData = attachmentsData
             row.attachmentCount = attachmentCount
-            row.assistanceMetadataData = assistanceMetadataData
+            row.restoreMetadataBlob(assistanceMetadataData)
             row.finishReason = finishReason
             row.promptTokens = promptTokens
             row.completionTokens = completionTokens
@@ -440,7 +440,7 @@ final class ConversationMutator {
         if meta.hasPersistedContent {
             message.assistanceMetadata = meta
         } else {
-            message.assistanceMetadataData = nil
+            message.restoreMetadataBlob(nil)
         }
     }
 
@@ -545,7 +545,6 @@ final class ConversationMutator {
         meta.bookmarkedText = meta.isBookmarked && !message.isStreaming && !message.content.isEmpty ? message.content : nil
         meta.bookmarkUpdatedTimestamp = max(Date.now.timeIntervalSince1970, (meta.bookmarkUpdatedTimestamp ?? 0).nextUp)
         let isBookmarkedNow = meta.isBookmarked
-        message.isBookmarked = isBookmarkedNow
         persistMetadata(meta, on: message)
         guard commitMetadataMutation(in: message.conversation, context: context) else { return false }
         if let conv = message.conversation {
@@ -708,6 +707,10 @@ final class ConversationMutator {
             copy.finishReason = src.finishReason
             if src.assistanceMetadataData != nil {
                 var meta = src.assistanceMetadata
+                if let original = meta.originalQuestionID {
+                    // A missing source must remain unavailable, even after the fork.
+                    meta.originalQuestionID = copiedIDs[original] ?? original
+                }
                 if case .selected(let ids) = meta.historySelection {
                     // Keep an empty selection restrictive when no referenced row was copied.
                     meta.historySelection = .selected(Set(ids.compactMap { copiedIDs[$0] }))
@@ -768,7 +771,7 @@ final class ConversationMutator {
             try context.save()
             return true
         } catch {
-            message.assistanceMetadataData = previous
+            message.restoreMetadataBlob(previous)
             FugueLog.persistence.error("Failed to save memory proposal dismissal (code \((error as NSError).code))")
             return false
         }

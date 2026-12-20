@@ -87,7 +87,7 @@ enum TurnRetry {
     static func question(in active: [ChatMessage], replyID: UUID?) -> ChatMessage? {
         guard let replyID, let last = active.last, last.id == replyID, last.role == .assistant,
               !last.isStreaming, last.errorMessage != nil, last.content.isEmpty, last.attachments.isEmpty,
-              let question = active.dropLast().last, question.role == .user else { return nil }
+              let question = PromptAssembler.originalQuestion(for: last, in: active) else { return nil }
         return question
     }
 

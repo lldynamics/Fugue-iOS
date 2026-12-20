@@ -9,6 +9,7 @@ enum SendTargetPlanner {
     struct SendTargets {
         let candidates: [[ResolvedModelTarget]]
         let routeNotice: String?
+        var startsWithFallback = false
     }
 
     static func availableTargets(from providers: [ProviderConfig]) -> [ResolvedModelTarget] {
@@ -23,16 +24,34 @@ enum SendTargetPlanner {
         return restricted
     }
 
-    static func replyMetadata(for assistant: ChatMessage, prior: [ChatMessage]) -> AssistanceMetadata {
+    static func editOptions(question: ChatMessage, active: [ChatMessage], index: Int) -> GenerationOptions {
+        let source = question.assistanceMetadata
+        let next = active.dropFirst(index + 1).prefix(while: { $0.role != .user }).first { $0.role == .assistant }
+        let reply = next.map { replyMetadata(for: $0, prior: [question]) }
+        return GenerationOptions(
+            selectedMemoryIDs: reply?.selectedMemoryIDs ?? source.selectedMemoryIDs,
+            omitMemory: source.omittedMemory || reply?.omittedMemory == true,
+            omitKnowledge: source.omittedKnowledge || reply?.omittedKnowledge == true,
+            quotedExcerpt: source.quotedExcerpt, quoteOrigin: source.quoteOrigin,
+            quotedMaterials: source.quotedMaterials, historySelection: source.historySelection
+        )
+    }
+
+    static func replyMetadata(for assistant: ChatMessage, prior: [ChatMessage],
+                              reviewedMemoryIDs: Set<UUID>? = nil) -> AssistanceMetadata {
         var meta = assistant.assistanceMetadata
         if let user = prior.last(where: { $0.role == .user }) {
             let scope = user.assistanceMetadata
             meta.omittedMemory = meta.omittedMemory || scope.omittedMemory
+            meta.omittedKnowledge = meta.omittedKnowledge || scope.omittedKnowledge
             if let selected = scope.selectedMemoryIDs {
                 meta.selectedMemoryIDs = meta.selectedMemoryIDs?.intersection(selected) ?? selected
             }
         } else {
             meta.omittedMemory = true
+        }
+        if let reviewedMemoryIDs {
+            meta.selectedMemoryIDs = meta.selectedMemoryIDs?.intersection(reviewedMemoryIDs) ?? reviewedMemoryIDs
         }
         return meta
     }
@@ -56,6 +75,13 @@ enum SendTargetPlanner {
         }
         let chosenPrimary: ResolvedModelTarget
         let backups: [ResolvedModelTarget]
+        func promoteFallback(after intended: ResolvedModelTarget) -> SendTargets? {
+            let chain = fallbacks(after: intended)
+            guard let first = chain.first else { return nil }
+            return SendTargets(candidates: [chain],
+                routeNotice: String(localized: "备用切换：\(intended.providerName) · \(intended.modelDisplayName) → \(first.providerName) · \(first.modelDisplayName)"),
+                startsWithFallback: true)
+        }
         if let override {
             guard let resolved = AssistancePolicy.resolve(override, providers: providers, requiresVision: requiresVision) else { return nil }
             chosenPrimary = resolved
@@ -83,17 +109,13 @@ enum SendTargetPlanner {
                     } else {
                         intendedTarget = basePrimary
                     }
-                    backups = fallbacks(after: intendedTarget)
-                    guard !backups.isEmpty else { return nil }
-                    chosenPrimary = intendedTarget
+                    return promoteFallback(after: intendedTarget)
                 }
-            } else if let live = AssistancePolicy.resolve(basePrimary, providers: providers) {
+            } else if let live = AssistancePolicy.resolve(basePrimary, providers: providers, requiresVision: requiresVision) {
                 chosenPrimary = live
                 backups = fallbacks(after: live)
             } else {
-                backups = fallbacks(after: basePrimary)
-                guard !backups.isEmpty else { return nil }
-                chosenPrimary = basePrimary
+                return promoteFallback(after: basePrimary)
             }
         }
         return SendTargets(candidates: [[chosenPrimary] + backups], routeNotice: routeNotice)

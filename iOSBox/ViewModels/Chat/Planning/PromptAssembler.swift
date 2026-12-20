@@ -18,6 +18,17 @@ enum PromptAssembler {
         return content.isEmpty ? quotedBlock : quotedBlock + separator + content
     }
 
+    /// Resolve before filtering history. Old linear conversations have no stored parent,
+    /// so only the adjacent user turn is a safe source for their replies.
+    static func originalQuestion(for reply: ChatMessage, in active: [ChatMessage]) -> ChatMessage? {
+        guard reply.role == .assistant, let index = active.firstIndex(where: { $0.id == reply.id }),
+              let question = active[..<index].last, question.role == .user,
+              !question.assistanceMetadata.isExcludedFromContext, !question.assistanceMetadata.isContextDivider,
+              reply.assistanceMetadata.originalQuestionID.map({ $0 == question.id }) ?? true,
+              reply.parentMessageID.map({ $0 == question.id }) ?? true else { return nil }
+        return question
+    }
+
     static func bookQuestion(in messages: [ChatMessage]) -> String {
         guard let question = messages.last(where: { $0.role == .user && !$0.assistanceMetadata.isExcludedFromContext }) else {
             return ""
@@ -70,19 +81,29 @@ enum PromptAssembler {
         return collapsed
     }
 
+    static let continuationCue = "Continue writing directly from the exact point where your previous message stopped. Do not repeat any text already written or add introductory remarks."
+
     static func buildPromptHistory(
         messages: [ChatMessage], limit: Int, conversation: Conversation? = nil, loadBinaryPayloads: Bool = true,
         draftCost: Int? = nil
     ) -> [LLMPromptMessage] {
+        let rows = promptWindow(messages: messages, limit: limit, conversation: conversation, draftCost: draftCost)
+        return renderHistory(rows, limit: limit, loadBinaryPayloads: loadBinaryPayloads)
+    }
+
+    static func promptWindow(messages: [ChatMessage], limit: Int, conversation: Conversation?, draftCost: Int? = nil) -> ArraySlice<ChatMessage> {
         let dividerIndex = messages.lastIndex(where: { $0.assistanceMetadata.isContextDivider })
         let collapsed = eligiblePromptContext(messages, lastDividerIndex: dividerIndex)
         let selection = collapsed.last(where: { $0.role == .user })?.assistanceMetadata.historySelection
         let candidates = selection.map { $0.apply(to: collapsed[...]) } ?? collapsed
-        let sliced = PromptHistoryWindow.messages(
+        return PromptHistoryWindow.messages(
             candidates, limit: limit, conversation: conversation,
             dividerID: dividerIndex.map { messages[$0].id }, draftCost: draftCost,
             allowRollingBatch: selection == nil
         )
+    }
+
+    static func renderHistory(_ sliced: ArraySlice<ChatMessage>, limit: Int, loadBinaryPayloads: Bool) -> [LLMPromptMessage] {
         var attachmentWindow = PromptHistoryAttachments(contextLimit: limit, loadBinaryPayloads: loadBinaryPayloads)
         var history: [LLMPromptMessage] = []
         history.reserveCapacity(sliced.count)
