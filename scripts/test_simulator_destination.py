@@ -3,14 +3,14 @@ from contextlib import redirect_stderr
 from io import StringIO
 import unittest
 
-from simulator_destination import destination, portable_destination
+from simulator_destination import assignment, destination
 
 
 class SimulatorDestinationTests(unittest.TestCase):
     def setUp(self):
         self.items = [
             dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType." + model,
-                 name="Renamed", udid=uid, state="Shutdown", isAvailable=True)
+                 name="Renamed", udid=uid, state="Booted", isAvailable=True)
             for model, uid in (("iPhone-18-Pro", "a"), ("iPhone-18-Pro", "b"), ("iPad-Pro-13-inch-M5", "c"))
         ]
         self.inventory = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-27-2": self.items}}
@@ -25,11 +25,11 @@ class SimulatorDestinationTests(unittest.TestCase):
             with self.subTest(assignment=assignment), self.assertRaises(ValueError):
                 destination("iPhone", request, self.inventory, assignment)
 
-    def test_busy_or_ambiguous_device_is_not_selected(self):
+    def test_unready_or_ambiguous_device_is_not_selected(self):
         with redirect_stderr(StringIO()), self.assertRaises(ValueError):
-            self.items[0]["state"] = "Booted"
+            self.items[0]["state"] = "Shutdown"
             destination("iPhone", "", self.inventory, "a")
-        self.items[0]["state"] = "Shutdown"
+        self.items[0]["state"] = "Booted"
         self.items.append(self.items[0])
         with self.assertRaises(ValueError):
             destination("iPhone", "", self.inventory, "a")
@@ -45,42 +45,26 @@ class SimulatorDestinationTests(unittest.TestCase):
             with self.subTest(request=request), self.assertRaises(ValueError):
                 destination("iPhone", request, self.inventory)
 
-    def test_portable_destination_honors_explicit_request(self):
-        self.assertEqual(
-            portable_destination("iPhone", "platform=iOS Simulator,name=Custom", {"devices": {}}),
-            "platform=iOS Simulator,name=Custom",
-        )
-
-    def test_portable_destination_picks_highest_ios18_plus_and_prefers_booted(self):
-        inventory = {
-            "devices": {
-                "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [
-                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro",
-                         name="Old", udid="old", state="Booted", isAvailable=True),
-                ],
-                "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
-                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
-                         name="Mid", udid="mid", state="Booted", isAvailable=True),
-                ],
-                "com.apple.CoreSimulator.SimRuntime.iOS-26-1": [
-                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
-                         name="NewShutdown", udid="new-s", state="Shutdown", isAvailable=True),
-                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
-                         name="NewBooted", udid="new-b", state="Booted", isAvailable=True),
-                ],
-            }
-        }
-        with redirect_stderr(StringIO()):
-            self.assertEqual(portable_destination("iPhone", "", inventory), "platform=iOS Simulator,id=new-b")
-
-    def test_portable_destination_rejects_when_no_ios18_plus_available(self):
-        inventory = {
-            "devices": {
-                "com.apple.CoreSimulator.SimRuntime.iOS-17-5": [
-                    dict(deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-15",
-                         name="Old", udid="old", state="Shutdown", isAvailable=True),
-                ]
-            }
-        }
+    def test_only_managed_assignment_is_valid(self):
+        environment = {"CODEX_SIM_IPHONE_UDID": "a", "CODEX_SIM_IPAD_UDID": ""}
+        with self.assertRaises(KeyError):
+            assignment("iPhone", environment)
+        environment["CODEX_SIM_MANAGED_UDID"] = "b"
         with self.assertRaises(ValueError):
-            portable_destination("iPhone", "", inventory)
+            assignment("iPhone", environment)
+        environment["CODEX_SIM_MANAGED_UDID"] = "a"
+        self.assertEqual(assignment("iPhone", environment), "a")
+        with self.assertRaises(ValueError):
+            assignment("iPad", environment)
+
+    def test_unregistered_override_cannot_bypass_assignment(self):
+        with self.assertRaises(ValueError):
+            destination("iPhone", "platform=iOS Simulator,name=Custom", self.inventory, "a")
+
+    def test_no_substitution_when_assigned_runtime_is_old_or_unavailable(self):
+        self.items[0]["isAvailable"] = False
+        with self.assertRaises(ValueError):
+            destination("iPhone", "", self.inventory, "a")
+        inventory = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-17-5": self.items}}
+        with self.assertRaises(ValueError):
+            destination("iPhone", "", inventory, "b")
