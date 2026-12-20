@@ -273,6 +273,40 @@
         }
       }
     },
+    "MCP 工具": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Tool"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Tool"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP ツール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 工具"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 工具"
+          }
+        }
+      }
+    },
     "MCP 工具调用失败（%lld）：%@": {
       "localizations": {
         "en": {
@@ -4523,36 +4557,36 @@
         }
       }
     },
-    "最近对话与草稿": {
+    "最近对话": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recent Chats & Drafts"
+            "value": "Recent"
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recent Chats & Drafts"
+            "value": "Recent"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近のチャットと下書き"
+            "value": "最近のチャット"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近对话与草稿"
+            "value": "最近对话"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "最近對話與草稿"
+            "value": "最近對話"
           }
         }
       }
