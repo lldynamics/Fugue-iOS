@@ -166,6 +166,36 @@ final class PhaseTwoTests: XCTestCase {
         XCTAssertFalse(authenticatedAgain.isCurrent(epoch: "revoked", deadline: deadline, now: later))
     }
 
+    func testFailedSharedDraftSaveCanRetryThePDFAndPreservesCommittedDraft() throws {
+        let inbox = SystemEntryStore(directory: directory.appendingPathComponent("entries"))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("staged.pdf")
+        let bytes = Data("old".utf8)
+        try bytes.write(to: file)
+        let attachment = MessageAttachment(kind: .document, fileName: "first.pdf", mimeType: "application/pdf",
+                                           dataBase64: SystemEntryStore.stagedFilePrefix + file.path, byteSize: bytes.count)
+        let saved = try SharedDraftEntry(input: .init(text: "original", attachments: [attachment]), link: "", question: "")
+        try inbox.saveDraft(saved)
+        let json = try XCTUnwrap(inbox.draftFiles().first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let replacement = Data("new".utf8)
+        try replacement.write(to: file)
+        let missing = MessageAttachment(kind: .document, fileName: "missing.pdf", mimeType: "application/pdf",
+                                        dataBase64: SystemEntryStore.stagedFilePrefix + file.path + ".missing", byteSize: 1)
+        var failed = try SharedDraftEntry(input: .init(text: "update", attachments: [attachment, missing]), link: "", question: "")
+        failed.id = saved.id
+        XCTAssertThrowsError(try inbox.saveDraft(failed))
+        XCTAssertEqual(try Data(contentsOf: file), replacement)
+        XCTAssertEqual(try inbox.readDraft(json).text, "original")
+        XCTAssertEqual(try inbox.readDraft(json).attachments.first?.dataBase64, bytes.base64EncodedString())
+        var retry = try SharedDraftEntry(input: .init(text: "update", attachments: [attachment]), link: "", question: "")
+        retry.id = saved.id
+        try inbox.saveDraft(retry)
+        XCTAssertEqual(try inbox.readDraft(json).text, "update")
+        XCTAssertEqual(try inbox.readDraft(json).attachments.first?.dataBase64, replacement.base64EncodedString())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testSharedPDFProviderRetainsOriginalBytesThroughLocalDraftHandoff() async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("Report.pdf")

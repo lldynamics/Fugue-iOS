@@ -14,6 +14,12 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
 
     public var id: String { rawValue }
 
+    /// Keep the configured action first in every four-slot layout.
+    public var gridActions: [QuickEntryAction] {
+        let defaults: [QuickEntryAction] = [.newChat, .voiceNote, .scanDocument, .bookmarks]
+        return [self] + defaults.filter { $0 != self }.prefix(3)
+    }
+
     public var title: String {
         switch self {
         case .newChat: return String(localized: "新建对话")

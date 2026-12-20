@@ -52,6 +52,15 @@ final class SystemQuickEntryTests: XCTestCase {
         XCTAssertNil(SystemDeepLink.parse(URL(string: "iosbox://action")!))
     }
 
+    func testFourSlotWidgetAlwaysContainsTheConfiguredActionExactlyOnce() {
+        for action in QuickEntryAction.allCases {
+            XCTAssertEqual(action.gridActions.first, action)
+            XCTAssertEqual(action.gridActions.count, 4)
+            XCTAssertEqual(Set(action.gridActions).count, 4)
+        }
+        XCTAssertEqual(QuickEntryAction.newChat.gridActions, [.newChat, .voiceNote, .scanDocument, .bookmarks])
+    }
+
     func testQuickEntryActionShortcutTypeAndInboxRoundTrip() {
         for action in QuickEntryAction.allCases {
             XCTAssertEqual(QuickEntryAction(shortcutType: action.shortcutItemType), action)

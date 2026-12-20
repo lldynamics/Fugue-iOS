@@ -231,6 +231,7 @@ public struct SharedDraftEntry: Codable, Sendable {
     public let title: String
     public let text: String
     public let attachments: [MessageAttachment]
+    fileprivate var blobGeneration: UUID?
 
     public init(input: ReadingInput, link: String, question: String) throws {
         let linkOnly = input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && input.attachments.isEmpty
@@ -315,8 +316,9 @@ public struct SystemEntryStore: Sendable {
         return try body()
     }
 
-    private func sidecarURL(draftID: UUID, attachmentID: UUID) -> URL {
-        draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString).blob")
+    private func sidecarURL(draftID: UUID, attachmentID: UUID, generation: UUID?) -> URL {
+        let suffix = generation.map { "-" + $0.uuidString } ?? ""
+        return draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString)\(suffix).blob")
     }
 
     private func receiptSidecarURL(receiptID: UUID, attachmentID: UUID) -> URL {
@@ -343,6 +345,13 @@ public struct SystemEntryStore: Sendable {
             var writtenSidecars: [URL] = []
             var stagedFilesToCleanup: [URL] = []
             let draftFile = draftInbox.appendingPathComponent(draft.id.uuidString + ".json")
+            let previous = try fm.contentsOfDirectory(at: draftInbox, includingPropertiesForKeys: nil).filter {
+                $0.pathExtension == "blob" && $0.lastPathComponent.hasPrefix(draft.id.uuidString + "-")
+            }
+            // Keep the currently published manifest and its blobs intact until the
+            // replacement JSON is atomically committed. First saves retain legacy names.
+            let generation = previous.isEmpty ? nil : UUID()
+            guard Set(draft.attachments.map(\.id)).count == draft.attachments.count else { throw SystemEntryError.storage }
             do {
                 for var att in draft.attachments {
                     if let marker = att.dataBase64, marker.hasPrefix(Self.stagedFilePrefix) {
@@ -353,39 +362,35 @@ public struct SystemEntryStore: Sendable {
                               size >= 0, size <= ShareLimits.maximumSharedPDFBytes else {
                             throw SystemEntryError.storage
                         }
-                        let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
-                        try? fm.removeItem(at: blobURL)
-                        do {
-                            try fm.moveItem(at: stagedURL, to: blobURL)
-                        } catch {
-                            try fm.copyItem(at: stagedURL, to: blobURL)
-                            stagedFilesToCleanup.append(stagedURL)
-                        }
+                        let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id, generation: generation)
+                        try fm.copyItem(at: stagedURL, to: blobURL)
+                        stagedFilesToCleanup.append(stagedURL)
                         try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: blobURL.path)
                         writtenSidecars.append(blobURL)
                         att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
                     } else if let b64 = att.dataBase64, b64.utf8.count > 512 * 1024,
                               let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
                         guard rawBytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
-                        let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id)
+                        let blobURL = sidecarURL(draftID: draft.id, attachmentID: att.id, generation: generation)
                         try write(rawBytes, to: blobURL)
                         writtenSidecars.append(blobURL)
                         att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
                     }
                     slimAttachments.append(att)
                 }
-                let slimDraft = SharedDraftEntry(
+                var slimDraft = SharedDraftEntry(
                     id: draft.id, createdAt: draft.createdAt, title: draft.title,
                     text: draft.text, attachments: slimAttachments
                 )
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.withoutEscapingSlashes]
+                slimDraft.blobGeneration = generation
                 let data = try encoder.encode(slimDraft)
                 guard data.count <= 32 * 1024 * 1024 else { throw SystemEntryError.storage }
                 try write(data, to: draftFile)
+                previous.forEach { try? fm.removeItem(at: $0) }
                 stagedFilesToCleanup.forEach { try? fm.removeItem(at: $0) }
             } catch {
-                try? fm.removeItem(at: draftFile)
                 writtenSidecars.forEach { try? fm.removeItem(at: $0) }
                 throw error
             }
@@ -429,7 +434,7 @@ public struct SystemEntryStore: Sendable {
                 if let marker = att.dataBase64, marker.hasPrefix(Self.sidecarPrefix) {
                     let rawID = String(marker.dropFirst(Self.sidecarPrefix.count))
                     guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
-                    let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID)
+                    let blobURL = sidecarURL(draftID: entry.id, attachmentID: attID, generation: entry.blobGeneration)
                     let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
                     att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
                 }

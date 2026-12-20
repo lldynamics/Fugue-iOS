@@ -106,8 +106,8 @@ struct IOSBoxQuickLaunchWidget: Widget {
 }
 
 private struct QuickLaunchWidgetEntryView: View {
-    private static let topRow: [QuickEntryAction] = [.newChat, .voiceNote]
-    private static let bottomRow: [QuickEntryAction] = [.scanDocument, .bookmarks]
+    private var topRow: [QuickEntryAction] { Array(entry.action.gridActions.prefix(2)) }
+    private var bottomRow: [QuickEntryAction] { Array(entry.action.gridActions.suffix(2)) }
 
     private enum ConversationRowStyle {
         case inline, compactCard, prominentCard
@@ -294,8 +294,8 @@ private struct QuickLaunchWidgetEntryView: View {
                 }
             } else {
                 VStack(spacing: 8) {
-                    actionGridRow(Self.topRow)
-                    actionGridRow(Self.bottomRow)
+                    actionGridRow(topRow)
+                    actionGridRow(bottomRow)
                 }
             }
         }
@@ -307,8 +307,8 @@ private struct QuickLaunchWidgetEntryView: View {
             widgetHeader()
 
             VStack(spacing: 8) {
-                actionGridRow(Self.topRow, expandVertically: false)
-                actionGridRow(Self.bottomRow, expandVertically: false)
+                actionGridRow(topRow, expandVertically: false)
+                actionGridRow(bottomRow, expandVertically: false)
             }
 
             Rectangle()
@@ -348,8 +348,8 @@ private struct QuickLaunchWidgetEntryView: View {
                 widgetHeader(iconFont: .subheadline.weight(.bold), titleFont: .headline.weight(.semibold))
 
                 VStack(spacing: 10) {
-                    extraLargeActionRow(Self.topRow)
-                    extraLargeActionRow(Self.bottomRow)
+                    extraLargeActionRow(topRow)
+                    extraLargeActionRow(bottomRow)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -364,7 +364,7 @@ private struct QuickLaunchWidgetEntryView: View {
                     Image(systemName: "text.bubble.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.cyan)
-                    Text("最近对话与草稿")
+                    Text("最近对话")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
