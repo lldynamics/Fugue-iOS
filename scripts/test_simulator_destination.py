@@ -2,8 +2,46 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import unittest
+from unittest.mock import patch
 
-from simulator_destination import assignment, destination
+from simulator_destination import assignment, destination, wait_for_duo
+
+
+@patch("simulator_destination.springboard_start", return_value="2026-10-01 08:00:00")
+class DuoReadinessTests(unittest.TestCase):
+    service = "state = running\n\tpid = 321\n"
+    milestone = "Milestone reached: FBSServiceMilestoneDataMigrationCompleted"
+    success = "Device already booted, nothing to do.\nData migration details:\n\tplugin : duration: 1, status: success"
+
+    @patch("simulator_destination.time.sleep")
+    @patch("simulator_destination.subprocess.check_output")
+    def test_waits_for_current_springboard_despite_early_boot_status(self, command, sleep, start):
+        command.side_effect = ["state = waiting", "pid = 123", "", self.service, self.milestone, self.success]
+        with redirect_stderr(StringIO()):
+            wait_for_duo("assigned")
+        self.assertEqual(sleep.call_count, 2)
+        calls = [call.args[0] for call in command.call_args_list]
+        self.assertTrue(all(call[3] == "assigned" for call in calls))
+        self.assertIn("123", calls[2])
+        self.assertIn("321", calls[4])
+        self.assertIn(start.return_value, calls[4])
+        start.assert_called_with("321")
+        self.assertEqual(calls[-1][2:], ["bootstatus", "assigned", "-d"])
+
+    @patch("simulator_destination.subprocess.check_output")
+    def test_incomplete_or_failed_migration_blocks_tests(self, command, start):
+        for details in ["Device already booted, nothing to do.", self.success + "\nother : status: failed"]:
+            command.side_effect = [self.service, self.milestone, details]
+            with self.subTest(details=details), self.assertRaisesRegex(ValueError, "migration"):
+                wait_for_duo("assigned")
+
+    @patch("simulator_destination.time.sleep")
+    @patch("simulator_destination.time.monotonic", side_effect=[0, 1, 2, 61])
+    @patch("simulator_destination.subprocess.check_output", side_effect=[service, ""])
+    def test_missing_milestone_times_out_without_rebooting(self, command, clock, sleep, start):
+        with self.assertRaisesRegex(ValueError, "Timed out"):
+            wait_for_duo("assigned")
+        self.assertEqual(command.call_count, 2)
 
 
 class SimulatorDestinationTests(unittest.TestCase):

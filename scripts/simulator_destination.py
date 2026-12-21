@@ -4,6 +4,49 @@ import os
 import re
 import subprocess
 import sys
+import time
+
+
+def springboard_start(pid):
+    # Simulator processes run on the Mac. Scope the log to this process
+    # lifetime, even for a second test several minutes into a held session.
+    started = subprocess.check_output(
+        ["ps", "-p", pid, "-o", "lstart="], env=dict(os.environ, LC_ALL="C"), text=True, timeout=5
+    )
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.strptime(started.strip(), "%a %b %d %H:%M:%S %Y"))
+
+
+def wait_for_duo(udid, timeout=60):
+    """Verify the current SpringBoard and migration results before handing Duo to XCTest."""
+    deadline = time.monotonic() + timeout
+
+    def simctl(*args):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("Timed out waiting for Duo migration and SpringBoard.")
+        return subprocess.check_output(["xcrun", "simctl", *args], timeout=remaining, text=True)
+
+    # On Duo, bootstatus can exit zero with Status=3 before SpringBoard has
+    # checked in. A second invocation can just report "already booted".
+    milestone = "FBSServiceMilestoneDataMigrationCompleted"
+    while True:
+        service = simctl("spawn", udid, "launchctl", "print", "user/foreground/com.apple.SpringBoard")
+        pid = re.search(r"^\s*pid = (\d+)$", service, re.MULTILINE)
+        if pid:
+            events = simctl("spawn", udid, "log", "show", "--start", springboard_start(pid.group(1)), "--style", "compact",
+                            "--process", pid.group(1), "--predicate", f'eventMessage CONTAINS "{milestone}"')
+            if milestone in events:
+                break
+        time.sleep(1)
+
+    details = simctl("bootstatus", udid, "-d")
+    plugins = [line.strip() for line in details.splitlines() if "status:" in line]
+    if not plugins:
+        raise ValueError("No Duo migration plugin results available.")
+    for plugin in plugins:
+        if not plugin.endswith("status: success"):
+            raise ValueError(f"Duo migration did not succeed: {plugin}")
+    print(f"Duo SpringBoard ready, {len(plugins)} migration plugins succeeded.", file=sys.stderr)
 
 
 def destination(family, requested, inventory, assigned=None, *, pool=None):
@@ -55,8 +98,11 @@ def main():
         subprocess.run([pool, "--check-held", os.environ["CODEX_SIM_POOL"]], pass_fds=(fd,), check=True)
         assigned = assignment(family, os.environ)
         inventory = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
-        print(destination(family, requested, inventory, assigned, pool=os.environ["CODEX_SIM_POOL"]))
-    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        target = destination(family, requested, inventory, assigned, pool=os.environ["CODEX_SIM_POOL"])
+        if os.environ["CODEX_SIM_POOL"] == "duo":
+            wait_for_duo(assigned)
+        print(target)
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
         sys.exit(f"Valid shared simulator session required: {error}")
 
 
