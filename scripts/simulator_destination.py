@@ -6,17 +6,25 @@ import subprocess
 import sys
 
 
-def destination(family, requested, inventory, assigned=None):
+def destination(family, requested, inventory, assigned=None, *, pool=None):
     if not assigned or (requested and requested != "platform=iOS Simulator,id=" + assigned):
         raise ValueError(f"{family} destination does not match the shared simulator session.")
+    # The shared tool pins the exact runtime and UDID. Only its Duo lane
+    # uses an iOS runtime with a hardware suffix.
+    duo = pool == "duo"
+    pattern = r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)"
+    if duo:
+        pattern += r"-iPhone\d+-\d+"
     candidates = []
     for runtime, items in inventory["devices"].items():
-        version = re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime)
+        version = re.fullmatch(pattern, runtime)
         if not version:
             continue
         if int(version.group(1).split("-")[0]) < 18:
             continue
         for item in items:
+            if (item["deviceTypeIdentifier"] == "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo") != duo:
+                continue
             model = item["deviceTypeIdentifier"].split(".")[-1]
             if not model.startswith(family + "-") or not item.get("isAvailable"):
                 continue
@@ -47,7 +55,7 @@ def main():
         subprocess.run([pool, "--check-held", os.environ["CODEX_SIM_POOL"]], pass_fds=(fd,), check=True)
         assigned = assignment(family, os.environ)
         inventory = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
-        print(destination(family, requested, inventory, assigned))
+        print(destination(family, requested, inventory, assigned, pool=os.environ["CODEX_SIM_POOL"]))
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"Valid shared simulator session required: {error}")
 

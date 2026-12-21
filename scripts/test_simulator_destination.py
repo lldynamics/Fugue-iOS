@@ -40,6 +40,31 @@ class SimulatorDestinationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             destination("iPhone", "", self.inventory, "a")
 
+    def test_duo_requires_its_own_lane_model_and_runtime(self):
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
+        duo = dict(self.items[0], deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-Duo")
+        inventory = {"devices": {runtime: [duo, self.items[1]]}}
+        with redirect_stderr(StringIO()):
+            self.assertEqual(destination("iPhone", "", inventory, "a", pool="duo"),
+                             "platform=iOS Simulator,id=a")
+        for family, assigned, pool in [("iPhone", "a", "ordinary-iphone"), ("iPhone", "b", "duo"),
+                                       ("iPad", "a", "duo")]:
+            with self.subTest(family=family, assigned=assigned, pool=pool), self.assertRaises(ValueError):
+                destination(family, "", inventory, assigned, pool=pool)
+        self.items.append(dict(duo, udid="d"))
+        for pool in ("duo", "ordinary-iphone"):
+            with self.subTest(pool=pool), self.assertRaises(ValueError):
+                destination("iPhone", "", self.inventory, "d", pool=pool)
+
+    def test_duo_rejects_invalid_runtime_or_unready_device(self):
+        duo = dict(self.items[0], deviceTypeIdentifier="com.apple.CoreSimulator.SimDeviceType.iPhone-Duo")
+        for suffix, state in [("17-5-iPhone19-4", "Booted"), ("27-2-iPhone19-4-beta", "Booted"),
+                              ("27-2-iPhone19-4", "Shutdown")]:
+            runtime = "com.apple.CoreSimulator.SimRuntime.iOS-" + suffix
+            inventory = {"devices": {runtime: [dict(duo, state=state)]}}
+            with self.subTest(runtime=runtime, state=state), redirect_stderr(StringIO()), self.assertRaises(ValueError):
+                destination("iPhone", "", inventory, "a", pool="duo")
+
     def test_missing_assignment_never_selects_a_local_device(self):
         for request in ("", "platform=iOS Simulator,id=a"):
             with self.subTest(request=request), self.assertRaises(ValueError):
