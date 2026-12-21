@@ -128,7 +128,18 @@ Duo 的专用运行时只在共享工具分配的 `duo` 通道生效。已展开
     iOSBoxUITests/ReadingAndBallotFlowTests/testWidePhoneReadingCanRevealHistoryAndDockPanels
 ```
 
-另外四项折叠测试需要在测试进程中设置 `FUGUE_TEST_DUO_POSES=1`。在同一托管会话内记录初始姿态，按日志中的 `Duo … awaiting` 提示在 Device Hub 切换，结束时恢复原姿态。`testDuoFoldPreservesLegacyAnswers` 从折叠开始，语音、好友草稿和阅读测试从展开开始。若启动显示 `Data Migration Failed`，在锁内按 `CODEX_SIM_MANAGED_UDID` 核对迁移日志、设备状态和测试包安装结果，设备未就绪时停止测试。
+另外四项折叠测试需要在测试进程中设置 `FUGUE_TEST_DUO_POSES=1`。每次取得锁后记录初始姿态，按日志中的 `Duo … awaiting` 提示在 Device Hub 切换，释放锁前恢复原姿态。`testDuoFoldPreservesLegacyAnswers` 从折叠开始，语音、好友草稿和阅读测试从展开开始。
+
+好友草稿和阅读都会带着键盘跨屏。两项分别使用独立的托管会话，等共享入口确认 Duo 已关机后再开始下一项。仅重启应用或切换姿态仍可能让 XCTest 在按键前后各等 60 秒。以下命令从共享会话外执行，使用屏幕键盘。逐项检查 `passed`，出现跳过或 `App animations complete notification not received` 时保留结果并排查。
+
+```sh
+~/.codex/bin/simulator-session.py --managed duo -- env TEST_RUNNER_FUGUE_TEST_DUO_POSES=1 \
+  ./scripts/managed_test.sh iPhone iOSBoxUITests/PhoneInboxFlowTests/testDuoConversationAndFriendColumnsRetainDraftAcrossFolding
+~/.codex/bin/simulator-session.py --managed duo -- env TEST_RUNNER_FUGUE_TEST_DUO_POSES=1 \
+  ./scripts/managed_test.sh iPhone iOSBoxUITests/ReadingAndBallotFlowTests/testDuoFoldingKeepsStreamingHistoryReadingAndFocusedDraft
+```
+
+Duo 有时在 `simctl bootstatus` 输出 `Data Migration Failed` 后仍返回退出码 0。此时 `Booted` 也不能证明系统已经就绪。项目脚本会在锁内按分配的 UDID 查找当前 SpringBoard 进程的迁移完成记录，再用 `bootstatus -d` 核对各插件状态。若 60 秒内无法确认完成、没有插件记录或有插件未成功，脚本停止并保留错误，避免在未就绪的设备上运行测试。
 
 iPhone 上的 `DraftAttachmentAccessibilityTests` 需要屏幕键盘。五种语言都会检查大字号下的键盘与附件位置，两种英语还会实际点按最后一个字母。若日志显示 `Expected the software keyboard`，先核对截图和窗口坐标。系统可能会列出屏幕外的键盘，此时无法验证键盘遮挡。保留失败结果，待共享会话释放设备后，可用同一构建运行 `./scripts/managed_test.sh iPhone iOSBoxUITests/DraftAttachmentAccessibilityTests` 复查。
 
