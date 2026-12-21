@@ -120,6 +120,16 @@
 
 完整本机回归使用 `RUN_UI_TESTS=1 ./scripts/local_regression.sh`。脚本依次在 iPhone、iPad 运行 UI 测试，设备限定的用例按测试中的条件跳过。任一设备失败，脚本仍会检查另一台并最终返回失败。运行前须安装 `~/.codex/bin/simulator-session.py`，从共享会话外启动脚本，编译和静态检查不占设备。脚本默认用独立的 `com.iosbox.app.regression` 测试包，按 `iphone`、`ipad` 分别取得托管锁，核验设备和 UDID 后串行运行测试。定向复测可使用同一构建并执行 `./scripts/managed_test.sh iPhone iOSBoxTests/测试类`。缺少共享入口时停止设备测试。手动指定 `IPHONE_DESTINATION` 或 `IPAD_DESTINATION` 时使用 `platform=iOS Simulator,id=<UDID>`，必须和分配结果一致。配置失效时先修复共享映射。GitHub Actions 保持关闭。
 
+Duo 的专用运行时只在共享工具分配的 `duo` 通道生效。已展开的 Duo 可用以下命令复测两项宽屏用例。检查日志中两项均为 `passed`，折叠状态下它们会跳过。
+
+```bash
+~/.codex/bin/simulator-session.py --managed duo -- ./scripts/managed_test.sh iPhone \
+    iOSBoxUITests/PhoneInboxFlowTests/testWidePhoneHistorySwitchesChatsWithoutMixingDrafts \
+    iOSBoxUITests/ReadingAndBallotFlowTests/testWidePhoneReadingCanRevealHistoryAndDockPanels
+```
+
+另外四项折叠测试需要在测试进程中设置 `FUGUE_TEST_DUO_POSES=1`。在同一托管会话内记录初始姿态，按日志中的 `Duo … awaiting` 提示在 Device Hub 切换，结束时恢复原姿态。`testDuoFoldPreservesLegacyAnswers` 从折叠开始，语音、好友草稿和阅读测试从展开开始。若启动显示 `Data Migration Failed`，在锁内按 `CODEX_SIM_MANAGED_UDID` 核对迁移日志、设备状态和测试包安装结果，设备未就绪时停止测试。
+
 iPhone 上的 `DraftAttachmentAccessibilityTests` 需要屏幕键盘。五种语言都会检查大字号下的键盘与附件位置，两种英语还会实际点按最后一个字母。若日志显示 `Expected the software keyboard`，先核对截图和窗口坐标。系统可能会列出屏幕外的键盘，此时无法验证键盘遮挡。保留失败结果，待共享会话释放设备后，可用同一构建运行 `./scripts/managed_test.sh iPhone iOSBoxUITests/DraftAttachmentAccessibilityTests` 复查。
 
 ---
