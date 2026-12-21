@@ -192,6 +192,14 @@ final class PhoneInboxFlowTests: XCTestCase {
         XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: .regular, timeout: 90))
         checkColumns(friends)
         XCTAssertEqual(input.value as? String, afterFold)
+
+        // Finish the keyboard transition on the unfolded display before
+        // handing the simulator to the next test.
+        let dismiss = app.buttons["chatComposer.dismissKeyboard"]
+        XCTAssertTrue(dismiss.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, afterFold)
     }
 
     func testWelcomeExamplesExpandAndFillAnUnsentQuestion() throws {

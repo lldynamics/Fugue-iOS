@@ -975,11 +975,21 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             print("Duo reading awaiting " + step)
             XCTAssertTrue(window.wait(for: \.horizontalSizeClass, toEqual: sizeClass, timeout: 90), step)
         }
+        func typeWithoutRefocusing(_ text: String, expecting draft: String) {
+            // XCTest can deliver the key even after a 60s animation timeout.
+            let start = ContinuousClock.now
+            input.typeText(text)
+            XCTAssertLessThan(start.duration(to: .now), .seconds(60), "Post-fold input stalled waiting for animations")
+            XCTAssertEqual(input.value as? String, draft)
+        }
         func checkDraft() {
             XCTAssertEqual(input.value as? String, "7194")
             let keyboard = app.keyboards.firstMatch
-            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            // A size-class change can precede the keyboard moving to the
+            // active display. A keyboard below the window also exists in AX.
+            waitForSettledKeyboard(in: app, nextTo: input)
             XCTAssertTrue(keyboard.keys["q"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertTrue(window.frame.intersects(keyboard.frame))
             print("Duo composer \(input.frame) and keyboard \(keyboard.frame)")
             XCTAssertLessThanOrEqual(input.frame.maxY, keyboard.frame.minY, "The input must stay visible above the keyboard")
             // Having returned to the latest reply, changing screens with a focused
@@ -1029,10 +1039,13 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         checkDraft()
         XCTAssertTrue(chapter.label.contains("溪边的旧路"))
         checkPlace()
+        // AX queries alone don't synchronize input with the new display.
+        // Exercise the focused composer before switching displays again.
+        typeWithoutRefocusing("6", expecting: "71946")
+        typeWithoutRefocusing(XCUIKeyboardKey.delete.rawValue, expecting: "7194")
         awaitPose(.compact, "refolded with keyboard")
         checkDraft()
-        app.typeText("2")
-        XCTAssertEqual(input.value as? String, "71942")
+        typeWithoutRefocusing("2", expecting: "71942")
     }
 
     func testStreamingReplyFollowsUntilReadingHistoryAndResumesAtLatest() throws {
