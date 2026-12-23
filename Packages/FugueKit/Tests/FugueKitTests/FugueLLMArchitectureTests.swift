@@ -483,7 +483,7 @@ struct FugueLLMArchitectureTests {
                 baseURL: "https://api.example.com/v1", apiKey: "first", apiKeys: ["second"], customHeaders: [],
                 validateBeforeSending: { if !stillApproved.withLock({ $0 }) { throw AppCompliance.RequestChanged() } })
             Issue.record("Revoked catalog retry was accepted")
-        } catch { }
+        } catch is AppCompliance.RequestChanged { }
         #expect(attempts.withLock { $0 } == ["first"])
     }
 

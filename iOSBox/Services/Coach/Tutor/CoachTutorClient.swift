@@ -4,8 +4,6 @@ import FugueLLM
 import SwiftData
 
 enum CoachTutorClient {
-    typealias TutorTarget = CoachTutorTarget
-
     @MainActor
     static func resolveTutorTarget(
         preferredID: String?,

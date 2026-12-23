@@ -31,10 +31,6 @@ struct KnowledgeEvidence: Codable, Equatable, Sendable {
         return Self(query: query, passages: Array(passages.prefix(AppPreferences.shared.automaticPassageLimit)))
     }
 
-    var uniqueDocumentCount: Int {
-        Set(passages.map(\.volumeID)).count
-    }
-
     func promptText(previousPassages: [KnowledgePassage] = []) -> String {
         guard !passages.isEmpty else { return "" }
         let items: [[String: Any]] = passages.map { p in

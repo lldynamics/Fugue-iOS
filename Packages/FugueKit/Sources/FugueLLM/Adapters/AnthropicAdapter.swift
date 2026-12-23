@@ -34,7 +34,8 @@ public enum AnthropicAdapter {
         let initial = WireOptions(
             useCache: request.enablePromptCaching && !unsupported.contains(.promptCaching),
             useNativeSearch: request.enableNativeSearch && !unsupported.contains(.nativeSearch),
-            useThinking: request.enableThinking && request.supportsReasoning && !unsupported.contains(.thinkingConfig),
+            useThinking: thinkingPlan(request, messages: LLMMessagePreprocessor.sanitizeToolHistory(request.messages),
+                                      includeThinking: !unsupported.contains(.thinkingConfig), maxTokensCap: nil).enabled,
             clampMaxTokensTo4096: false
         )
         return LLMResilienceExecutor.streamWithResilience(
@@ -71,7 +72,11 @@ public enum AnthropicAdapter {
                 }
                 if state.useThinking && (lower.contains("thinking") || lower.contains("budget_tokens")) {
                     state.useThinking = false
-                    newlyDisabled.insert(.thinkingConfig)
+                    // A signature belongs to one conversation. A budget error is request-specific too.
+                    if !lower.contains("signature"), !lower.contains("budget_tokens"),
+                       !lower.contains("max_tokens"), !lower.contains("thinking block") {
+                        newlyDisabled.insert(.thinkingConfig)
+                    }
                     return true
                 }
                 let mentionsNativeSearch = LLMHTTPPolicy.mentionsNativeSearchIdentifier(lower)
@@ -204,7 +209,7 @@ public enum AnthropicAdapter {
                     let blockIndex = obj["index"] as? Int
                     if deltaType == "thinking_delta", let thinking = delta["thinking"] as? String, !thinking.isEmpty {
                         if let blockIndex, (0..<64).contains(blockIndex) {
-                            var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "", truncated: false)
+                            var entry = pendingThinkingBlocks.removeValue(forKey: blockIndex) ?? (thinking: "", signature: "", truncated: false)
                             if !entry.truncated && entry.thinking.utf8.count + thinking.utf8.count <= 512 * 1024 {
                                 entry.thinking += thinking
                             } else {
@@ -216,7 +221,7 @@ public enum AnthropicAdapter {
                         continuation.yield(.reasoningDelta(thinking))
                     } else if deltaType == "signature_delta", let sig = delta["signature"] as? String, !sig.isEmpty {
                         if let blockIndex, (0..<64).contains(blockIndex) {
-                            var entry = pendingThinkingBlocks[blockIndex] ?? (thinking: "", signature: "", truncated: false)
+                            var entry = pendingThinkingBlocks.removeValue(forKey: blockIndex) ?? (thinking: "", signature: "", truncated: false)
                             if !entry.truncated && entry.signature.utf8.count + sig.utf8.count <= 64 * 1024 {
                                 entry.signature += sig
                             } else {
@@ -230,7 +235,7 @@ public enum AnthropicAdapter {
                     } else if deltaType == "input_json_delta",
                               let index = blockIndex,
                               let partial = delta["partial_json"] as? String,
-                              var entry = pendingToolBlocks[index] {
+                              var entry = pendingToolBlocks.removeValue(forKey: index) {
                         guard entry.json.utf8.count + partial.utf8.count <= 64 * 1024 else {
                             throw LLMError.unavailableTool
                         }
@@ -407,16 +412,10 @@ public enum AnthropicAdapter {
         return events
     }
 
-    public static func buildRequestBody(
-        _ request: LLMChatRequest,
-        includeCacheControl: Bool? = nil,
-        includeNativeSearch: Bool? = nil,
-        includeThinking: Bool = true,
-        maxTokensCap: Int? = nil
-    ) -> [String: Any] {
-        let useCache = includeCacheControl ?? request.enablePromptCaching
-        let useNativeSearch = includeNativeSearch ?? request.enableNativeSearch
-        let sanitizedMessages = LLMMessagePreprocessor.sanitizeToolHistory(request.messages)
+    private static func thinkingPlan(
+        _ request: LLMChatRequest, messages sanitizedMessages: [LLMPromptMessage],
+        includeThinking: Bool, maxTokensCap: Int?
+    ) -> (enabled: Bool, adaptive: Bool, maximum: Int, budget: Int) {
         let lastUserTextIndex = sanitizedMessages.lastIndex { $0.role == .user }
         let activeToolChain = lastUserTextIndex.map { sanitizedMessages[$0...] } ?? sanitizedMessages[...]
         let hasUnsignedAssistantToolTurn = activeToolChain.contains { msg in
@@ -465,6 +464,23 @@ public enum AnthropicAdapter {
         } else {
             shouldSendThinking = false
         }
+
+        return (shouldSendThinking, usesAdaptiveThinking, finalMaxTokens, budget)
+    }
+
+    public static func buildRequestBody(
+        _ request: LLMChatRequest,
+        includeCacheControl: Bool? = nil,
+        includeNativeSearch: Bool? = nil,
+        includeThinking: Bool = true,
+        maxTokensCap: Int? = nil
+    ) -> [String: Any] {
+        let useCache = includeCacheControl ?? request.enablePromptCaching
+        let useNativeSearch = includeNativeSearch ?? request.enableNativeSearch
+        let sanitizedMessages = LLMMessagePreprocessor.sanitizeToolHistory(request.messages)
+        let (shouldSendThinking, usesAdaptiveThinking, finalMaxTokens, budget) = thinkingPlan(
+            request, messages: sanitizedMessages, includeThinking: includeThinking, maxTokensCap: maxTokensCap
+        )
 
         var wireMessages: [[String: Any]] = []
 

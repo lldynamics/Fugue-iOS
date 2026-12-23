@@ -89,23 +89,6 @@ enum TurnEvidenceLoader {
         }
     }
 
-    static func loadKnowledgeForGroup(
-        volumeIDs: [UUID],
-        limits: [UUID: Int],
-        conversation: Conversation,
-        context: ModelContext
-    ) async -> KnowledgeEvidence? {
-        guard !volumeIDs.isEmpty else { return nil }
-        let query = PromptAssembler.bookQuestion(in: ConversationTree.activeMessages(in: conversation))
-        return try? await KnowledgeRuntime.retrieve(
-            volumeIDs: volumeIDs,
-            in: context,
-            query: query,
-            maxPassages: AppPreferences.shared.automaticPassageLimit,
-            chapterLimits: limits
-        )
-    }
-
     static func loadPreFlightWebSearch(
         query: String,
         conversationID: UUID,

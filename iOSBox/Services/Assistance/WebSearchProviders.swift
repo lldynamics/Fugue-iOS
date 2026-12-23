@@ -28,10 +28,6 @@ enum WebSearchEngine: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    var requiresAPIKey: Bool {
-        self != .searxng
-    }
-
     var consoleURL: URL? {
         switch self {
         case .tavily: return URL(string: "https://app.tavily.com")
@@ -154,10 +150,10 @@ enum WebSearchClient {
         isConfigured()
     }
 
-    static func exportExtraSearchSecrets(keychain: KeychainService = .shared) -> [String: String] {
+    static func exportExtraSearchSecrets(read: (String) throws -> String) rethrows -> [String: String] {
         var out: [String: String] = [:]
         for engine in WebSearchEngine.allCases where engine != .tavily {
-            let value = keychain.loadSecret(account: engine.keychainAccount).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = try read(engine.keychainAccount).trimmingCharacters(in: .whitespacesAndNewlines)
             if !value.isEmpty {
                 out[engine.rawValue] = value
             }

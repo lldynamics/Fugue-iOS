@@ -182,6 +182,7 @@ extension ProviderDetailView {
             }
             Section {
                 Toggle("敏感信息（存入钥匙串）", isOn: $newHeaderIsSecret)
+                    .disabled(provider.customHeaders.contains { $0.id == editingHeaderID && $0.isSecret })
             } footer: {
                 Text("用于鉴权 Token 等敏感值：只保存在 iOS 钥匙串中，不写入本地数据库，界面上也不再显示明文。")
             }
@@ -198,6 +199,10 @@ extension ProviderDetailView {
             let oldHeaders = provider.customHeaders
             var headers = oldHeaders
             let previous = headers[existingIdx]
+            guard !previous.isSecret || newHeaderIsSecret else {
+                saveError = genericSaveFailureMessage
+                return
+            }
             let previousSecret = previous.isSecret
                 ? ProviderCredentialStore.loadHeaderSecret(providerID: provider.credentialID, headerID: editingID)
                 : nil
@@ -209,15 +214,11 @@ extension ProviderDetailView {
                 }
                 headers[existingIdx] = CustomHeader(id: editingID, key: k, value: "", isEnabled: previous.isEnabled, isSecret: true)
             } else {
-                let resolvedPlain = (previous.isSecret && newHeaderValue.isEmpty) ? (previousSecret ?? "") : newHeaderValue
-                headers[existingIdx] = CustomHeader(id: editingID, key: k, value: resolvedPlain, isEnabled: previous.isEnabled, isSecret: false)
+                headers[existingIdx] = CustomHeader(id: editingID, key: k, value: newHeaderValue, isEnabled: previous.isEnabled, isSecret: false)
             }
             provider.customHeaders = headers
             do {
                 try modelContext.save()
-                if previous.isSecret && !newHeaderIsSecret {
-                    ProviderCredentialStore.deleteHeaderSecret(providerID: provider.credentialID, headerID: editingID)
-                }
                 newHeaderValue = ""
                 saveError = nil
                 showHeaderEditorSheet = false
@@ -240,7 +241,7 @@ extension ProviderDetailView {
         }
         do { try modelContext.save() } catch {
             for header in provider.customHeaders where !oldHeaders.contains(where: { $0.id == header.id }) {
-                provider.removeCustomHeader(id: header.id)
+                provider.removeCustomHeader(id: header.id) {}
             }
             saveError = error.localizedDescription
             return

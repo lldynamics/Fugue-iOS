@@ -244,11 +244,6 @@ enum DS {
     /// Accessibility-aware animation helpers respecting the system "Reduce Motion" preference.
     enum Motion {
         @MainActor
-        static var isReduceMotionEnabled: Bool {
-            UIAccessibility.isReduceMotionEnabled
-        }
-
-        @MainActor
         @discardableResult
         static func withAccessibleAnimation<Result>(
             _ animation: Animation? = .default,

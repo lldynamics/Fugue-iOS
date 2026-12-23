@@ -10,15 +10,6 @@ struct ProviderBalanceSnapshot: Equatable, Sendable {
         case deepSeek
         case siliconFlow
         case openAIBillingCompatible
-
-        var label: String {
-            switch self {
-            case .openRouter: return "OpenRouter"
-            case .deepSeek: return "DeepSeek"
-            case .siliconFlow: return "SiliconFlow"
-            case .openAIBillingCompatible: return "Billing API"
-            }
-        }
     }
 
     let currency: String
@@ -359,7 +350,7 @@ enum ProviderBalanceService {
         let start = gregorian.date(byAdding: .day, value: -99, to: now) ?? now.addingTimeInterval(-99 * 86400)
         let end = gregorian.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86400)
 
-        let usageURL = try? makeEndpoint(
+        let usageURL = try makeEndpoint(
             from: baseComponents,
             path: basePath + "/v1/dashboard/billing/usage",
             queryItems: [
@@ -367,12 +358,9 @@ enum ProviderBalanceService {
                 URLQueryItem(name: "end_date", value: end.formatted(utcDateFormat))
             ]
         )
-        let usageData: Data? = if let usageURL {
-            try? await getJSONData(url: usageURL, apiKey: apiKey, headers: headers, session: session)
-        } else {
-            nil
-        }
-
+        try Task.checkCancellation()
+        let usageData = try await getJSONData(url: usageURL, apiKey: apiKey, headers: headers, session: session)
+        try Task.checkCancellation()
         return try parseOpenAICompatibleBilling(subscriptionData: subData, usageData: usageData, now: now)
     }
 
@@ -386,19 +374,10 @@ enum ProviderBalanceService {
             throw ProviderBalanceError.invalidResponse
         }
         let isUnlimited = hardLimit >= 99_999_999
-        var usedUSD: Double? = nil
-        if let usageData,
-           let usageObj = try? jsonObject(usageData),
-           let totalUsageCents = doubleValue(usageObj["total_usage"]) {
-            usedUSD = max(0, totalUsageCents / 100.0)
-        }
-        let available: Double? = if isUnlimited {
-            nil
-        } else if let usedUSD {
-            hardLimit - usedUSD
-        } else {
-            hardLimit
-        }
+        guard let usageData, let totalUsageCents = doubleValue(try jsonObject(usageData)["total_usage"]),
+              totalUsageCents.isFinite, totalUsageCents >= 0 else { throw ProviderBalanceError.invalidResponse }
+        let usedUSD = totalUsageCents / 100.0
+        let available: Double? = isUnlimited ? nil : hardLimit - usedUSD
         return ProviderBalanceSnapshot(
             currency: "USD",
             available: available,
@@ -536,13 +515,5 @@ final class ProviderBalanceStore {
             guard requestTokens[id] == token else { return }
             errors[id] = error.localizedDescription
         }
-    }
-
-    func clear(for providerID: UUID) {
-        requestTokens.removeValue(forKey: providerID)
-        snapshots.removeValue(forKey: providerID)
-        loadingIDs.remove(providerID)
-        errors.removeValue(forKey: providerID)
-        digests.removeValue(forKey: providerID)
     }
 }

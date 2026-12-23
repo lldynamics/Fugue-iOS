@@ -95,8 +95,14 @@ struct WebDAVDraftConfig: Equatable, Codable {
         hasUnsavedChanges(comparedTo: saved) && validationError == nil
     }
 
-    func shouldAutoSaveOnDisappear(comparedTo saved: WebDAVDraftConfig) -> Bool {
-        guard canSave(comparedTo: saved), hasAnyConfiguredValue else { return false }
+    @MainActor
+    func testConnection(using probe: (String, String, String) async throws -> Void) async throws {
+        let clean = normalized
+        try await probe(clean.serverURL, clean.username, clean.password)
+    }
+
+    func shouldAutoSaveOnDisappear(comparedTo saved: WebDAVDraftConfig, didProbe: Bool = false) -> Bool {
+        guard !didProbe, canSave(comparedTo: saved), hasAnyConfiguredValue else { return false }
         let cleanSaved = saved.normalized
         if !cleanSaved.normalizedServerURL.isEmpty && normalizedServerURL.isEmpty { return false }
         if !cleanSaved.normalizedUsername.isEmpty && normalizedUsername.isEmpty { return false }
@@ -176,6 +182,7 @@ struct WebDAVSyncView: View {
 
     @State private var draft = WebDAVDraftConfig()
     @State private var savedDraft = WebDAVDraftConfig()
+    @State private var didProbe = false
     @State private var hasLoadedInitialDraft = false
 
     @State private var isBusy = false
@@ -433,10 +440,11 @@ struct WebDAVSyncView: View {
             let loaded = WebDAVDraftConfig.load(from: preferences)
             draft = loaded
             savedDraft = loaded
+            didProbe = false
             hasLoadedInitialDraft = true
         }
         .onDisappear {
-            if hasLoadedInitialDraft && draft.shouldAutoSaveOnDisappear(comparedTo: savedDraft) {
+            if hasLoadedInitialDraft && draft.shouldAutoSaveOnDisappear(comparedTo: savedDraft, didProbe: didProbe) {
                 saveConfig()
             }
         }
@@ -574,6 +582,7 @@ struct WebDAVSyncView: View {
             return false
         }
         draft = clean
+        didProbe = false
         savedDraft = clean
         return true
     }
@@ -585,6 +594,7 @@ struct WebDAVSyncView: View {
             return
         }
         draft = cleared
+        didProbe = false
         savedDraft = cleared
         preferences.webDAVServerURL = ""
         preferences.webDAVUsername = ""
@@ -600,23 +610,19 @@ struct WebDAVSyncView: View {
     private func runTestConnection() async {
         await runBusyTask(requiresSavedConfig: false) {
             let candidate = draft.normalized
+            didProbe = true
             do {
-                try await WebDAVSyncService.testConnection(
-                    serverURL: candidate.serverURL,
-                    username: candidate.username,
-                    password: candidate.password
-                )
+                try await candidate.testConnection { url, username, password in
+                    try await WebDAVSyncService.testConnection(serverURL: url, username: username, password: password)
+                }
                 guard draft.normalized == candidate else { return }
-                if candidate.validationError == nil, candidate.persist(to: preferences) {
-                    if draft.normalized == candidate { draft = candidate }
-                    savedDraft = candidate
-                    setStatus(String(localized: "WebDAV 连接验证成功，已保存当前配置。"))
-                } else if candidate.validationError != nil {
-                    setStatus(String(localized: "WebDAV 服务器连接验证成功，请补全有效同步加密密码后保存。"))
+                if candidate.validationError == nil {
+                    setStatus(String(localized: "WebDAV 连接验证成功。"))
                 } else {
-                    setStatus(keychainWriteErrorMessage, isError: true)
+                    setStatus(String(localized: "WebDAV 服务器连接验证成功，请补全有效同步加密密码后保存。"))
                 }
             } catch {
+                guard draft.normalized == candidate else { return }
                 setStatus(error.localizedDescription, isError: true)
             }
         }

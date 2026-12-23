@@ -116,10 +116,6 @@ enum TavilySearchClient {
     }
     static let providerID = UUID(uuidString: "FA6C061D-E51A-49AA-81EC-0E6CFABF73EE")!
 
-    static var isConfigured: Bool {
-        !KeychainService.shared.loadSecret(account: keychainAccount).isEmpty
-    }
-
     static var ledgerTarget: ResolvedModelTarget {
         ResolvedModelTarget(providerID: providerID, providerName: "Tavily", protocolType: .openAICompatible,
                             modelID: "web-search", modelDisplayName: "Tavily Search", accentHex: "#408060",

@@ -78,7 +78,8 @@ final class LearningProgressFlowTests: XCTestCase {
             button.tap()
         }
         tap("reply.more")
-        tap("reply.practiceMaterial")
+        tap("reply.organize")
+        tap("用这段练习")
         let text = app.descendants(matching: .any).matching(identifier: "study.material.text").firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 6))
         XCTAssertEqual(text.value as? String, "I will keep you posted.")

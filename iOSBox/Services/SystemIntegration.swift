@@ -83,11 +83,18 @@ struct ChatToolLaunchRequest: Equatable {
     let tool: Tool
 }
 
+struct ProjectLocation: Identifiable, Hashable {
+    let projectID: UUID
+    var taskID: UUID?
+    var id: Self { self }
+}
+
 @MainActor @Observable
 final class SystemEntryRouter {
     static let shared = SystemEntryRouter()
     var conversationID: UUID?
     var messageID: UUID?
+    var projectLocation: ProjectLocation?
     var openOriginalForChatID: UUID?
     var pendingQuickAction: QuickEntryAction?
     var externalQuickActionForConfirmation: QuickEntryAction?
@@ -133,12 +140,18 @@ final class SystemEntryRouter {
             return true
         }
         switch link {
+        case .projectTask(let project, let task):
+            messageID = nil
+            conversationID = nil
+            projectLocation = ProjectLocation(projectID: project, taskID: task)
         case .meetingSource(let chat, let message):
             routeSpotlight(conversationID: chat, messageID: message)
         case .conversation(let id):
+            projectLocation = nil
             messageID = nil
             conversationID = id
         case .action(let action):
+            projectLocation = nil
             if action == .bookmarks {
                 pendingQuickAction = action
             } else {
@@ -154,6 +167,7 @@ final class SystemEntryRouter {
             deferredURL = nil
             return
         }
+        projectLocation = nil
         self.messageID = messageID
         self.conversationID = conversationID
     }

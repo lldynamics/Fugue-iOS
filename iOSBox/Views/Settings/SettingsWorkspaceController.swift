@@ -28,7 +28,11 @@ final class SettingsWorkspaceController {
 
     var showAddSheet = false
     var connectionDraft: ProviderSetupDraft?
-    var exportedBackupURL: URL?
+    var exportedBackupURL: URL? {
+        didSet {
+            if let oldValue, oldValue != exportedBackupURL { try? FileManager.default.removeItem(at: oldValue) }
+        }
+    }
     var isExporting = false
     var isImporting = false
     var showImporter = false
@@ -37,6 +41,7 @@ final class SettingsWorkspaceController {
     var recoveryPlan: BackupRecoveryPlan?
     var recoveryMemoryReview: BackupRecoveryResult?
     var exportPassword = ""
+    private(set) var importPasswordError: String?
     var pendingEncryptedImportURL: URL?
     var importPassword = ""
     var actionAlert: ActionAlert?
@@ -59,6 +64,11 @@ final class SettingsWorkspaceController {
         self.balanceStore = balanceStore
         self.webDAVCoordinator = sync.webDAV
         self.mcpStore = mcpStore
+    }
+
+    isolated deinit {
+        if let exportedBackupURL { try? FileManager.default.removeItem(at: exportedBackupURL) }
+        if let pendingEncryptedImportURL { try? FileManager.default.removeItem(at: pendingEncryptedImportURL) }
     }
 
     var webDAVStatusBadge: (text: String, color: Color) {
@@ -187,7 +197,7 @@ final class SettingsWorkspaceController {
                 return (tempURL, EncryptedBackupService.isEncryptedBackupFile(at: tempURL))
             }.value
             if isEncrypted {
-                importPassword = ""
+                discardPendingEncryptedImport()
                 pendingEncryptedImportURL = stagedURL
                 return
             }
@@ -203,6 +213,7 @@ final class SettingsWorkspaceController {
     }
 
     func applyEncryptedBackup(from url: URL, password: String, in modelContext: ModelContext) async {
+        importPasswordError = nil
         isImporting = true
         defer { isImporting = false }
         do {
@@ -216,7 +227,10 @@ final class SettingsWorkspaceController {
         } catch {
             // Keep staged encrypted file alive on wrong password so the user can retry without re-picking from Files.
             if case .wrongPasswordOrCorrupted = error as? EncryptedBackupError {
+                importPasswordError = error.localizedDescription
+                importPassword = ""
                 pendingEncryptedImportURL = url
+                return
             } else {
                 try? FileManager.default.removeItem(at: url)
                 pendingEncryptedImportURL = nil
@@ -229,6 +243,7 @@ final class SettingsWorkspaceController {
         if let temp = pendingEncryptedImportURL {
             try? FileManager.default.removeItem(at: temp)
         }
+        importPasswordError = nil
         pendingEncryptedImportURL = nil
         importPassword = ""
     }
@@ -341,7 +356,7 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                 "输入备份解密密码",
                 isPresented: Binding(
                     get: { controller.pendingEncryptedImportURL != nil },
-                    set: { if !$0 { controller.discardPendingEncryptedImport() } }
+                    set: { _ in } // Only explicit cancel or submit owns the staged file.
                 )
             ) {
                 SecureField("加密备份密码", text: $controller.importPassword)
@@ -357,7 +372,8 @@ private struct SettingsWorkspaceModalsModifier: ViewModifier {
                     }
                 }
             } message: {
-                Text("输入密码后可以查看备份中的资料并选择要恢复的项目。")
+                if let error = controller.importPasswordError { Text(verbatim: error) }
+                else { Text("输入密码后可以查看备份中的资料并选择要恢复的项目。") }
             }
     }
 }

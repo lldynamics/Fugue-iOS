@@ -64,6 +64,8 @@ final class CoachRoleplayController {
     @ObservationIgnored private var oldIdleTimer: Bool?
     @ObservationIgnored private var startCallTask: Task<Void, Never>?
     @ObservationIgnored private var finishTask: Task<Void, Never>?
+    @ObservationIgnored private var modeTask: Task<Void, Never>?
+    @ObservationIgnored private var replyEpoch = UUID()
     @ObservationIgnored private var replyTask: Task<Void, Never>?
 
     init(
@@ -160,18 +162,44 @@ final class CoachRoleplayController {
         flushVoiceLines(ending: true)
     }
 
+    private func cancelReply() {
+        replyEpoch = UUID()
+        replyTask?.cancel()
+        replyTask = nil
+        isSending = false
+    }
+
     func switchMode(to nextMode: CoachPracticeMode) {
-        guard nextMode != mode else { return }
+        modeTask?.cancel()
+        modeTask = nil
+        guard nextMode != mode, !isReviewingOrArchiving else { return }
+        cancelReply()
+        consent.pending = nil
+        startCallTask?.cancel()
+        startCallTask = nil
+        stopLocalSpeech()
         if voice.state.isRunning {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            modeTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 await self.finishVoiceIfRunning()
+                guard !Task.isCancelled else { return }
                 self.mode = nextMode
+                self.modeTask = nil
             }
         } else {
-            stopLocalSpeech()
             mode = nextMode
         }
+    }
+
+    func resolvePendingTurn(edit: Bool) {
+        guard let turn = pendingTurn, !isSending else { return }
+        cancelReply()
+        consent.pending = nil
+        do {
+            try coach.abandonPendingReply(sessionID: ledgerSessionID, turnID: turn.id)
+            if edit { draftInput = turn.text }
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func handleModeChange(to nextMode: CoachPracticeMode) {
@@ -195,7 +223,6 @@ final class CoachRoleplayController {
     }
 
     func handleDisappear() {
-        replyTask?.cancel()
         tearDownActiveAudio()
     }
 
@@ -245,6 +272,8 @@ final class CoachRoleplayController {
     }
 
     func sendTurnBasedUtterance(in modelContext: ModelContext) {
+        guard mode == .turnBased, !isSending, !isReviewingOrArchiving else { return }
+        let epoch = replyEpoch
         if speech.isRecording {
             speech.stopRecording()
         }
@@ -264,7 +293,8 @@ final class CoachRoleplayController {
         let validate = resolved.provider.transmissionCheck(for: resolved.target.modelID)
 
         consent.perform(recipients: [recipient], search: false, tools: false, isCurrent: { (try? validate()) != nil }) { [weak self] in
-            guard let self, self.ledgerSessionID == sessionID, !self.isSending else { return }
+            guard let self, self.replyEpoch == epoch, self.mode == .turnBased, self.ledgerSessionID == sessionID,
+                  self.pendingTurn?.id == retry?.id, !self.isSending else { return }
             let turn: EnglishRoleplayTurn
             do {
                 try validate()
@@ -277,7 +307,12 @@ final class CoachRoleplayController {
             self.isSending = true
             self.replyTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                defer { self.isSending = false }
+                defer {
+                    if self.replyEpoch == epoch {
+                        self.isSending = false
+                        self.replyTask = nil
+                    }
+                }
                 do {
                     try Task.checkCancellation()
                     guard self.pendingTurn?.id == turn.id else { throw AppCompliance.RequestChanged() }
@@ -310,6 +345,7 @@ final class CoachRoleplayController {
                     self.preferences.triggerLightHaptic()
                 } catch is CancellationError {
                 } catch {
+                    guard !Task.isCancelled, self.replyEpoch == epoch else { return }
                     self.errorMessage = error.localizedDescription
                 }
             }
@@ -386,7 +422,7 @@ final class CoachRoleplayController {
 
             self.startCallTask?.cancel()
             self.startCallTask = Task { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.mode == .realtime else { return }
                 await self.voice.start(
                     provider: provider,
                     model: modelID,
@@ -560,6 +596,9 @@ final class CoachRoleplayController {
     }
 
     func tearDownActiveAudio() {
+        modeTask?.cancel()
+        modeTask = nil
+        cancelReply()
         finishTask?.cancel()
         finishTask = nil
         consent.pending = nil

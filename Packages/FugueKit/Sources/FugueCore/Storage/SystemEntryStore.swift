@@ -321,8 +321,9 @@ public struct SystemEntryStore: Sendable {
         return draftInbox.appendingPathComponent("\(draftID.uuidString)-\(attachmentID.uuidString)\(suffix).blob")
     }
 
-    private func receiptSidecarURL(receiptID: UUID, attachmentID: UUID) -> URL {
-        resultsDirectory.appendingPathComponent("\(receiptID.uuidString)-\(attachmentID.uuidString).blob")
+    private func receiptSidecarURL(receiptID: UUID, attachmentID: UUID, generation: UUID?) -> URL {
+        let suffix = generation.map { "-" + $0.uuidString } ?? ""
+        return resultsDirectory.appendingPathComponent("\(receiptID.uuidString)-\(attachmentID.uuidString)\(suffix).blob")
     }
 
     public func removeDraftFiles(for draftFile: URL) {
@@ -454,27 +455,34 @@ public struct SystemEntryStore: Sendable {
             try fm.createDirectory(at: resultsDirectory, withIntermediateDirectories: true)
             markDirectoryExcludedFromBackup()
             var slim = receipt
-            if let attachments = slim.attachments, !attachments.isEmpty {
-                var updated: [MessageAttachment] = []
-                for var att in attachments {
-                    if let b64 = att.dataBase64, !b64.hasPrefix(Self.sidecarPrefix), b64.utf8.count > 64 * 1024 {
-                        let blobURL = receiptSidecarURL(receiptID: receipt.id, attachmentID: att.id)
-                        if !fm.fileExists(atPath: blobURL.path),
-                           let rawBytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }) {
-                            guard rawBytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
-                            try write(rawBytes, to: blobURL)
-                        }
-                        if fm.fileExists(atPath: blobURL.path) {
-                            att.dataBase64 = "\(Self.sidecarPrefix)\(att.id.uuidString)"
-                        }
-                    }
-                    updated.append(att)
-                }
-                slim.attachments = updated
+            let attachments = receipt.attachments ?? []
+            guard Set(attachments.map(\.id)).count == attachments.count else { throw SystemEntryError.storage }
+            let previous = try fm.contentsOfDirectory(at: resultsDirectory, includingPropertiesForKeys: nil).filter {
+                $0.pathExtension == "blob" && $0.lastPathComponent.hasPrefix(receipt.id.uuidString + "-")
             }
-            let data = try JSONEncoder().encode(slim)
-            guard data.count <= Self.maximumReceiptBytes else { throw SystemEntryError.storage }
-            try write(data, to: resultsDirectory.appendingPathComponent(receipt.id.uuidString + ".json"))
+            let generation = previous.isEmpty ? nil : UUID()
+            var staged = [URL]()
+            do {
+                for (index, att) in attachments.enumerated() {
+                    guard let b64 = att.dataBase64 else { continue }
+                    guard !b64.hasPrefix(Self.sidecarPrefix) else { throw SystemEntryError.storage }
+                    guard b64.utf8.count > 64 * 1024 else { continue }
+                    guard let bytes = autoreleasepool(invoking: { Data(base64Encoded: b64) }),
+                          bytes.count <= ShareLimits.maximumSharedPDFBytes else { throw SystemEntryError.storage }
+                    let blob = receiptSidecarURL(receiptID: receipt.id, attachmentID: att.id, generation: generation)
+                    try write(bytes, to: blob)
+                    staged.append(blob)
+                    let suffix = generation.map { ":" + $0.uuidString } ?? ""
+                    slim.attachments?[index].dataBase64 = Self.sidecarPrefix + att.id.uuidString + suffix
+                }
+                let data = try JSONEncoder().encode(slim)
+                guard data.count <= Self.maximumReceiptBytes else { throw SystemEntryError.storage }
+                try write(data, to: resultsDirectory.appendingPathComponent(receipt.id.uuidString + ".json"))
+            } catch {
+                for url in staged { try? fm.removeItem(at: url) }
+                throw error
+            }
+            for url in previous { try? fm.removeItem(at: url) }
         }
     }
 
@@ -503,9 +511,11 @@ public struct SystemEntryStore: Sendable {
                 var hydrated: [MessageAttachment] = []
                 for var att in attachments {
                     if let marker = att.dataBase64, marker.hasPrefix(Self.sidecarPrefix) {
-                        let rawID = String(marker.dropFirst(Self.sidecarPrefix.count))
-                        guard let attID = UUID(uuidString: rawID), attID == att.id else { throw SystemEntryError.importFailed }
-                        let blobURL = receiptSidecarURL(receiptID: receipt.id, attachmentID: attID)
+                        let parts = marker.dropFirst(Self.sidecarPrefix.count).split(separator: ":", omittingEmptySubsequences: false)
+                        let generation = parts.count == 2 ? UUID(uuidString: String(parts[1])) : nil
+                        guard parts.count == 1 || generation != nil,
+                              UUID(uuidString: String(parts[0])) == att.id else { throw SystemEntryError.importFailed }
+                        let blobURL = receiptSidecarURL(receiptID: receipt.id, attachmentID: att.id, generation: generation)
                         let bytes = try boundedData(blobURL, limit: ShareLimits.maximumSharedPDFBytes)
                         att.dataBase64 = autoreleasepool { bytes.base64EncodedString() }
                     }

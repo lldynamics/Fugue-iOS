@@ -46,7 +46,7 @@ struct QuickKeySetupSheet: View {
                 if draft.serviceID == ProviderTemplate.openAIResponses.id, ChatGPTPlan.isEnabled {
                     ChatGPTConnectionSection(onConnected: finishConnection)
                 }
-                if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
+                if draft.showsEndpointFirst {
                     Section {
                         baseURLField("Base URL（如 https://api.example.com/v1）")
                     } header: {
@@ -94,8 +94,9 @@ struct QuickKeySetupSheet: View {
                     }
                     DisclosureGroup("高级设置", isExpanded: $showAdvancedSettings) {
                         TextField("服务商名称", text: $draft.name)
+                            .accessibilityIdentifier("providerSetup.name")
                         ProviderSetupProtocolPicker(draft: $draft)
-                        baseURLField("Base URL")
+                        if !draft.showsEndpointFirst { baseURLField("Base URL", advanced: true) }
                         TextField("指定测试模型 ID（留空则自动拉取优选）", text: $draft.manualModelID)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -129,7 +130,7 @@ struct QuickKeySetupSheet: View {
             }
             .onChange(of: draft.serviceID) {
                 parseNote = nil
-                if ["custom_openai", "ollama"].contains(draft.serviceID) { showAdvancedSettings = true }
+                if draft.showsEndpointFirst { showAdvancedSettings = true }
             }
             .onDisappear { verificationTask?.cancel() }
             .navigationTitle("连接模型")
@@ -159,8 +160,9 @@ struct QuickKeySetupSheet: View {
     }
 
     @ViewBuilder
-    private func baseURLField(_ placeholder: LocalizedStringKey) -> some View {
+    private func baseURLField(_ placeholder: LocalizedStringKey, advanced: Bool = false) -> some View {
         TextField(placeholder, text: $draft.baseURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+            .accessibilityIdentifier(advanced ? "providerSetup.advancedEndpoint" : "providerSetup.endpoint")
         InsecureHTTPWarningView(baseURL: draft.baseURL)
     }
 

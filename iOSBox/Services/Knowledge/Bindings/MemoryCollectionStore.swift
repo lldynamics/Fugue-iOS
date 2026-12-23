@@ -22,9 +22,10 @@ struct NamedMemoryCollection: Identifiable, Codable, Equatable, Sendable {
 
     static func parseLegacy(_ key: String, members: [UUID]) -> Self? {
         guard key.hasPrefix(legacyPrefix) else { return nil }
-        let parts = key.dropFirst(legacyPrefix.count).split(separator: ".", maxSplits: 1)
+        let parts = key.dropFirst(legacyPrefix.count).split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, let id = UUID(uuidString: String(parts[0])) else { return nil }
-        return Self(id: id, name: String(parts[1]), memoryIDs: members)
+        let item = Self(id: id, name: String(parts[1]), memoryIDs: members)
+        return item.isValid ? item : nil
     }
 
     static func readLegacy(_ bindings: [String: [UUID]]) -> [Self] {
@@ -69,17 +70,19 @@ final class MemoryCollectionStore: @unchecked Sendable {
             return NamedMemoryCollection.sorted(decoded)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             guard let legacyURL = legacyPresetBindingsURL else { return [] }
-            do {
-                let legacyBindings = try JSONDecoder().decode([String: [UUID]].self, from: Data(contentsOf: legacyURL))
-                let migrated = NamedMemoryCollection.readLegacy(legacyBindings)
-                if !migrated.isEmpty {
-                    try? persistLocked(migrated)
-                    stripLegacyEntriesIfPossible(at: legacyURL)
-                }
-                return migrated
-            } catch let legacyError as CocoaError where legacyError.code == .fileReadNoSuchFile {
-                return []
-            }
+            let data: Data
+            do { data = try Data(contentsOf: legacyURL) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+            let bindings = try JSONDecoder().decode([String: [UUID]].self, from: data)
+            let entries = bindings.filter { NamedMemoryCollection.parseLegacy($0.key, members: $0.value) != nil }
+            let migrated = NamedMemoryCollection.readLegacy(entries)
+            guard !migrated.isEmpty else { return [] }
+            guard Set(migrated.map(\.id)).count == migrated.count else { throw BackupError.conflictingIDs }
+            try persistLocked(migrated)
+            let saved = try JSONDecoder().decode([NamedMemoryCollection].self, from: Data(contentsOf: fileURL))
+            guard saved == migrated else { throw BackupError.storageUnavailable }
+            stripLegacyEntriesIfPossible(entries, at: legacyURL)
+            return saved
         }
     }
 
@@ -93,17 +96,17 @@ final class MemoryCollectionStore: @unchecked Sendable {
         }
     }
 
-    private func stripLegacyEntriesIfPossible(at legacyURL: URL) {
+    private func stripLegacyEntriesIfPossible(_ entries: [String: [UUID]], at legacyURL: URL) {
         if let defaultURL = PresetKnowledgeStore.defaultFileURL(),
            legacyURL.standardizedFileURL == defaultURL.standardizedFileURL {
-            PresetKnowledgeStore.shared.stripLegacyEntries(withPrefix: NamedMemoryCollection.legacyPrefix)
+            PresetKnowledgeStore.shared.stripLegacyEntries(entries)
             return
         }
         guard let data = try? Data(contentsOf: legacyURL),
               var bindings = try? JSONDecoder().decode([String: [UUID]].self, from: data) else {
             return
         }
-        let legacyKeys = bindings.keys.filter { $0.hasPrefix(NamedMemoryCollection.legacyPrefix) }
+        let legacyKeys = entries.keys.filter { bindings[$0] == entries[$0] }
         guard !legacyKeys.isEmpty else { return }
         for key in legacyKeys { bindings.removeValue(forKey: key) }
         if let encoded = try? JSONEncoder().encode(bindings) {
@@ -120,9 +123,6 @@ final class MemoryCollectionStore: @unchecked Sendable {
             let orderedNext = NamedMemoryCollection.sorted(next)
             guard orderedNext != orderedPrevious else { return }
             try persistLocked(orderedNext)
-            if let legacyURL = legacyPresetBindingsURL {
-                stripLegacyEntriesIfPossible(at: legacyURL)
-            }
         }
     }
 

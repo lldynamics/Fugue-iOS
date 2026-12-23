@@ -44,12 +44,12 @@ enum CoachSwiftDataBridge {
     static func absorbLegacyVoicePractice(
         into state: inout CoachPersistedState,
         in context: ModelContext
-    ) -> Bool {
+    ) throws -> Bool {
         let descriptor = FetchDescriptor<Conversation>(
             predicate: #Predicate { $0.assistanceSettingsData != nil },
             sortBy: [SortDescriptor(\.updatedAt, order: .reverse)]
         )
-        guard let legacyChats = try? context.fetch(descriptor), !legacyChats.isEmpty else { return false }
+        let legacyChats = try context.fetch(descriptor)
 
         var changed = false
         let existingSessionIDs = Set(state.freePracticeSessions.map(\.id))
@@ -147,11 +147,15 @@ extension CoachRuntime {
 
     func absorbLegacyVoicePracticeIfNeeded(in context: ModelContext, force: Bool = false) {
         guard loadFailure == nil, force || !didAbsorbLegacySessions else { return }
-        didAbsorbLegacySessions = true
         var nextState = snapshotState
-        if CoachSwiftDataBridge.absorbLegacyVoicePractice(into: &nextState, in: context) {
-            install(nextState)
-            save()
+        do {
+            if try CoachSwiftDataBridge.absorbLegacyVoicePractice(into: &nextState, in: context) {
+                try commit(nextState)
+            }
+            didAbsorbLegacySessions = true
+        } catch {
+            didAbsorbLegacySessions = false
+            reportLegacyImportFailure(error)
         }
     }
 }

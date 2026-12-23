@@ -251,11 +251,6 @@ final class ChatModelDirectory {
     func cancelInFlight() {
         for catalog in catalogs.values { catalog.cancelInFlight() }
     }
-
-    func reset() {
-        for catalog in catalogs.values { catalog.reset() }
-        catalogs.removeAll()
-    }
 }
 
 struct ModelCatalogRefreshButton: View {

@@ -469,14 +469,23 @@ struct CoachRoleplayStudioView: View {
         }
     }
 
+    @ViewBuilder private var pendingReplyActions: some View {
+        Button("重试上一轮回复") { controller.sendTurnBasedUtterance(in: modelContext) }
+        Button("编辑重发") { controller.resolvePendingTurn(edit: true) }
+        Button("放弃", role: .destructive) { controller.resolvePendingTurn(edit: false) }
+    }
+
     private var turnBasedComposer: some View {
         VStack(spacing: 6) {
             if let err = controller.speech.speechError {
                 Text(err).font(.caption2).foregroundStyle(DS.StatusText.warning)
             }
             if controller.pendingTurn != nil && !controller.isSending {
-                Button("重试上一轮回复") { controller.sendTurnBasedUtterance(in: modelContext) }
-                    .buttonStyle(.bordered)
+                ViewThatFits(in: .horizontal) {
+                    HStack { pendingReplyActions }
+                    VStack { pendingReplyActions }
+                }
+                .buttonStyle(.bordered)
             }
             HStack(alignment: .bottom, spacing: DS.Spacing.sm) {
                 composerCircleButton(

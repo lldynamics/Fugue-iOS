@@ -108,9 +108,14 @@ extension Archive {
             try consumer(Data())
             progress?.completedUnitCount = self.totalUnitCountForReading(entry)
         case .symlink:
-            let localFileHeader = entry.localFileHeader
-            let size = Int(localFileHeader.compressedSize)
+            guard localFileHeader.compressionMethod == CompressionMethod.none.rawValue,
+                  entry.compressedSize <= 16 * 1024, entry.uncompressedSize == entry.compressedSize,
+                  UInt64(localFileHeader.compressedSize) == entry.compressedSize else {
+                throw ArchiveError.invalidEntrySize
+            }
+            let size = Int(entry.compressedSize)
             let data = try Data.readChunk(of: size, from: self.archiveFile)
+            guard data.count == size else { throw ArchiveError.invalidEntrySize }
             checksum = data.crc32(checksum: 0)
             try consumer(data)
             progress?.completedUnitCount = self.totalUnitCountForReading(entry)

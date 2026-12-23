@@ -58,6 +58,7 @@ struct BoundedHTTPDataReaderTests {
     @Test("Assembles multi-chunk 2xx payloads up to maxBytes and rejects maxBytes + 1")
     func multiChunkBounds() async throws {
         let session = makeSession()
+        defer { session.invalidateAndCancel() }
         let url = URL(string: "https://example.test/blob")!
 
         try await MockURLProtocol.withHandler({ _ in
@@ -90,6 +91,7 @@ struct BoundedHTTPDataReaderTests {
     @Test("Truncates oversized non-2xx error bodies cleanly when truncateErrorBody is enabled")
     func truncatesErrorBodies() async throws {
         let session = makeSession()
+        defer { session.invalidateAndCancel() }
         let url = URL(string: "https://example.test/error")!
 
         try await MockURLProtocol.withHandler({ _ in
@@ -138,6 +140,7 @@ struct BoundedHTTPDataReaderTests {
     func responseValidatorAndTransferMetering() async throws {
         enum ProbeError: Error, Equatable { case forbidden }
         let session = makeSession()
+        defer { session.invalidateAndCancel() }
         let url = URL(string: "https://example.test/metered")!
         let receivedTotal = Mutex<Int64>(0)
 

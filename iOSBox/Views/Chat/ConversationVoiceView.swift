@@ -7,6 +7,40 @@ import SwiftData
 import SwiftUI
 import FuguePersistence
 
+extension LiveVoiceRuntime {
+    func sendPickedPhoto(generation: UUID, load: () async throws -> ImportedPhoto?) async {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && state.phase == .active(generation: generation) && !state.isFinishing
+        }
+        guard isCurrent() else { return }
+        do {
+            let photo = try await load()
+            guard isCurrent() else { return }
+            guard let data = photo?.attachment.hydratedData(from: .shared, maximumBytes: AttachmentProcessor.maximumFileBytes),
+                  let image = UIImage(data: data) else { throw AttachmentError.unreadableImage }
+            await sendImage(image)
+        } catch {
+            if isCurrent() { state.status = AttachmentError.unreadableImage.localizedDescription }
+        }
+    }
+}
+
+struct VoiceMemorySelection {
+    private(set) var ids = Set<UUID>()
+    private var initialized = false
+
+    mutating func suggestOnce(_ suggested: Set<UUID>) {
+        guard !initialized else { return }
+        ids = suggested
+        initialized = true
+    }
+
+    mutating func restrict(to allowed: [UUID]) { ids.formIntersection(allowed) }
+    mutating func set(_ id: UUID, selected: Bool) {
+        if selected { ids.insert(id) } else { ids.remove(id) }
+    }
+}
+
 struct ConversationVoiceView<Timeline: View>: View {
     let chat: Conversation
     let omitMemory: Bool
@@ -23,7 +57,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     @AppStorage("chat.liveVoice.enableTools") private var enableInCallTools = true
 
     @State private var providerID: UUID?
-    @State private var excluded = Set<UUID>()
+    @State private var memorySelection = VoiceMemorySelection()
     @State private var includeFriendMemory = false
     @State private var consent = AIConsentGate()
     @State private var voice: LiveVoiceRuntime
@@ -79,7 +113,7 @@ struct ConversationVoiceView<Timeline: View>: View {
     }
 
     private var selectedMemoryIDs: Set<UUID> {
-        Set(allowedMemories.map(\.id)).subtracting(excluded)
+        memorySelection.ids.intersection(allowedMemories.map(\.id))
     }
 
     private var boundVolumeIDs: [UUID] {
@@ -181,10 +215,10 @@ struct ConversationVoiceView<Timeline: View>: View {
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
             selectedPhotoItem = nil
+            guard let generation = voice.state.phase.generation, voice.state.isReadyForSpeech else { return }
             Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    await voice.sendImage(image)
+                await voice.sendPickedPhoto(generation: generation) {
+                    try await newItem.loadTransferable(type: ImportedPhoto.self)
                 }
             }
         }
@@ -214,7 +248,10 @@ struct ConversationVoiceView<Timeline: View>: View {
             let allowed = allowedMemories
             let topic = PromptAssembler.bookQuestion(in: ConversationTree.activeMessages(in: chat))
             let suggested = PersonalMemory.suggested(allowed, allowedIDs: chat.assistanceSettings.scopedMemoryIDs, topic: topic)
-            excluded = Set(allowed.map(\.id)).subtracting(suggested.map(\.id))
+            memorySelection.suggestOnce(Set(suggested.map(\.id)))
+        }
+        .onChange(of: allowedMemories.map(\.id)) { _, ids in
+            memorySelection.restrict(to: ids)
         }
         .onChange(of: accounts.map(\.id), initial: true) { _, ids in
             guard writer == nil, !ids.contains(where: { $0 == providerID }) else { return }
@@ -328,10 +365,9 @@ struct ConversationVoiceView<Timeline: View>: View {
                                         Toggle(
                                             memory.content,
                                             isOn: Binding(
-                                                get: { !excluded.contains(memory.id) },
+                                                get: { memorySelection.ids.contains(memory.id) },
                                                 set: { on in
-                                                    if on { excluded.remove(memory.id) }
-                                                    else { excluded.insert(memory.id) }
+                                                    memorySelection.set(memory.id, selected: on)
                                                 }
                                             )
                                         )

@@ -239,6 +239,70 @@ final class ModelPickerFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["切换对话模型"].waitForExistence(timeout: 5))
     }
 
+    func testQuickAndManualSetupEachHaveOneEditableCustomAndLocalAddress() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-test-workspaces", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        app.openWorkspaceSettings()
+        for entry in ["settings.connectModel", "手动添加服务商"] {
+            app.buttons[entry].tap()
+            // A whole-window swipe can pull the iPad sheet down without scrolling
+            // its contents. Keep both ends of the gesture inside the setup form.
+            let form = app.collectionViews.containing(NSPredicate(
+                format: "identifier IN %@", ["providerSetup.service", "providerSetup.name", "providerSetup.endpoint", "quickSetup.apiKey"]
+            )).firstMatch
+            for name in ["自定义服务商", "Ollama / 局域网本地模型"] {
+                let service = app.buttons["providerSetup.service"]
+                XCTAssertTrue(service.waitForExistence(timeout: 6))
+                service.tap()
+                let choices = app.collectionViews["providerSetup.templates"]
+                XCTAssertTrue(choices.waitForExistence(timeout: 6))
+                let item = choices.buttons[name]
+                for _ in 0..<6 where !item.isHittable { choices.swipeUp() }
+                XCTAssertTrue(item.isHittable, app.debugDescription)
+                item.tap()
+                let fields = app.textFields.matching(identifier: "providerSetup.endpoint")
+                let endpoint = fields.firstMatch
+                XCTAssertTrue(endpoint.waitForExistence(timeout: 6), app.debugDescription)
+                XCTAssertTrue(form.exists, app.debugDescription)
+                XCTAssertEqual(fields.count, 1)
+                XCTAssertTrue(endpoint.isEnabled && endpoint.isHittable)
+                if name.contains("Ollama") { XCTAssertTrue((endpoint.value as? String)?.contains("11434") == true) }
+                // At accessibility sizes even the rows identifying this Form
+                // can all be offscreen between the endpoint and Advanced.
+                let bounds = form.frame.intersection(app.frame)
+                XCTAssertFalse(bounds.isEmpty)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                func point(_ fraction: CGFloat) -> XCUICoordinate {
+                    origin.withOffset(CGVector(dx: bounds.minX - app.frame.minX + bounds.width * 0.7,
+                                               dy: bounds.minY - app.frame.minY + bounds.height * fraction))
+                }
+                let upper = point(0.28), lower = point(0.79)
+                let advancedName = app.textFields["providerSetup.name"]
+                for _ in 0..<10 where !advancedName.exists || !advancedName.isHittable {
+                    lower.press(forDuration: 0.05, thenDragTo: upper)
+                }
+                XCTAssertTrue(advancedName.isHittable, app.debugDescription)
+                // The form recycles the top row on a short iPad sheet. Check both
+                // regions while each one is visible, then recheck the top address.
+                XCTAssertFalse(app.textFields["providerSetup.advancedEndpoint"].exists, app.debugDescription)
+                let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                shot.name = "\(entry) \(name)"
+                shot.lifetime = .keepAlways
+                add(shot)
+                for _ in 0..<10 {
+                    if service.exists && service.isHittable && endpoint.exists && endpoint.isHittable { break }
+                    upper.press(forDuration: 0.05, thenDragTo: lower)
+                }
+                XCTAssertTrue(service.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+                XCTAssertTrue(endpoint.isEnabled && endpoint.isHittable, app.debugDescription)
+                XCTAssertEqual(fields.count, 1, "展开高级设置后仍应只有一个接口地址")
+            }
+            if entry == "settings.connectModel" { app.navigationBars["连接模型"].buttons["关闭"].tap() }
+        }
+    }
+
     func testSettingsCanCorrectAKeyInAnExistingProviderWithoutSavingItThere() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -293,7 +357,11 @@ final class ModelPickerFlowTests: XCTestCase {
         key.tap()
         waitForSettledKeyboard(in: app, nextTo: key)
         key.typeText(value)
-        XCTAssertTrue(app.buttons["清除 API Key"].waitForExistence(timeout: 5), app.debugDescription)
+        let clear = app.buttons["清除 API Key"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(clear.isHittable)
+        XCTAssertGreaterThanOrEqual(clear.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(clear.frame.height, 44)
         key.typeText("\n")
     }
 

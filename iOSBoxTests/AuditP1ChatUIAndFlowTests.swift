@@ -125,7 +125,12 @@ struct AuditP1ChatUIAndFlowTests {
 
         // When Cloud TTS is enabled and consent has NOT been granted, gate synthesis behind AIDataConsentSheet.
         let gate = AIConsentGate(defaults: defaults)
-        var currentModel = "tts-1-hd"
+        @MainActor final class PlaybackState {
+            var model = "tts-1-hd"
+            var voice = "nova"
+            var exists = true
+        }
+        let playback = PlaybackState()
         var capturedTemplate: CloudTTSRequest?
         var invocationCount = 0
 
@@ -135,7 +140,7 @@ struct AuditP1ChatUIAndFlowTests {
                     useCloudTTS: true,
                     providers: [deepSeek, groq, openAI],
                     preferredProviderID: nil,
-                    model: currentModel,
+                    model: playback.model,
                     voice: "nova"
                 )
             },
@@ -161,6 +166,23 @@ struct AuditP1ChatUIAndFlowTests {
         #expect(approved.model == "tts-1-hd")
         #expect(approved.voice == "nova")
 
+        for invalidateMessage in [false, true] {
+            AppCompliance.setAcceptedAIDisclosure(false, defaults: defaults)
+            let voiceGate = AIConsentGate(defaults: defaults)
+            let pendingPlayback = PlaybackState()
+            var delivered = false
+            ChatCloudTTSCoordinator.authorizeAndBuildTemplate(
+                state: { .init(useCloudTTS: true, providers: [openAI], preferredProviderID: openAI.id,
+                               model: playback.model, voice: pendingPlayback.voice) },
+                isMessageCurrent: { pendingPlayback.exists }, gate: voiceGate
+            ) { _ in delivered = true }
+            let prompt = try #require(voiceGate.pending)
+            if invalidateMessage { pendingPlayback.exists = false } else { pendingPlayback.voice = "alloy" }
+            voiceGate.approve(prompt.id)
+            #expect(voiceGate.requestChanged)
+            #expect(!delivered)
+        }
+
         // If recipient configuration changes while the consent prompt is pending, block stale approval.
         AppCompliance.setAcceptedAIDisclosure(false, defaults: defaults)
         let changeGate = AIConsentGate(defaults: defaults)
@@ -171,7 +193,7 @@ struct AuditP1ChatUIAndFlowTests {
                     useCloudTTS: true,
                     providers: [openAI],
                     preferredProviderID: openAI.id,
-                    model: currentModel,
+                    model: playback.model,
                     voice: "alloy"
                 )
             },
@@ -180,7 +202,7 @@ struct AuditP1ChatUIAndFlowTests {
             staleCallbackFired = true
         }
         let stalePending = try #require(changeGate.pending)
-        currentModel = "gpt-4o-mini-tts"
+        playback.model = "gpt-4o-mini-tts"
         changeGate.approve(stalePending.id)
         #expect(changeGate.requestChanged)
         #expect(!staleCallbackFired)

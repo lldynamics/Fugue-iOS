@@ -118,6 +118,10 @@ extension Archive {
                          compressionMethod: CompressionMethod = .none, bufferSize: Int = defaultWriteChunkSize,
                          progress: Progress? = nil, provider: Provider) throws {
         guard self.accessMode != .read else { throw ArchiveError.unwritableArchive }
+        guard uncompressedSize >= 0, type != .symlink || uncompressedSize <= 16 * 1024 else {
+            throw ArchiveError.invalidEntrySize
+        }
+        guard bufferSize > 0 else { throw ArchiveError.invalidBufferSize }
         // Directories and symlinks cannot be compressed
         let compressionMethod = type == .file ? compressionMethod : .none
         progress?.totalUnitCount = type == .directory ? defaultDirectoryUnitCount : uncompressedSize

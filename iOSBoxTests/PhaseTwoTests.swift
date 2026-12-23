@@ -138,17 +138,17 @@ final class PhaseTwoTests: XCTestCase {
         }
         let textItem = NSExtensionItem()
         textItem.attachments = [textProvider]
-        let text = try await ShareInputLoader.load([textItem])
+        let text = try await ShareInputLoader.load([textItem], staging: ShareStaging())
         XCTAssertEqual(text.text, "Selected text")
         let attributedItem = NSExtensionItem()
         attributedItem.attributedContentText = NSAttributedString(string: "Direct text")
-        let attributed = try await ShareInputLoader.load([attributedItem])
+        let attributed = try await ShareInputLoader.load([attributedItem], staging: ShareStaging())
         XCTAssertEqual(attributed.text, "Direct text")
         let safari = NSExtensionItem()
         safari.attachments = [NSItemProvider(item: [NSExtensionJavaScriptPreprocessingResultsKey:
             ["text": "Visible article", "url": "https://example.com", "title": "Title", "truncated": true]] as NSDictionary,
                                              typeIdentifier: UTType.propertyList.identifier)]
-        let result = try await ShareInputLoader.load([safari])
+        let result = try await ShareInputLoader.load([safari], staging: ShareStaging())
         XCTAssertEqual(result.text, "Visible article")
         XCTAssertEqual(result.title, "Title")
         XCTAssertTrue(result.isTruncated)
@@ -216,7 +216,9 @@ final class PhaseTwoTests: XCTestCase {
                                     typeIdentifier: UTType.propertyList.identifier)
         let item = NSExtensionItem()
         item.attachments = [safari, pdf]
-        let input = try await ShareInputLoader.load([item])
+        let staging = ShareStaging()
+        defer { staging.close() }
+        let input = try await ShareInputLoader.load([item], staging: staging)
         try FileManager.default.removeItem(at: url)
         XCTAssertEqual(input.text, "Accompanying selection")
         let file = try XCTUnwrap(input.attachments.first)
@@ -330,6 +332,26 @@ final class PhaseTwoTests: XCTestCase {
         let records = try context.fetch(FetchDescriptor<RequestRecord>())
         XCTAssertNil(records.first?.estimatedCost)
         XCTAssertNil(records.first?.tokensPerSecond)
+    }
+
+    func testReceiptSidecarReplacementAndFailureKeepMatchingBytes() throws {
+        let store = SystemEntryStore(directory: directory)
+        var receipt = ExternalRunReceipt(target: entry(provider()).target, title: "Fixture", prompt: "")
+        receipt.isRunning = false
+        var photo = MessageAttachment(kind: .image, fileName: "image.jpg", mimeType: "image/jpeg",
+                                      dataBase64: Data(repeating: 1, count: 70_000).base64EncodedString(), byteSize: 70_000)
+        receipt.attachments = [photo]
+        try store.save(receipt)
+        photo.dataBase64 = Data(repeating: 2, count: 70_000).base64EncodedString()
+        receipt.attachments = [photo]
+        try store.save(receipt)
+        XCTAssertEqual(try store.receipts().first?.1.attachments, [photo])
+        receipt.attachments = [photo, photo]
+        XCTAssertThrowsError(try store.save(receipt))
+        receipt.attachments = [photo]
+        receipt.prompt = String(repeating: "x", count: SystemEntryStore.maximumReceiptBytes)
+        XCTAssertThrowsError(try store.save(receipt))
+        XCTAssertEqual(try store.receipts().first?.1.attachments, [photo])
     }
 
     func testStaleReceiptRecoveryDoesNotInventEndTimeOrImportActiveRun() throws {

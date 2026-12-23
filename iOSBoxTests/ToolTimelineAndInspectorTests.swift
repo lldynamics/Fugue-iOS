@@ -504,6 +504,46 @@ final class ToolTimelineAndInspectorTests: XCTestCase {
 
     // MARK: - 6. Approval Denial vs. Skip Distinction
 
+    func testSearchApprovalCannotSurviveToolPermissionRevocation() async throws {
+        useMockSearchDestination()
+        let container = try makeContainer()
+        let context = container.mainContext
+        let chat = Conversation()
+        chat.assistanceSettings.enableAgentTools = true
+        let message = ChatMessage(role: .assistant, content: "")
+        message.conversation = chat
+        context.insert(chat)
+        context.insert(message)
+        try context.save()
+
+        let sessions = ConversationSessionStore()
+        let coordinator = ToolExecutionCoordinator(
+            sessionStore: sessions,
+            searchHandler: { query in
+                XCTFail("Revoked search reached the transport")
+                return SearchEvidence(query: query, searchedAt: Date(), sources: [], credits: nil, tavilyQueries: [query])
+            }
+        )
+
+        let denyCall = LLMToolCall(id: "deny-call", name: "web_search", argumentsJSON: #"{"query":"denied q"}"#)
+        let denyTask = Task { @MainActor in
+            await coordinator.execute(
+                call: denyCall, conversation: chat, message: message,
+                context: context, userProvidedURLs: [], approvedKnowledgeIDs: []
+            )
+        }
+        let d1 = ContinuousClock.now + .seconds(2)
+        while coordinator.pendingApproval(in: chat.id) == nil && ContinuousClock.now < d1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pending1 = try XCTUnwrap(coordinator.pendingApproval(in: chat.id))
+        chat.assistanceSettings.enableAgentTools = false
+        chat.assistanceSettings.enableAgentTools = true
+        coordinator.resolveApproval(id: pending1.id, decision: .allow, rememberHost: false)
+        let output = await denyTask.value
+        XCTAssertFalse(output.record.succeeded)
+    }
+
     func testApprovalDenialRecordsDeniedAndBlockedWhileSkipRecordsCancelled() async throws {
         useMockSearchDestination()
         let container = try makeContainer()

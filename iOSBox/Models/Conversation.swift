@@ -228,23 +228,34 @@ final class Conversation {
     var assistanceSettings: AssistanceSettings {
         get { storedSettings.settings }
         set {
-            let old = storedSettings.settings
-            if old.enableAgentTools && !newValue.enableAgentTools {
-                toolAuthorizationEpoch &+= 1
-            }
-            if old.fallbackEnabled != newValue.fallbackEnabled || old.fallbackTargets != newValue.fallbackTargets
-                || old.fallbackOnExtendedErrors != newValue.fallbackOnExtendedErrors {
-                fallbackAuthorizationEpoch &+= 1
-            }
-            if old.enableNativeGrounding != newValue.enableNativeGrounding {
-                nativeSearchAuthorizationEpoch &+= 1
-            }
-            if old.usePersonalMemory != newValue.usePersonalMemory || old.scopedMemoryIDs != newValue.scopedMemoryIDs {
-                memoryAuthorizationEpoch &+= 1
-            }
-            storedSettings.settings = newValue
-            updateMode(using: newValue)
+            do { try setAssistanceSettings(newValue) }
+            catch { FugueLog.persistence.error("Conversation settings could not be saved") }
         }
+    }
+
+    func setAssistanceSettings(_ newValue: AssistanceSettings) throws {
+        var next = storedSettings
+        guard next.canRewrite else { throw CocoaError(.fileReadCorruptFile) }
+        let old = next.settings
+        next.settings = newValue
+        let encoded = try JSONEncoder().encode(next)
+        assistanceSettingsData = encoded
+        cachedSettingsSource = encoded
+        cachedSettingsDecoded = next
+        if old.enableAgentTools && !newValue.enableAgentTools {
+            toolAuthorizationEpoch &+= 1
+        }
+        if old.fallbackEnabled != newValue.fallbackEnabled || old.fallbackTargets != newValue.fallbackTargets
+            || old.fallbackOnExtendedErrors != newValue.fallbackOnExtendedErrors {
+            fallbackAuthorizationEpoch &+= 1
+        }
+        if old.enableNativeGrounding != newValue.enableNativeGrounding {
+            nativeSearchAuthorizationEpoch &+= 1
+        }
+        if old.usePersonalMemory != newValue.usePersonalMemory || old.scopedMemoryIDs != newValue.scopedMemoryIDs {
+            memoryAuthorizationEpoch &+= 1
+        }
+        updateMode(using: newValue)
     }
 
     private func updateMode(using settings: AssistanceSettings) {

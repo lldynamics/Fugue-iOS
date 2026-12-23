@@ -410,10 +410,8 @@ extension ChatDetailView {
                                 } : nil,
                                 readingLayoutControl: readingLayoutControl,
                                 onCaptureImage: { attachment in
-                                    let candidate = draft.attachments + [attachment]
                                     do {
-                                        try AttachmentProcessor.validate(candidate)
-                                        draft.attachments = candidate
+                                        try draft.insertCapture(attachment)
                                         if showsShelfReader {
                                             pendingReaderCoverDismissAction = focusReadingComposer
                                             showsShelfReader = false

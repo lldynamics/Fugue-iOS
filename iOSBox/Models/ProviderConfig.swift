@@ -293,10 +293,19 @@ final class ProviderConfig {
         return true
     }
 
-    func removeCustomHeader(id headerID: UUID) {
-        guard let header = customHeaders.first(where: { $0.id == headerID }) else { return }
-        if header.isSecret { KeychainService.shared.deleteSecret(account: headerAccount(for: headerID)) }
-        customHeaders = customHeaders.filter { $0.id != headerID }
+    func removeCustomHeader(id headerID: UUID, commit: () throws -> Void) rethrows {
+        let previous = customHeaders
+        guard let header = previous.first(where: { $0.id == headerID }) else { return }
+        let account = headerAccount(for: headerID)
+        let timestamp = updatedAt
+        customHeaders = previous.filter { $0.id != headerID }
+        do { try commit() }
+        catch {
+            customHeaders = previous
+            updatedAt = timestamp
+            throw error
+        }
+        if header.isSecret { KeychainService.shared.deleteSecret(account: account) }
     }
 
     /// Removes every Keychain item owned by this provider (API keys + secret headers) and connection overrides.
@@ -362,7 +371,7 @@ final class ProviderConfig {
         KeychainService.headerAccount(providerID: credentialID, headerID: headerID)
     }
 
-    private func matchesIssuer(_ key: String) -> Bool {
+    func matchesIssuer(_ key: String) -> Bool {
         ProviderTemplate.mismatchedIssuer(apiKey: key, baseURL: baseURL) == nil
     }
 

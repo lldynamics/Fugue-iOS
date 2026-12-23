@@ -1042,6 +1042,50 @@ extension LanguagePracticeTests {
 }
 
 extension LanguagePracticeTests {
+    func testGeminiGreetingWaitsForSpeakerFallbackAndManualTextCompletes() async throws {
+        let db = try container()
+        defer { withExtendedLifetime(db) {} }
+        let model = "gemini-3.8-live"
+        let provider = ProviderConfig(name: "Gemini rotation fixture", protocolType: .gemini,
+                                      baseURL: "https://generativelanguage.googleapis.com/v1beta",
+                                      models: [ModelSpec(id: model)])
+        db.mainContext.insert(provider)
+        try db.mainContext.save()
+        let oldConsent = AppCompliance.hasAcceptedAIDisclosure()
+        AppCompliance.setAcceptedAIDisclosure(true)
+        XCTAssertTrue(KeychainService.shared.saveAPIKey("synthetic-rotation", for: provider.credentialID))
+        defer {
+            KeychainService.shared.deleteAPIKey(for: provider.credentialID)
+            AppCompliance.setAcceptedAIDisclosure(oldConsent)
+        }
+
+        let sockets = (0..<2).map { _ in PracticeSocketFixture() }
+        var socketCount = 0
+        let mic = AsyncStream<Data>.makeStream()
+        let voice = LiveVoiceRuntime(pcmInput: mic.stream, makeSocket: { _, _ in
+            defer { socketCount += 1 }
+            return sockets[min(socketCount, sockets.count - 1)]
+        })
+        defer { mic.continuation.finish(); voice.stop() }
+        let approval = LiveVoicePolicy.microphoneApproval(provider: provider, model: model, coaching: true)
+        AppCompliance.acceptAutomaticRecipients([approval.scope])
+        await voice.start(provider: provider, model: model, approval: approval,
+                          practiceInstructions: "Open this conversation.", practiceLanguage: "en")
+        _ = voice.state.updateSpeakerRestriction(true)
+        try sockets[0].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { socketCount == 2 }
+        XCTAssertFalse(sockets[0].events.contains { $0["clientContent"] != nil })
+        try sockets[1].deliver(["setupComplete": [:] as [String: Any]])
+        try await eventually { voice.state.usesTapTurns && sockets[1].events.contains { $0["clientContent"] != nil } }
+        XCTAssertEqual(sockets[1].events.filter { $0["clientContent"] != nil }.count, 1)
+        try sockets[1].deliver(["serverContent": ["turnComplete": true]])
+        try await eventually { voice.state.manualTurn == .idle }
+        let sent = await voice.sendText("hello")
+        XCTAssertTrue(sent)
+        let frames = sockets[1].events.compactMap { $0["realtimeInput"] as? [String: Any] }
+        XCTAssertEqual(frames.suffix(3).map { $0.keys.sorted() }, [["activityStart"], ["text"], ["activityEnd"]])
+    }
+
     func testGeminiRotatingTurnModeKeepsTranscriptRowsDistinct() async throws {
         let db = try container()
         defer { withExtendedLifetime(db) {} }

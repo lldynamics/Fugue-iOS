@@ -20,6 +20,8 @@ enum BackupImportCoordinator {
     ) throws -> ImportSummary {
         guard PersistenceController.canCommitUserData(in: context) else { throw BackupError.storageUnavailable }
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
+        let knowledgeStore = !isPersistent && knowledgeStore === PresetKnowledgeStore.shared
+            ? PresetKnowledgeStore(fileURL: nil) : knowledgeStore
         if case .full(let archive) = backup {
             if let friendMemories = archive.friendMemories { try FriendMemoryStore.validateImported(friendMemories) }
         }
@@ -338,6 +340,19 @@ enum BackupImportCoordinator {
             sidecars: &sidecars,
             summary: &summary
         )
+        if !archive.conversations.isEmpty {
+            // Include untouched local history and newly inserted messages before committing.
+            var remaining = BackupArchiveValidator.maximumArchiveRevisions
+            var messages = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.assistanceMetadataData != nil })
+            messages.includePendingChanges = true
+            for message in try txContext.fetch(messages) {
+                let count = message.assistanceMetadata.revisions.count
+                guard count <= BackupArchiveValidator.maximumRevisionsPerMessage, count <= remaining else {
+                    throw BackupError.fileTooLarge
+                }
+                remaining -= count
+            }
+        }
         if !enforcingTombstones {
             summary.workspaceItems = try archive.restoreWorkspace(in: txContext)
         }

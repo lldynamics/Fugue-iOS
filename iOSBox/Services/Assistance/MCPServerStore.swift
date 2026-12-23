@@ -377,17 +377,17 @@ final class MCPServerStore {
             }
 
             let envelope = "Untrusted MCP tool output (\(server.name)/\(tool.name)):\n\(result.contentText)"
+            let sanitizedOut = ToolCallPayloadSanitizer.sanitizeOutput(result.contentText)
             let summary = result.isError
                 ? String(localized: "工具返回错误")
-                : String(result.contentText.prefix(60).replacingOccurrences(of: "\n", with: " "))
+                : String(sanitizedOut.text.prefix(60).replacingOccurrences(of: "\n", with: " "))
             let sanitizedArgs = ToolCallPayloadSanitizer.sanitizeArguments(argumentsJSON)
-            let sanitizedOut = ToolCallPayloadSanitizer.sanitizeOutput(result.contentText)
             return AgentToolRunner.ExecutionOutput(
                 toolOutputJSON: envelope,
                 record: ToolCallRecord(
                     id: call.id,
                     name: "\(server.name) · \(tool.name)",
-                    argumentsSummary: String(argumentsJSON.prefix(120)),
+                    argumentsSummary: String(sanitizedArgs.text.prefix(120)),
                     resultSummary: summary.isEmpty ? String(localized: "已完成") : summary,
                     succeeded: !result.isError,
                     rawToolName: call.name,
@@ -457,8 +457,8 @@ final class MCPServerStore {
             record: ToolCallRecord(
                 id: call.id,
                 name: name,
-                argumentsSummary: String(call.argumentsJSON.prefix(80)),
-                resultSummary: summary,
+                argumentsSummary: String(sanitizedArgs.text.prefix(80)),
+                resultSummary: ToolCallPayloadSanitizer.sanitizeError(summary) ?? "",
                 succeeded: false,
                 rawToolName: call.name,
                 kind: .mcp,

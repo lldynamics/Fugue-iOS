@@ -97,6 +97,27 @@ final class EnglishCoachRetentionTests: XCTestCase {
         XCTAssertEqual(reopened.freeSession(id: sessions[99].id)?.tutorSummary, "other change")
     }
 
+    func testAbandonPendingReplySurvivesRelaunchAndStaleTranscriptMerge() throws {
+        let url = try TestStoreDirectory.make().appendingPathComponent("practice.json")
+        let original = CoachRuntime(fileURL: url)
+        XCTAssertTrue(original.loadSampleStarterLesson())
+        let ids = [try XCTUnwrap(original.activeLesson?.id),
+                   original.createFreePracticeSession(profile: PracticeProfile(), mode: .turnBased).id]
+        for id in ids {
+            let first = CoachRuntime(fileURL: url)
+            let pending = try first.beginTurnBasedReply(sessionID: id, text: "edit me")
+            XCTAssertThrowsError(try first.abandonPendingReply(sessionID: id, turnID: UUID()))
+            try first.abandonPendingReply(sessionID: id, turnID: pending.id)
+            let reopened = CoachRuntime(fileURL: url)
+            let turns = id == ids[0] ? reopened.activeLesson?.roleplayTurns : reopened.freeSession(id: id)?.turns
+            let ended = try XCTUnwrap(turns?.last)
+            XCTAssertEqual(ended.interrupted, true)
+            XCTAssertEqual(EnglishRoleplayTurn.mergedTranscript([pending], [ended]).first?.awaitingTutorReply, false)
+            let replacement = try reopened.beginTurnBasedReply(sessionID: id, text: "new text")
+            XCTAssertNotEqual(replacement.id, pending.id)
+        }
+    }
+
     func testPendingTutorRepliesSurviveExitAndRetryExactlyOnce() throws {
         let url = try TestStoreDirectory.make().appendingPathComponent("practice.json")
         let original = CoachRuntime(fileURL: url)

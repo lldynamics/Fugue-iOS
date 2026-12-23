@@ -473,6 +473,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
 
     func testCommandPaletteSearchesQuickActionsFriendsAndSettings() {
         launch(["-ui-test-personas", "-iosbox.pref.simpleDailyMode", "NO"])
+        terminatePadAppBeforeRestoringOrientation(app)
         XCTAssertTrue(input.waitForExistence(timeout: 6))
 
         app.buttons["workspace.commandPalette"].tap()
@@ -486,7 +487,7 @@ final class PadWorkspaceLayoutTests: XCTestCase {
 
         // Quick actions remain searchable when filtering
         query.tap()
-        query.typeText("检视器")
+        app.typePinyinFixture(["检视器"], into: query)
         XCTAssertTrue(app.staticTexts["快捷操作"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "会话检视器")).firstMatch.waitForExistence(timeout: 5),
@@ -494,18 +495,18 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         )
 
         // Search friend persona
-        app.buttons["清除搜索"].tap()
-        query.typeText("林舟")
+        app.tapAfterTyping(app.buttons["清除搜索"])
+        app.typePinyinFixture(["林舟"], into: query)
         XCTAssertTrue(app.staticTexts["好友"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["林舟"].waitForExistence(timeout: 5), app.debugDescription)
 
         // Search settings shortcut and deep-link directly to WebDAV settings
-        app.buttons["清除搜索"].tap()
-        query.typeText("WebDAV")
+        app.tapAfterTyping(app.buttons["清除搜索"])
+        app.typeSettingsSearch("WebDAV", into: query)
         let webDAVJump = app.buttons["WebDAV 加密云同步"]
         XCTAssertTrue(webDAVJump.waitForExistence(timeout: 5), app.debugDescription)
         waitForSettledKeyboard(in: app, nextTo: webDAVJump)
-        webDAVJump.tap()
+        app.tapAfterTyping(webDAVJump)
         XCTAssertTrue(query.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.navigationBars["WebDAV 加密云同步"].waitForExistence(timeout: 6), app.debugDescription)
     }

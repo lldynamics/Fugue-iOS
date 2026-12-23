@@ -33,9 +33,7 @@ enum ToolCallPayloadSanitizer {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let redacted = redactPlainText(trimmed)
-        let bounded = truncateUTF8(redacted, maxBytes: maxErrorDetailBytes)
-        return bounded.text
+        return sanitizePayload(trimmed, maxBytes: maxErrorDetailBytes).text
     }
 
     static func sanitizePayload(_ raw: String, maxBytes: Int) -> (text: String, truncated: Bool) {
@@ -56,6 +54,9 @@ enum ToolCallPayloadSanitizer {
             } else {
                 processed = redactPlainText(trimmed)
             }
+        } else if trimmed.hasPrefix("{") || trimmed.hasPrefix("[\"") || trimmed.hasPrefix("[{") {
+            // Older summaries can stop inside a quoted credential. Never persist the unparsed fragment.
+            return ("[REDACTED]", true)
         } else {
             processed = redactPlainText(trimmed)
         }
@@ -68,7 +69,7 @@ enum ToolCallPayloadSanitizer {
         guard !lower.isEmpty else { return false }
         if sensitiveExactKeys.contains(lower) { return true }
         let compact = lower.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
-        if sensitiveExactKeys.contains(compact) { return true }
+        if sensitiveExactKeys.contains(compact) || compact.hasSuffix("apikey") { return true }
         let parts = lower.split { ch in
             ch == "_" || ch == "-" || ch == "." || ch == " "
         }.map(String.init)
@@ -207,10 +208,10 @@ extension ToolCallRecord {
             copy.round = max(1, round)
         }
         if !copy.argumentsSummary.isEmpty {
-            copy.argumentsSummary = ToolCallPayloadSanitizer.sanitizeError(copy.argumentsSummary) ?? ""
+            copy.argumentsSummary = ToolCallPayloadSanitizer.sanitizePayload(copy.argumentsSummary, maxBytes: ToolCallPayloadSanitizer.maxErrorDetailBytes).text
         }
         if !copy.resultSummary.isEmpty {
-            copy.resultSummary = ToolCallPayloadSanitizer.sanitizeError(copy.resultSummary) ?? ""
+            copy.resultSummary = ToolCallPayloadSanitizer.sanitizePayload(copy.resultSummary, maxBytes: ToolCallPayloadSanitizer.maxErrorDetailBytes).text
         }
         if let args = copy.argumentsPreview {
             let clean = ToolCallPayloadSanitizer.sanitizeArguments(args)

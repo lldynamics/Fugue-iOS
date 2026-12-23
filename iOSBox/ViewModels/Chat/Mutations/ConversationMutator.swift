@@ -383,36 +383,6 @@ final class ConversationMutator {
         ))
     }
 
-    func appendHostGroupActionMessage(
-        _ content: String,
-        previousOptions: AssistanceMetadata,
-        in conversation: Conversation,
-        context: ModelContext
-    ) -> Bool {
-        do { if context.hasChanges { try context.save() } }
-        catch { return false }
-        var inheritedMeta = AssistanceMetadata()
-        inheritedMeta.selectedMemoryIDs = previousOptions.selectedMemoryIDs
-        inheritedMeta.omittedMemory = previousOptions.omittedMemory
-        inheritedMeta.omittedKnowledge = previousOptions.omittedKnowledge
-        let tree = nextTreeParent(in: conversation)
-        let msg = ChatMessage(role: .user, content: content, sortIndex: conversation.nextMessageSortIndex())
-        if inheritedMeta.hasPersistedContent {
-            msg.assistanceMetadata = inheritedMeta
-        }
-        let previousLeaf = conversation.activeLeafMessageID
-        let previousUpdatedAt = conversation.updatedAt
-        attachMessage(msg, to: conversation, parentID: tree.parentID, updateActiveLeaf: tree.usesTree, context: context)
-        conversation.updatedAt = Date()
-        let hasOtherActive = sessionStore.activeConversationIDs.contains { $0 != conversation.id }
-        return saveNewTurn(in: context, revert: hasOtherActive ? {
-            conversation.messages.removeAll { $0.id == msg.id }
-            context.delete(msg)
-            conversation.activeLeafMessageID = previousLeaf
-            conversation.updatedAt = previousUpdatedAt
-        } : nil)
-    }
-
     private func nextTreeParent(in conversation: Conversation) -> (usesTree: Bool, parentID: UUID?) {
         let usesTree = ConversationTree.usesTree(conversation)
         let parentID = usesTree
@@ -466,26 +436,6 @@ final class ConversationMutator {
             searchIndexer.markConversationDirty(convID, in: context.container)
         }
         return true
-    }
-
-    func cleanupInterruptedGroupTail(in conversation: Conversation, context: ModelContext) {
-        guard PersistenceController.canCommitUserData(in: context) else { return }
-        let active = ConversationTree.activeMessages(in: conversation)
-        guard let last = active.last, last.role == .assistant, !last.isStreaming else { return }
-        if last.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && last.reasoningContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && last.attachments.isEmpty {
-            ConversationTree.detachBeforeDeleting(last, in: conversation)
-            conversation.messages.removeAll { $0.id == last.id }
-            context.delete(last)
-        } else if last.errorMessage == String(localized: "已停止生成") {
-            last.errorMessage = nil
-        }
-        do {
-            try context.save()
-        } catch {
-            FugueLog.persistence.error("Failed to save post-stop message cleanup (code \((error as NSError).code))")
-        }
     }
 
     func invalidateStaleRollingSummaryIfNeeded(

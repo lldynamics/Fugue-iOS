@@ -2,26 +2,69 @@ import SwiftData
 import SwiftUI
 import UserNotifications
 
+/// Count cards, not attempts. A missed English card remains due until it is recalled.
+struct ReviewDaySummary: Equatable {
+    var remaining = 0
+    var completed = 0
+    var next: Date?
+
+    init(reviews: [StudyReview], english: [CoachReviewCard], now: Date, calendar: Calendar) {
+        func include(_ due: Date, last: Date?) {
+            if due <= now {
+                remaining += 1
+            } else {
+                if let last, last <= now, calendar.isDate(last, inSameDayAs: now) { completed += 1 }
+                next = min(next ?? due, due)
+            }
+        }
+        for item in reviews {
+            guard let attempt = item.attempts.last else { continue }
+            include(item.due, last: Date(timeIntervalSince1970: attempt.recordedAt))
+        }
+        var seen = Set<String>()
+        for card in english where card.due != nil {
+            guard let due = card.due, seen.insert(card.dedupeKey).inserted else { continue }
+            include(due, last: card.successes > 0 ? card.updatedAt : nil)
+        }
+    }
+}
+
 struct DailyReview: View {
     @Query(filter: #Predicate<Conversation> { $0.modeRaw == "study" }) private var chats: [Conversation]
     @State private var coach = CoachRuntime.shared
     @State private var mode = 0
     @State private var reminder = Date()
     @State private var notice: String?
+    @Environment(\.calendar) private var calendar
+    @State private var now = Date.now
     private let reminderID = "fugue.daily.review"
+
+    init(showReport: Bool = false) {
+        _mode = State(initialValue: showReport ? 2 : 0)
+    }
 
     var body: some View {
         let active = chats.filter { !$0.isDeleted && $0.assistanceSettings.studyCheckpoint?.activity == .active }
+        let reviews = active.flatMap { $0.assistanceSettings.studyCheckpoint?.orderedReviews ?? [] }
+        let english = AppPreferences.shared.showsEnglishCoach ? coach.reviewCards : []
+        let day = ReviewDaySummary(reviews: reviews, english: english, now: now, calendar: calendar)
         List {
             Picker("练习与复习", selection: $mode) {
                 Text("今天复习").tag(0)
                 Text("错题本").tag(1)
                 Text("学习周报").tag(2)
             }.pickerStyle(.segmented)
+            if mode == 0 {
+                daySummary(day)
+            } else if mode == 1 && !reviews.contains(where: { $0.count(.missed) > 0 }) {
+                ContentUnavailableView("还没有错题", systemImage: "checkmark.circle")
+            } else if mode == 2 && active.isEmpty {
+                ContentUnavailableView("还没有进行中的学习目标", systemImage: "graduationcap")
+            }
             ForEach(active) { chat in
                 if let plan = chat.assistanceSettings.studyCheckpoint {
                     let cards = plan.orderedReviews.filter { entry in
-                        mode == 0 ? entry.due <= .now : entry.count(.missed) > 0
+                        mode == 0 ? entry.due <= now : entry.count(.missed) > 0
                     }
                     if mode == 2 {
                         weeklyReport(plan)
@@ -36,7 +79,7 @@ struct DailyReview: View {
                 }
             }
             if mode == 0 && AppPreferences.shared.showsEnglishCoach {
-                let due = coach.dueReviewCards(limit: 100)
+                let due = coach.dueReviewCards(limit: 100, now: now)
                 if !due.isEmpty {
                     Section("今日英语") {
                         ForEach(due) { card in
@@ -44,8 +87,8 @@ struct DailyReview: View {
                                 Text(verbatim: card.expression)
                                 Text(verbatim: card.note)
                                 HStack {
-                                    Button("独立完成") { coach.rateReviewCard(cardID: card.id, recalled: true) }
-                                    Button("答错了，明天再练") { coach.rateReviewCard(cardID: card.id, recalled: false) }
+                                    Button("独立完成") { coach.rateReviewCard(cardID: card.id, recalled: true); now = .now }
+                                    Button("再练一次") { coach.rateReviewCard(cardID: card.id, recalled: false); now = .now }
                                 }.buttonStyle(.borderless)
                             } label: { Text(verbatim: card.quote.isEmpty ? card.expression : card.quote) }
                         }
@@ -62,6 +105,10 @@ struct DailyReview: View {
                 if let notice { Text(notice).font(.footnote) }
             }
         }.navigationTitle("今日复习与错题本")
+        .onAppear { now = .now }
+        .onReceive(NotificationCenter.default.workspaceDateChanges) { _ in now = .now }
+        .onChange(of: reviews) { now = .now }
+        .onChange(of: english) { now = .now }
         .task {
             let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
             if let request = pending.first(where: { $0.identifier == reminderID }),
@@ -71,6 +118,33 @@ struct DailyReview: View {
                 notice = String(localized: "每天提醒") + " · " + date.formatted(date: .omitted, time: .shortened)
             }
         }
+    }
+
+    private func daySummary(_ day: ReviewDaySummary) -> some View {
+        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+            if day.remaining > 0 {
+                ProgressView(value: Double(day.completed), total: Double(day.completed + day.remaining)) {
+                    Text("今天已完成 \(day.completed) 题，还剩 \(day.remaining) 题")
+                }
+            } else {
+                if day.completed > 0 {
+                    Label("今日复习已完成，共 \(day.completed) 题", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(DS.StatusText.success)
+                } else {
+                    Label("今天没有待复习的题目", systemImage: "calendar.badge.checkmark")
+                }
+                if let next = day.next {
+                    LabeledContent("下次复习") { Text(next, style: .date) }
+                        .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                } else {
+                    Text("在学习目标中完成练习，或将英语句子加入复习。")
+                        .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                }
+            }
+        }
+        .padding(.vertical, DS.Spacing.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("study.today.summary")
     }
 
     private func weeklyReport(_ plan: StudyCheckpoint) -> some View {

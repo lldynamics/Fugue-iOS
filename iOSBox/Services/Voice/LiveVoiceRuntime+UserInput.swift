@@ -61,7 +61,7 @@ extension LiveVoiceRuntime {
             try transcript.rememberItem(key)
             if state.usesTapTurns { turns.expectReply(state: state) }
             turns.learnerTurnEndedAt = DispatchTime.now().uptimeNanoseconds
-            try await transport.sendValidatedFrames(adapter.textInputFrames(text), to: socket, shouldContinue: current)
+            try await transport.sendValidatedFrames(adapter.textInputFrames(text, manual: state.usesTapTurns), to: socket, shouldContinue: current)
             guard current() else { return false }
             try transcript.transcribe(item: key, role: .user, text: text, replaceIfExisting: false, final: true)
             try checkpoint?(transcript.lines)

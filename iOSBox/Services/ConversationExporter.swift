@@ -256,8 +256,9 @@ enum ConversationExporter {
     }
 
     @MainActor
-    static func renderShareImage(for conversation: Conversation, colorScheme: ColorScheme = .light, selectedIDs: Set<UUID>? = nil) -> UIImage? {
-        let content = shareCardContent(for: conversation, selectedIDs: selectedIDs)
+    static func renderShareImage(for conversation: Conversation, colorScheme: ColorScheme = .light, selectedIDs: Set<UUID>? = nil,
+                                 prepared: ShareCardContent? = nil) -> UIImage? {
+        let content = prepared ?? shareCardContent(for: conversation, selectedIDs: selectedIDs)
         guard !content.entries.isEmpty else { return nil }
 
         let card = ShareConversationCardView(

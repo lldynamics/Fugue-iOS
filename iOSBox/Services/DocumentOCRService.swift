@@ -60,10 +60,6 @@ enum DocumentOCRService {
         return text
     }
 
-    static func recognizeText(in image: UIImage) -> String {
-        normalizedCGImage(from: image).map(recognizeText(in:)) ?? ""
-    }
-
     private static func recognizeText(in cgImage: CGImage) -> String {
         autoreleasepool {
             let request = VNRecognizeTextRequest()
@@ -94,15 +90,6 @@ enum DocumentOCRService {
         try Task.checkCancellation()
         return observations.compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func recognizeText(from images: [UIImage]) async -> String {
-        var pages: [String] = []
-        for image in images {
-            guard !Task.isCancelled else { return "" }
-            if let pixels = normalizedCGImage(from: image), let text = try? await recognizePageImage(pixels) { pages.append(text) }
-        }
-        return DocumentOCRFormatter.combinePages(pages)
     }
 
     static func makeOCRDocumentAttachment(

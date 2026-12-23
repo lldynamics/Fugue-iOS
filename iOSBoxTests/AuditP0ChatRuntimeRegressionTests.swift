@@ -28,23 +28,6 @@ private final class AuditRequestRecorder: @unchecked Sendable {
     }
 }
 
-private final class AuditSignalFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var signaled = false
-
-    func signal() {
-        lock.lock()
-        defer { lock.unlock() }
-        signaled = true
-    }
-
-    var isSignaled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return signaled
-    }
-}
-
 private final class AuditTurnCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

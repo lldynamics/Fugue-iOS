@@ -89,7 +89,7 @@ actor KnowledgeRuntime {
     ) -> [KnowledgeDocumentSnapshot] {
         guard !volumeIDs.isEmpty else { return [] }
         let uniqueIDs = Array(NSOrderedSet(array: volumeIDs)) as? [UUID] ?? volumeIDs
-        let limitedIDs = Array(uniqueIDs.prefix(12))
+        let limitedIDs = Array(uniqueIDs.prefix(PresetKnowledgeStore.maximumBoundVolumes))
         let descriptor = FetchDescriptor<BookVolume>(predicate: #Predicate { limitedIDs.contains($0.id) })
         let volumes = (try? context.fetch(descriptor)) ?? []
         let byID = Dictionary(uniqueKeysWithValues: volumes.map { ($0.id, $0) })
@@ -218,7 +218,9 @@ actor KnowledgeRuntime {
         }
 
         // 3. Channel A: Persisted SQLite FTS5 BM25 lexical retrieval (strict AND + relaxed OR fallback).
-        let lexicalIDs = await fetchLexicalCandidateIDs(
+        let lexicalIDs = hydrated.requiresMemorySearch
+            ? Self.inMemoryLexicalCandidateIDs(allChunks: allChunks, searchText: searchText, limit: 60)
+            : await fetchLexicalCandidateIDs(
             activeVolumeIDs: hydrated.activeVolumeIDs,
             allChunks: allChunks,
             searchText: searchText,
@@ -305,6 +307,7 @@ actor KnowledgeRuntime {
         var allChunks: [KnowledgeChunk] = []
         var missingIDs: [UUID] = []
         var activeVolumeIDs: [UUID] = []
+        var requiresMemorySearch = false
     }
 
     private func resolveChunks(
@@ -343,8 +346,13 @@ actor KnowledgeRuntime {
                     }
                 } else {
                     let built = try await ensurePersistedChunks(for: doc, epoch: startEpoch)
-                    cache.store(built, for: doc.id, ifCurrent: startEpoch)
-                    chunks = built
+                    if built.persisted {
+                        cache.store(built.chunks, for: doc.id, ifCurrent: startEpoch)
+                    } else {
+                        // Do not advertise a cache hit. The next snapshot must retry indexing this document.
+                        resolved.requiresMemorySearch = true
+                    }
+                    chunks = built.chunks
                 }
             } catch {
                 guard requireAllVolumes, !Task.isCancelled else { throw error }
@@ -459,28 +467,29 @@ actor KnowledgeRuntime {
         }
     }
 
-    private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot, epoch: KnowledgeChunkCache.EpochToken) async throws -> [KnowledgeChunk] {
+    private func ensurePersistedChunks(for doc: KnowledgeDocumentSnapshot, epoch: KnowledgeChunkCache.EpochToken) async throws -> (chunks: [KnowledgeChunk], persisted: Bool) {
         let contentHash = KnowledgeChunker.contentHash(for: doc)
         if (try? await storage.isRAGVolumeUpToDate(volumeID: doc.id, contentHash: contentHash)) == true,
            let stored = try? await storage.fetchRAGChunkMetadata(volumeIDs: [doc.id]), !stored.isEmpty {
             if let manifest = doc.manifest, !manifest.isEmpty {
                 let chunks = try restoreIndexedChunks(stored, manifest: manifest)
                 cache.setManifest(manifest, for: doc.id, ifCurrent: epoch)
-                return chunks
+                return (chunks, true)
             }
             let chapters = try loadChapters(for: doc, epoch: epoch)
-            return KnowledgeChunker.restoreChunks(from: stored, chapterCount: chapters.count) { chapters[$0].text }
+            return (KnowledgeChunker.restoreChunks(from: stored, chapterCount: chapters.count) { chapters[$0].text }, true)
         }
 
         let chapters = try loadChapters(for: doc, epoch: epoch)
         let built = KnowledgeChunker.buildChunks(volumeID: doc.id, documentTitle: doc.title, chapters: chapters)
         let toStore = KnowledgeChunker.toStoredChunks(built)
-        try? await storage.storeRAGVolume(
-            volumeID: doc.id,
-            title: doc.title,
-            contentHash: contentHash,
-            chunks: toStore
-        )
-        return built
+        do {
+            try await storage.storeRAGVolume(volumeID: doc.id, title: doc.title, contentHash: contentHash, chunks: toStore)
+            return (built, true)
+        } catch {
+            try Task.checkCancellation()
+            FugueLog.persistence.error("RAG indexing failed, using in-memory search (code \((error as NSError).code))")
+            return (built, false)
+        }
     }
 }

@@ -281,7 +281,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["录音与音频转会议纪要"].waitForExistence(timeout: 8))
     }
 
-    private func pressReadingParagraph(_ paragraph: XCUIElement, in app: XCUIApplication) {
+    private func waitForReadingParagraph(_ paragraph: XCUIElement) {
         // The reader can finish restoring its scroll position after the paragraph first appears.
         var previous: CGRect?
         let settled = NSPredicate { _, _ in
@@ -294,13 +294,98 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             return !frame.isEmpty && frame == previous
         }
         wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 8)
+    }
+
+    private func pressReadingParagraph(_ paragraph: XCUIElement, in app: XCUIApplication) {
+        waitForReadingParagraph(paragraph)
         let frame = paragraph.frame
         let window = app.frame
-        let point = CGPoint(x: frame.minX + frame.width * 0.13, y: frame.midY)
+        let fraction: CGFloat = 0.13
+        let point = CGPoint(x: frame.minX + frame.width * fraction, y: frame.midY)
         XCTAssertTrue(window.contains(point))
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x - window.minX, dy: point.y - window.minY))
-            .press(forDuration: 1.0)
+        app.pressForContextMenu(paragraph, horizontalFraction: fraction) {
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: point.x - window.minX, dy: point.y - window.minY))
+                .press(forDuration: 1.0)
+        }
+    }
+
+    func testPadDraggingParagraphWithShortPressKeepsCitation() throws {
+        try checkParagraphDrop(hold: 0.36)
+    }
+
+    func testPadDraggingParagraphAfterLongPressKeepsCitation() throws {
+        try checkParagraphDrop(hold: 0.8)
+    }
+
+    private func openPadReadingParagraph() throws -> (XCUIApplication, XCUIElement) {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(padOrientation: .portrait)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch.tap()
+        if app.buttons["reading.open"].exists { app.buttons["reading.open"].tap() }
+        let paragraph = app.staticTexts["reading.paragraph.0"]
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
+        XCTAssertEqual(paragraph.label, "山路从村口开始。")
+        return (app, paragraph)
+    }
+
+    private func checkParagraphDrop(hold: TimeInterval) throws {
+        let (app, paragraph) = try openPadReadingParagraph()
+        let input = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
+        let quote = app.staticTexts["chatComposer.quote"]
+        let send = app.buttons["chatComposer.send"]
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        XCTAssertTrue(input.isHittable)
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertFalse(quote.exists)
+        waitForReadingParagraph(paragraph)
+
+        // Drop into the composer padding so the text field cannot accept a plain-text copy.
+        let from = paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.5))
+        let top = (input.frame.minY + send.frame.minY) / 2
+        let to = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: input.frame.midX - app.frame.minX, dy: top - app.frame.minY))
+        from.press(forDuration: hold, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.65)
+        XCTAssertTrue(quote.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(quote.label.hasPrefix("山路从村口开始。") && quote.label.contains("山路手记") &&
+                      quote.label.contains("启程"), quote.label)
+        XCTAssertFalse(app.buttons["摘录与批注"].exists)
+        XCTAssertFalse(app.textViews["reading.noteText"].exists)
+        capture("reading-quote-drop-\(hold)")
+    }
+
+    func testPadParagraphMenuDestinations() throws {
+        let (app, paragraph) = try openPadReadingParagraph()
+        func choose(_ title: String) {
+            pressReadingParagraph(paragraph, in: app)
+            let item = app.buttons[title]
+            XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+            app.tapContextMenuItem(item)
+        }
+
+        choose("深度阅读")
+        let deepReading = app.navigationBars["深度阅读"]
+        XCTAssertTrue(deepReading.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["reading.prepareDraft"].wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.staticTexts["山路从村口开始。"].exists)
+        deepReading.buttons["取消"].tap()
+        XCTAssertTrue(deepReading.waitForNonExistence(timeout: 5))
+
+        choose("用这段练习")
+        let practice = app.navigationBars["用这段练习"]
+        XCTAssertTrue(practice.waitForExistence(timeout: 6))
+        let material = app.descendants(matching: .any).matching(identifier: "study.material.text").firstMatch
+        XCTAssertEqual(material.value as? String, "山路从村口开始。")
+        XCTAssertTrue(app.staticTexts["《山路手记》 · 启程"].exists)
+        practice.buttons["完成"].tap()
+        XCTAssertTrue(practice.waitForNonExistence(timeout: 5))
+
+        let quote = app.staticTexts["chatComposer.quote"]
+        XCTAssertFalse(quote.exists)
+        choose("引用这段")
+        XCTAssertTrue(quote.waitForExistence(timeout: 6))
+        XCTAssertTrue(quote.label.hasPrefix("山路从村口开始。") && quote.label.contains("山路手记") &&
+                      quote.label.contains("启程"), quote.label)
     }
 
     func testSaveParagraphNoteAndReturnToItsOriginalPassage() throws {
@@ -318,11 +403,11 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         pressReadingParagraph(paragraph, in: app)
         let savePassage = app.buttons["摘录与批注"]
         XCTAssertTrue(savePassage.waitForExistence(timeout: 5), app.debugDescription)
-        savePassage.tap()
+        app.tapContextMenuItem(savePassage)
         let note = app.descendants(matching: .any).matching(identifier: "reading.noteText").firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 6))
         note.tap()
-        note.typeText("A walking route")
+        app.typePinyinFixture(["A", " walking", " route"], into: note)
         let editor = app.navigationBars["摘录与批注"]
         let save = editor.buttons["保存"]
         waitForSettledKeyboard(in: app, nextTo: save)
@@ -341,7 +426,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(highlight.label.contains("山路从村口开始。"))
 
         pressReadingParagraph(highlight, in: app)
-        app.buttons["选择文本"].tap()
+        app.tapContextMenuItem(app.buttons["选择文本"])
         let selectedText = app.textViews["reading.selectText"]
         XCTAssertTrue(selectedText.waitForExistence(timeout: 6), app.debugDescription)
         let saveSelection = app.buttons["reading.saveSelection"]
@@ -1191,6 +1276,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(followUp.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.buttons["reply.regenerate"].exists)
         app.buttons["reply.more"].tap()
+        app.buttons["reply.manage"].tap()
         let regenerate = app.buttons["重答"]
         XCTAssertTrue(regenerate.waitForExistence(timeout: 4), app.debugDescription)
         regenerate.tap()
@@ -1257,15 +1343,40 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 6))
         XCTAssertEqual(more.label, "更多消息操作")
         for title in ["收藏消息", "取消收藏"] {
+            XCTAssertEqual(app.buttons["reply.bookmark"].label, title)
             more.tap()
-            let bookmark = app.buttons[title]
+            app.buttons["reply.organize"].tap()
+            let bookmark = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", title, "reply.bookmark")).firstMatch
             XCTAssertTrue(bookmark.waitForExistence(timeout: 5))
             if title == "取消收藏" { capture("Reply actions after bookmarking") }
             bookmark.tap()
             XCTAssertTrue(bookmark.waitForNonExistence(timeout: 5))
         }
         more.tap()
-        XCTAssertTrue(app.buttons["收藏消息"].waitForExistence(timeout: 5))
+        app.buttons["reply.organize"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "收藏消息", "reply.bookmark")).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testReplyTranslationOpensEditableTextAndWaitsForUserAction() {
+        let app = launch(personas: true)
+        openReadingConversation(in: app)
+        let more = app.buttons["reply.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 6))
+        more.tap()
+        app.buttons["reply.process"].tap()
+        for title in ["摘要", "改写", "翻译", "提取标签"] {
+            XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 5), title)
+        }
+        app.buttons["翻译"].tap()
+        let input = app.descendants(matching: .any)["modelWorkshop.input"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 6), app.debugDescription)
+        let text = input.value as? String ?? ""
+        XCTAssertTrue(text.contains("倒伏的草"))
+        XCTAssertFalse(text.contains("作者怎样写出雨后的变化"))
+        XCTAssertEqual(app.buttons["modelWorkshop.run"].label, "打开系统翻译")
+        XCTAssertFalse(app.textViews["modelWorkshop.revisionResult"].exists)
+        app.navigationBars["翻译"].buttons["关闭"].tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
     }
 
     func testReplyDetailsAndPDFLiveInMoreMenu() throws {
@@ -1273,10 +1384,28 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let more = app.buttons["reply.more"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["reply.details"].exists)
-        XCTAssertFalse(app.buttons["reply.bookmark"].exists)
+        let bookmark = app.buttons["reply.bookmark"]
+        XCTAssertTrue(bookmark.isHittable)
+        XCTAssertEqual(bookmark.label, "收藏消息")
+        bookmark.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "取消收藏", timeout: 4))
+        bookmark.tap()
+        XCTAssertTrue(bookmark.wait(for: \.label, toEqual: "收藏消息", timeout: 4))
         more.tap()
+        for id in ["reply.process", "reply.organize", "reply.manage", "reply.share"] {
+            XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 5), id)
+        }
+        capture("Reply menu groups")
+        app.buttons["reply.share"].tap()
         XCTAssertTrue(app.buttons["导出 PDF 文档"].exists)
         XCTAssertFalse(app.buttons["导出分享长图"].exists)
+        app.buttons["预览分享图片"].tap()
+        XCTAssertTrue(app.images["reply.image.preview"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["reply.image.share"].isEnabled)
+        capture("Reply image preview")
+        app.navigationBars["预览分享图片"].buttons["关闭"].tap()
+        more.tap()
+        app.buttons["reply.manage"].tap()
         app.buttons["回复详情"].tap()
         let model = app.descendants(matching: .any)["reply.details.model"]
         XCTAssertTrue(model.waitForExistence(timeout: 5), app.debugDescription)
@@ -1299,6 +1428,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
     func testPhoneCanQuoteSelectionFromFullReplySheet() throws {
         let app = try openPhoneReply()
         app.buttons["reply.more"].tap()
+        app.buttons["reply.process"].tap()
         app.buttons["选择文本"].tap()
         let quoteSelection = app.buttons["reply.quoteSelection"]
         XCTAssertTrue(quoteSelection.waitForExistence(timeout: 5), app.debugDescription)
@@ -1322,8 +1452,13 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         // The composer can select a model for a new turn, never to rewrite an archived candidate.
         XCTAssertTrue(app.buttons["chatComposer.model"].isHittable)
         XCTAssertFalse(app.buttons["reply.regenerate"].exists)
+        XCTAssertTrue(app.buttons["reply.bookmark"].firstMatch.isHittable)
         more.tap()
-        XCTAssertTrue(app.buttons["收藏消息"].waitForExistence(timeout: 6), app.debugDescription)
+        app.buttons["reply.organize"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "收藏消息", "reply.bookmark")).firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.15)).tap()
+        more.tap()
+        app.buttons["reply.manage"].tap()
         XCTAssertTrue(app.buttons["回复详情"].exists)
         XCTAssertFalse(app.buttons["reply.regenerate"].exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "重答")).firstMatch.exists)
@@ -1367,7 +1502,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertLessThanOrEqual(more.frame.maxY, composerTop.frame.minY, app.debugDescription)
-        for id in ["reply.copy", "reply.followUp", "reply.more"] {
+        for id in ["reply.copy", "reply.followUp", "reply.bookmark", "reply.more"] {
             let item = app.buttons[id]
             XCTAssertTrue(item.isHittable, id)
             XCTAssertGreaterThanOrEqual(item.frame.width, 44, id)
@@ -1376,9 +1511,16 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["朗读回复"].exists)
         capture("Reply actions with large text")
         more.tap()
-        for title in ["朗读回复", "选择文本", "复制 Markdown 原文"] {
+        app.buttons["reply.process"].tap()
+        for title in ["朗读回复", "选择文本", "摘要", "改写", "翻译"] {
             XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 4), title)
         }
+        app.buttons["选择文本"].tap()
+        XCTAssertTrue(app.textViews["reply.selectText"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["完成"].firstMatch.tap()
+        more.tap()
+        app.buttons["reply.share"].tap()
+        XCTAssertTrue(app.buttons["复制 Markdown 原文"].waitForExistence(timeout: 4))
     }
 
     func testLargeTextKeepsConversationTitlesSeparateFromBadges() {
@@ -1560,10 +1702,10 @@ final class ReadingAndBallotFlowTests: XCTestCase {
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch
         XCTAssertTrue(chat.waitForExistence(timeout: 8), app.debugDescription)
         func requestDeletion() {
-            chat.press(forDuration: 1)
+            app.pressForContextMenu(chat) { chat.press(forDuration: 1) }
             let delete = app.buttons["删除"].firstMatch
             XCTAssertTrue(delete.waitForExistence(timeout: 5))
-            delete.tap()
+            app.tapContextMenuItem(delete)
         }
         requestDeletion()
         let confirmation = app.alerts["删除这段对话？"]
@@ -1613,6 +1755,7 @@ final class ReadingAndBallotFlowTests: XCTestCase {
 
     func testCitationOpensOriginalAndQuotesIntoSameChat() {
         let app = launch()
+        terminatePadAppBeforeRestoringOrientation(app)
         let chat = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "山路手记")).firstMatch
         if UIDevice.current.userInterfaceIdiom == .pad {
             let history = app.collectionViews["chat.history.list"]

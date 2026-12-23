@@ -77,6 +77,7 @@ extension Archive {
                               size: (uncompressed: UInt64, compressed: UInt64), checksum: CRC32,
                               modificationDateTime: (UInt16, UInt16)) throws -> LocalFileHeader {
         // We always set Bit 11 in generalPurposeBitFlag, which indicates an UTF-8 encoded path.
+        guard let nameLength = UInt16(exactly: path.utf8.count) else { throw ArchiveError.invalidEntryPath }
         let fileNameData = Data(path.utf8)
         var uncompressedSizeOfLFH = UInt32(0)
         var compressedSizeOfLFH = UInt32(0)
@@ -106,7 +107,7 @@ extension Archive {
                                               lastModFileDate: modificationDateTime.0, crc32: checksum,
                                               compressedSize: compressedSizeOfLFH,
                                               uncompressedSize: uncompressedSizeOfLFH,
-                                              fileNameLength: UInt16(fileNameData.count),
+                                              fileNameLength: nameLength,
                                               extraFieldLength: extraFieldLength, fileNameData: fileNameData,
                                               extraFieldData: zip64ExtendedInformation?.data ?? Data())
         _ = try Data.write(chunk: localFileHeader.data, to: self.archiveFile)
@@ -162,10 +163,9 @@ extension Archive {
         let sizeOfCD = self.sizeOfCentralDirectory
         let numberOfTotalEntries = self.totalNumberOfEntriesInCentralDirectory
         let countChange = operation.rawValue
-        var dataLength = centralDirectoryStructure.extraFieldLength
-        dataLength += centralDirectoryStructure.fileNameLength
-        dataLength += centralDirectoryStructure.fileCommentLength
-        let cdDataLengthChange = countChange * (Int(dataLength) + CentralDirectoryStructure.size)
+        let dataLength = Int(centralDirectoryStructure.extraFieldLength)
+            + Int(centralDirectoryStructure.fileNameLength) + Int(centralDirectoryStructure.fileCommentLength)
+        let cdDataLengthChange = countChange * (dataLength + CentralDirectoryStructure.size)
         let (updatedSizeOfCD, updatedNumberOfEntries): (UInt64, UInt64) = try {
             switch operation {
             case .add:
@@ -177,6 +177,8 @@ extension Archive {
                 }
                 return (sizeOfCD + UInt64(cdDataLengthChange), numberOfTotalEntries + UInt64(countChange))
             case .remove:
+                guard sizeOfCD >= UInt64(-cdDataLengthChange) else { throw ArchiveError.invalidCentralDirectorySize }
+                guard numberOfTotalEntries > 0 else { throw ArchiveError.invalidCentralDirectoryEntryCount }
                 return (sizeOfCD - UInt64(-cdDataLengthChange), numberOfTotalEntries - UInt64(-countChange))
             }
         }()

@@ -119,26 +119,25 @@ enum BackupPostCommitSidecarApplier {
             }
         }
         for bookID in sidecars.deletedBookIDs {
+            try? knowledgeStore.removeVolume(bookID)
+            guard isPersistent else { continue }
             BackgroundPDFOCRQueue.shared.cancel(bookID: bookID, in: context.container)
             BookPDFSourceStore.shared.remove(volumeID: bookID)
-            try? knowledgeStore.removeVolume(bookID)
-            Task { await KnowledgeRuntime.shared.invalidateBook(bookID, removeFromPersistentIndex: isPersistent) }
+            Task { await KnowledgeRuntime.shared.invalidateBook(bookID, removeFromPersistentIndex: true) }
         }
         for id in sidecars.clearedHistoryIDs where isPersistent {
             RollingContextSummaryStore.shared.remove(for: id)
             SpotlightIndexService.shared.removeConversation(id: id)
             LiveActivityCoordinator.shared.dismissForDeletion(id)
         }
-        for convID in sidecars.deletedConversationIDs {
+        for convID in sidecars.deletedConversationIDs where isPersistent {
             try? ChatDraftStore.shared.remove(convID)
             SpotlightIndexService.shared.removeConversation(id: convID)
-            if isPersistent {
-                LiveActivityCoordinator.shared.dismissForDeletion(convID)
-                RollingContextSummaryStore.shared.remove(for: convID)
-                Task { await SearchIndexRuntime.shared.removeConversation(convID) }
-            }
+            LiveActivityCoordinator.shared.dismissForDeletion(convID)
+            RollingContextSummaryStore.shared.remove(for: convID)
+            Task { await SearchIndexRuntime.shared.removeConversation(convID) }
         }
-        for account in sidecars.deletedKeychainAccounts { KeychainService.shared.deleteSecret(account: account) }
+        for account in sidecars.deletedKeychainAccounts where isPersistent { KeychainService.shared.deleteSecret(account: account) }
         if case .full(let archive) = backup {
             if isPersistent {
                 if let incomingEnglish = archive.englishCoach {

@@ -2,8 +2,9 @@ import SwiftUI
 import UIKit
 import FugueCore
 
-private extension ProviderSetupDraft {
-    var selectedTemplate: ProviderTemplate? { ProviderTemplate.setupChoices.first { $0.id == serviceID } }
+extension ProviderSetupDraft {
+    var showsEndpointFirst: Bool { serviceID == "custom_openai" || serviceID == "ollama" }
+    fileprivate var selectedTemplate: ProviderTemplate? { ProviderTemplate.setupChoices.first { $0.id == serviceID } }
 }
 
 struct ProviderSetupPicker: View {
@@ -130,7 +131,7 @@ struct ProviderSetupKeySection: View {
                 }
 
                 if !draft.apiKey.isEmpty {
-                    keyFieldIconButton("xmark.circle.fill", width: 28, foreground: .tertiary, accessibilityLabel: String(localized: "清除 API Key")) {
+                    keyFieldIconButton("xmark.circle.fill", foreground: .secondary, accessibilityLabel: String(localized: "清除 API Key")) {
                         draft.apiKey = ""
                         smartPasteNote = nil
                     }
@@ -150,6 +151,8 @@ struct ProviderSetupKeySection: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.secondary.opacity(0.14), in: Capsule())
+                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -188,9 +191,10 @@ struct ProviderSetupKeySection: View {
         }
     }
 
-    private func keyFieldIconButton(_ systemImage: String, width: CGFloat = DS.TouchTarget.minimum, foreground: HierarchicalShapeStyle, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
+    private func keyFieldIconButton(_ systemImage: String, foreground: HierarchicalShapeStyle, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage).foregroundStyle(foreground).frame(width: width, height: DS.TouchTarget.minimum).contentShape(Rectangle())
+            Image(systemName: systemImage).foregroundStyle(foreground)
+                .frame(width: DS.TouchTarget.minimum + 2, height: DS.TouchTarget.minimum + 2).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)

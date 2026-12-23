@@ -36,10 +36,12 @@ struct PhoneLibraryView: View {
     @State private var selectedHighlight: ReadingAnnotation.Snapshot?
 
     private enum LibrarySheet: String, Identifiable {
-        case search, saved, drafts, references
+        case search, saved, drafts, references, projects, tasks
         var id: Self { self }
     }
-    @State private var showsProjects = false
+    @State private var recentDocument: RecentDocument?
+    @State private var editing: DocumentEditingSession?
+    @State private var documentError: String?
     @State private var showsLearning = false
     @State private var savedDestination: SavedDestination?
     private enum SavedDestination {
@@ -93,6 +95,23 @@ struct PhoneLibraryView: View {
                     shelf.start(book, newDiscussion: false, providers: providers, in: modelContext, navigation: navigation)
                 }
             }
+            if let doc = recentDocument {
+                Button {
+                    do { editing = try doc.open(in: modelContext) }
+                    catch { self.documentError = error.localizedDescription }
+                } label: {
+                    HStack {
+                        Image(systemName: doc.isDraft ? "pencil.line" : "doc.text")
+                        Text(doc.isDraft ? "最近草稿" : "最近文档").foregroundStyle(.secondary)
+                        Text(verbatim: doc.title).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                    }.frame(minHeight: DS.TouchTarget.minimum)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(theme.readableText)
+                .accessibilityIdentifier("library.recentDocument")
+            }
             rowLayout {
                 if let recent = overview.recent {
                     Button {
@@ -120,35 +139,53 @@ struct PhoneLibraryView: View {
     }
 
     private var workAndStudy: some View {
-        VStack(spacing: DS.Spacing.xs) {
-            rowLayout {
-                Button { showsProjects = true } label: {
-                    Label("我的项目", systemImage: "folder")
-                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+        VStack(alignment: .leading, spacing: DS.Spacing.md) {
+            Text("我的工作").font(.headline).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                rowLayout {
+                    Button { librarySheet = .projects } label: {
+                        directoryLabel("我的项目", icon: "folder")
+                    }.accessibilityIdentifier("library.projects")
+                    NavigationLink { WorkDocumentShelf() } label: {
+                        directoryLabel("成果文档", icon: "doc.text")
+                    }.accessibilityIdentifier("library.documents")
                 }
-                .accessibilityIdentifier("library.projects")
-                NavigationLink { WorkDocumentShelf() } label: {
-                    Label("成果文档", systemImage: "doc.text").frame(minHeight: DS.TouchTarget.minimum)
+                Divider()
+                rowLayout {
+                    Button { librarySheet = .tasks } label: {
+                        directoryLabel("项目待办", icon: "checklist")
+                    }.accessibilityIdentifier("library.tasks")
+                    Button { librarySheet = .references } label: {
+                        directoryLabel("引用关系", icon: "point.3.connected.trianglepath.dotted")
+                    }.accessibilityIdentifier("library.references")
                 }
-                .accessibilityIdentifier("library.documents")
-            }
-            Divider()
-            rowLayout {
+            }.dsCard(fill: DS.Surface.card, padding: DS.Spacing.md)
+            Text("我的学习").font(.headline).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: DS.Spacing.xs) {
                 Button { showsLearning = true } label: {
-                    Label("继续学习", systemImage: "graduationcap")
-                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                    directoryLabel("继续学习", icon: "graduationcap")
+                }.accessibilityIdentifier("library.learning")
+                Divider()
+                rowLayout {
+                    NavigationLink { DailyReview() } label: {
+                        directoryLabel("今天复习", icon: "rectangle.stack.badge.play")
+                    }.accessibilityIdentifier("library.review")
+                    NavigationLink { DailyReview(showReport: true) } label: {
+                        directoryLabel("学习周报", icon: "chart.bar")
+                    }.accessibilityIdentifier("library.report")
                 }
-                .accessibilityIdentifier("library.learning")
-                Button { librarySheet = .references } label: {
-                    Label("引用关系", systemImage: "point.3.connected.trianglepath.dotted")
-                        .frame(minHeight: DS.TouchTarget.minimum)
-                }
-                .accessibilityIdentifier("library.references")
-            }
+            }.dsCard(fill: DS.Surface.card, padding: DS.Spacing.md)
         }
-        .font(.subheadline.weight(.semibold))
         .buttonStyle(.plain)
-        .dsCard(fill: DS.Surface.card, padding: DS.Spacing.md)
+    }
+
+    private func directoryLabel(_ title: LocalizedStringKey, icon: String) -> some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: icon).frame(width: 24).foregroundStyle(theme.readableText)
+            Text(title).font(.subheadline.weight(.semibold))
+        }
+        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private var directory: some View {
@@ -224,8 +261,8 @@ struct PhoneLibraryView: View {
         }
         .background(DS.Surface.canvas.ignoresSafeArea())
         .onGeometryChange(for: Bool.self) { $0.size.width >= previewWidth } action: { wide = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
-            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation"], in: modelContext.container) {
+        .onReceive(NotificationCenter.default.modelSaves(in: modelContext.container)) { event in
+            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation"]) {
                 version &+= 1
             }
         }
@@ -294,6 +331,11 @@ struct PhoneLibraryView: View {
                 .accessibilityIdentifier("workspace.settings")
             }
         }
+        .recentDocument(result: $recentDocument)
+        .sheet(item: $editing) { session in WorkDocumentEditor(session: session) }
+        .alert("无法打开资料", isPresented: Binding(get: { documentError != nil }, set: { if !$0 { documentError = nil } })) {
+            Button("好") { documentError = nil }
+        } message: { Text(verbatim: documentError ?? "") }
         .sheet(item: $selectedHighlight) { note in
             NavigationStack {
                 SourceReader(source: note.citation)
@@ -306,15 +348,6 @@ struct PhoneLibraryView: View {
                 showsLearning = false
             })
             .presentationSizing(.page)
-        }
-        .sheet(isPresented: $showsProjects, onDismiss: { shelf.finish(onOpenConversation); openSavedDestination() }) {
-            ProjectWorkspace(openMessage: { route in
-                savedDestination = .message(route)
-                showsProjects = false
-            }) { chat in
-                shelf.createdChat = chat
-                showsProjects = false
-            }
         }
         .sheet(item: $librarySheet, onDismiss: openSavedDestination) { destination in
             libraryDestination(destination)
@@ -330,6 +363,11 @@ struct PhoneLibraryView: View {
             librarySheet = nil
         }
         switch destination {
+        case .projects, .tasks:
+            ProjectWorkspace(tasksOnly: destination == .tasks, openMessage: { route in
+                savedDestination = .message(route)
+                librarySheet = nil
+            }, open: open)
         case .drafts, .references:
             NavigationStack {
                 Group {

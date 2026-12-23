@@ -472,13 +472,6 @@ final class ChatDraftState {
     var quoteOrigin: QuoteOrigin?
     var quotePreviewRange: NSRange?
     var quotedMaterials: [ChatMaterial]?
-    func setQuote(_ text: String) {
-        let excerpt = ChatQuote.excerpt(text)
-        quotedText = excerpt
-        if excerpt != text.trimmingCharacters(in: .whitespacesAndNewlines) {
-            attachmentError = String(localized: "引用已截取前 1600 个字符。完整内容请查看原消息。")
-        }
-    }
     var processingAttachments = 0
     var attachmentError: String?
     var persistenceError: String?
@@ -518,12 +511,6 @@ final class ChatDraftState {
 
     var isSaved: Bool {
         isLoaded && !isDeleted && persistenceError == nil && currentDraft == lastSavedDraft
-    }
-
-    func savedHeading(for conversation: Conversation) -> String? {
-        guard let saved = lastSavedDraft else { return nil }
-        return ChatDraftPreview(text: saved.text, attachmentCount: saved.attachments.count, quotedText: saved.quotedText)
-            .heading(for: conversation)
     }
 
     fileprivate var currentDraft: ChatDraft? {

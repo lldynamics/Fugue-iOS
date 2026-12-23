@@ -25,9 +25,12 @@ final class FugueFunctionalAuditTests: XCTestCase {
         let reopened = try ChatDraftStore(directory: folder).load(draftID)
         let saved = try XCTUnwrap(reopened.attachments.first)
         XCTAssertEqual(saved.hydratedData(from: .shared), pdf)
+        XCTAssertEqual(saved.draftDeliveryLabel, String(localized: "自动匹配模型"))
+        XCTAssertEqual(saved.deliveryLabel(compact: true), String(localized: "自动"))
         let review = DraftAttachmentReview(sources: [saved], recognize: false)
         XCTAssertTrue(review.canIncludeOriginal)
         let textOnly = try XCTUnwrap(review.applying(.text, text: "Notes", coverage: nil, to: [saved]).first)
+        XCTAssertEqual(textOnly.draftDeliveryLabel, String(localized: "仅文字"))
         XCTAssertTrue(textOnly.referencedCASDigests().isEmpty)
         XCTAssertNil(textOnly.hydratedData(from: .shared))
     }
@@ -52,6 +55,8 @@ final class FugueFunctionalAuditTests: XCTestCase {
         let review = DraftAttachmentReview(sources: [attachment], recognize: false)
         let selected = try review.applying(.both, text: result.text, coverage: result.coverage, to: [attachment])
         XCTAssertEqual(selected.count, 2)
+        XCTAssertEqual(selected.map(\.draftDeliveryLabel), [String(localized: "仅原件"), String(localized: "仅文字")])
+        XCTAssertEqual(selected.map { $0.deliveryLabel(compact: true) }, [String(localized: "原件"), String(localized: "文字")])
         XCTAssertEqual(selected.first?.dataBase64, attachment.dataBase64)
         XCTAssertEqual(selected.last?.extractedText, result.text)
     }

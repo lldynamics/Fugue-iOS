@@ -255,13 +255,13 @@ final class LiveVoiceTranscriptStore {
 
     @discardableResult
     func finalize(item: String) -> Bool {
+        let wasPending = pendingTranscripts.remove(item) != nil
         guard let order = realtimeItems[item]?.order,
               let idx = lines.lastIndex(where: { $0.itemOrder == order }) else {
-            return false
+            return wasPending
         }
         changed(at: idx)
         lines[idx].isFinal = true
-        pendingTranscripts.remove(item)
         return true
     }
 

@@ -18,6 +18,7 @@ extension ComposerBarView {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                if usesPhoneSingleComposer || !writingFirst { expandButton }
                 Button { presentComposerTool(.materials) } label: {
                     Label("关联资料", systemImage: "books.vertical")
                         .font(.callout).frame(minHeight: DS.TouchTarget.minimum)
@@ -319,6 +320,8 @@ extension ComposerBarView {
 
     @ViewBuilder
     func pendingAttachmentChip(_ item: MessageAttachment) -> some View {
+        let delivery = item.draftDeliveryLabel
+        let detail = delivery + " · " + item.formattedSize
         // Removal must not overlap the preview target or obscure the file name.
         HStack(spacing: 0) {
             Button {
@@ -339,9 +342,16 @@ extension ComposerBarView {
                                 .font(.caption2.weight(.medium))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            Text(item.formattedSize)
-                                .font(.caption2)
-                                .foregroundStyle(DS.Surface.inkSecondary)
+                            let brief = item.deliveryLabel(compact: true)
+                            ViewThatFits(in: .horizontal) {
+                                Text(verbatim: detail).fixedSize()
+                                Text(verbatim: delivery).fixedSize()
+                                Text(verbatim: brief + " · " + item.formattedSize).fixedSize()
+                                Text(verbatim: brief).minimumScaleFactor(0.75)
+                            }
+                            .lineLimit(1)
+                            .font(.caption2)
+                            .foregroundStyle(DS.Surface.inkSecondary)
                         }
                     }
                     .padding(.leading, DS.Spacing.sm)
@@ -357,6 +367,8 @@ extension ComposerBarView {
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .accessibilityLabel("预览附件 \(item.fileName)")
+            .accessibilityValue(Text(verbatim: detail))
+            .accessibilityHint("点按可查看内容和发送方式")
 
             Button {
                 draft.attachments.removeAll { $0.id == item.id }

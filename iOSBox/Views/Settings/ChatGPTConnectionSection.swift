@@ -84,31 +84,55 @@ struct ChatGPTConnectionSection: View {
         if provider != nil { try ChatGPTPlanSession.requireUnchanged(previous, id: account.credentialID) }
         session.authorizationRevision = UUID()
         let oldModels = account.models
-        let wasEnabled = account.isEnabled
-        let selection = account.enabledModels.first(where: { spec in catalog.contains(where: { $0.id == spec.id }) })?.id ?? catalog[0].id
+        guard let first = catalog.first else { throw ChatGPTPlanError.models }
+        let selection = account.enabledModels.first(where: { spec in catalog.contains(where: { $0.id == spec.id }) })?.id ?? first.id
         account.models = ProviderModelCatalog.merging(catalog, with: oldModels, choosing: selection)
         guard let selected = account.enabledModels.first(where: { $0.id == selection }) else {
             account.models = oldModels
             throw ChatGPTPlanError.models
         }
-        let localID = account.credentialID
         do {
-            try session.save(localID)
-            account.setProtocolRaw(ChatGPTPlan.protocolMarker)
-            account.setEnabled(true)
-            account.updatedAt = Date()
-            if provider == nil { context.insert(account) }
-            try context.save()
+            try Self.commit(session, to: account) {
+                if provider == nil { context.insert(account) }
+                try context.save()
+            }
         } catch {
             account.models = oldModels
-            account.setEnabled(wasEnabled)
-            if provider == nil {
-                if account.modelContext != nil { context.delete(account) }
-                ProviderCredentialStore.deleteChatGPTSession(for: localID)
-            }
+            if provider == nil, account.modelContext != nil { context.delete(account) }
             throw error
         }
         onConnected?(account, account.makeTarget(for: selected))
+    }
+
+    @MainActor static func commit(_ session: ChatGPTPlanSession, to account: ProviderConfig, save: () throws -> Void) throws {
+        let key = ChatGPTPlanSession.account(account.credentialID)
+        let store = KeychainService.shared
+        // A background refresh can update the stored tokens while authorization is in progress.
+        let previous = store.readSecretState(account: key)
+        if case .unavailable = previous { throw ChatGPTPlanError.storage }
+        let oldProtocol = account.protocolRaw
+        let oldDate = account.updatedAt
+        let enabled = account.isEnabled
+        try session.save(account.credentialID)
+        do {
+            account.setProtocolRaw(ChatGPTPlan.protocolMarker)
+            account.setEnabled(true)
+            account.updatedAt = Date()
+            try save()
+        } catch {
+            account.setProtocolRaw(oldProtocol)
+            account.setEnabled(enabled)
+            account.updatedAt = oldDate
+            switch previous {
+            case .value(let raw):
+                guard store.saveSecret(raw, account: key) else { throw ChatGPTPlanError.storage }
+            case .missing:
+                store.deleteSecret(account: key)
+                guard store.readSecretState(account: key) == .missing else { throw ChatGPTPlanError.storage }
+            case .unavailable: throw ChatGPTPlanError.storage
+            }
+            throw error
+        }
     }
 
     @MainActor private func disconnect(_ account: ProviderConfig) async throws {

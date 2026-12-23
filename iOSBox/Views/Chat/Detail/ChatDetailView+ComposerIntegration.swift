@@ -4,19 +4,47 @@ import UIKit
 import UniformTypeIdentifiers
 import FugueCore
 
+enum ComposerDropLink: Equatable {
+    case book(UUID)
+    case text(String)
+
+    init?(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), !url.isFileURL else { return nil }
+        if scheme != "iosbox" {
+            self = .text(url.absoluteString)
+            return
+        }
+        guard url.host?.lowercased() == "book", url.user == nil, url.password == nil,
+              url.port == nil, url.query == nil, url.fragment == nil,
+              url.pathComponents.count == 2, let id = UUID(uuidString: url.lastPathComponent),
+              url.path(percentEncoded: true) == "/" + url.lastPathComponent else { return nil }
+        self = .book(id)
+    }
+
+    @MainActor
+    static func bind(_ id: UUID, to conversation: Conversation, isGenerating: Bool,
+                     in context: ModelContext, save: () throws -> Void) throws {
+        guard !conversation.isDeleted, !isGenerating, !conversation.isGroupMode,
+              conversation.activeBookFriend == nil else { throw ChatMaterial.Failure.changed }
+        var descriptor = FetchDescriptor<BookVolume>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        guard try context.fetch(descriptor).first?.isDeleted == false else { throw CocoaError(.fileNoSuchFile) }
+        let previous = conversation.assistanceSettings.knowledgeVolumeIDs
+        guard !previous.contains(id) else { return }
+        conversation.assistanceSettings.knowledgeVolumeIDs.append(id)
+        do { try save() }
+        catch {
+            conversation.assistanceSettings.knowledgeVolumeIDs = previous
+            throw error
+        }
+    }
+}
+
 extension ChatDetailView {
     var writingFirst: Bool {
         conversation.assistanceSettings.studyCheckpoint == nil && !conversation.isGroupMode &&
         conversation.activeBookFriend == nil && conversation.assistanceSettings.knowledgeVolumeIDs.isEmpty &&
         clearedHistory == nil && timelineSnapshot.totalMessageCount == 0
-    }
-
-    var routedTarget: ResolvedModelTarget? {
-        let settings = conversation.assistanceSettings
-        guard !conversation.isGroupMode, requestOptions.temporaryTarget == nil,
-              settings.automaticRouting, let primary = conversation.primaryTarget else { return nil }
-        return AssistancePolicy.route(primary: primary, settings: settings, text: draft.text,
-                                      attachments: draft.attachments, providers: providers)
     }
 
     func modelPickerButton(title: String? = nil) -> some View {
@@ -285,28 +313,37 @@ extension ChatDetailView {
                 }
                 continue
             }
-            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
-               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                continue
-            }
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                // onDrop returns synchronously. Accept the provider, then validate its asynchronous payload.
                 handledAny = true
-                _ = provider.loadObject(ofClass: NSURL.self) { item, _ in
-                    guard let url = item as? URL,
-                          url.scheme?.lowercased() == "iosbox",
-                          url.host?.lowercased() == "book",
-                          let volumeID = UUID(uuidString: url.lastPathComponent) else { return }
-                    Task { @MainActor in
-                        guard !conversation.isDeleted, conversation.activeBookFriend == nil else { return }
-                        if !conversation.assistanceSettings.knowledgeVolumeIDs.contains(volumeID) {
-                            activateLandingDraft()
-                            conversation.assistanceSettings.knowledgeVolumeIDs.append(volumeID)
-                            try? modelContext.save()
-                            preferences.triggerLightHaptic()
+                Task { @MainActor in
+                    do {
+                        let url = try? await ShareInputLoader.loadURL(provider, type: UTType.url.identifier)
+                        var link = url.flatMap(ComposerDropLink.init)
+                        if url == nil, let text = try? await ShareInputLoader.loadPlainText(provider, type: UTType.plainText.identifier) {
+                            link = .text(text)
                         }
-                    }
+                        guard let link, targetDraft === draft, targetDraft.isLoaded, !targetDraft.isDeleted else {
+                            throw ChatMaterial.Failure.changed
+                        }
+                        switch link {
+                        case .book(let id):
+                            try ComposerDropLink.bind(id, to: conversation, isGenerating: session.isGenerating, in: modelContext) {
+                                if isLandingDraft && conversation.modelContext == nil { modelContext.insert(conversation) }
+                                try modelContext.save()
+                            }
+                            preferences.triggerLightHaptic()
+                        case .text(let text):
+                            activateLandingDraft()
+                            try targetDraft.insertComposerText(text)
+                        }
+                    } catch { targetDraft.attachmentError = error.localizedDescription }
                 }
+                continue
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.json.identifier),
+               !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 continue
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -453,33 +490,6 @@ extension ChatDetailView {
                 loadDraft: loadDraft
             )
         )
-    }
-
-    @ViewBuilder
-    var groupSpeakerStatus: some View {
-        let generating = session.isGenerating
-        if generating {
-            HStack(spacing: DS.Spacing.sm) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(
-                    session.activeGroupSpeaker.map { String(localized: "\($0) 正在发言…") }
-                        ?? String(localized: "群成员正在接力讨论…")
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-                Spacer()
-
-                Text("可直接输入插话")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(.ultraThinMaterial)
-        }
     }
 }
 

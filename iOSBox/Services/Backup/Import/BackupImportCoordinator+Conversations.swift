@@ -48,7 +48,25 @@ extension BackupImportCoordinator {
                 for (id, remote) in c.messageChanges ?? [:] where remote.supersedes(changes[id]) {
                     changes[id] = remote
                 }
+                var removedParents: [UUID: UUID] = [:]
+                for message in localChat?.messages ?? [] where changes[message.id]?.deleted == true {
+                    removedParents[message.id] = message.parentMessageID ?? ConversationTree.virtualRootID
+                }
+                for message in c.messages where changes[message.id]?.deleted == true {
+                    removedParents[message.id] = message.parentMessageID ?? removedParents[message.id] ?? ConversationTree.virtualRootID
+                }
                 c.messages.removeAll { changes[$0.id]?.deleted == true }
+                for index in c.messages.indices {
+                    guard var parent = c.messages[index].parentMessageID, changes[parent]?.deleted == true else { continue }
+                    var path = Set<UUID>()
+                    while changes[parent]?.deleted == true {
+                        guard path.insert(parent).inserted else { throw BackupError.conflictingIDs }
+                        parent = removedParents[parent] ?? ConversationTree.virtualRootID
+                    }
+                    guard parent != c.messages[index].id else { throw BackupError.conflictingIDs }
+                    for id in path { removedParents[id] = parent }
+                    c.messages[index].parentMessageID = parent
+                }
                 if let leaf = c.activeLeafMessageID, changes[leaf]?.deleted == true { c.activeLeafMessageID = nil }
                 if let localChat {
                     removedMessages = pruneTombstonedLocalMessages(
@@ -60,11 +78,6 @@ extension BackupImportCoordinator {
                         sidecars: &sidecars,
                         summary: &summary
                     )
-                }
-                for index in c.messages.indices {
-                    if let parent = c.messages[index].parentMessageID, changes[parent]?.deleted == true {
-                        c.messages[index].parentMessageID = ConversationTree.virtualRootID
-                    }
                 }
             } else {
                 let restoredIDs = c.messages.map(\.id).filter { changes[$0]?.deleted == true }
@@ -89,6 +102,11 @@ extension BackupImportCoordinator {
                     recordsByID: recordsByID, existingMessages: existingMessages, sidecars: &sidecars
                 )
                 if missing.isEmpty {
+                    if removedMessages {
+                        var parents = [UUID: UUID]()
+                        for message in local.messages { parents[message.id] = message.parentMessageID }
+                        try validateParents(parents)
+                    }
                     if removedMessages || merged.messagesChanged { local.recomputeSummary() }
                     if merged.updated { summary.restoredConversations += 1 } else { summary.skipped += 1 }
                     continue
@@ -234,7 +252,7 @@ extension BackupImportCoordinator {
         merged.stageSummaries = ConversationStage.merged(settings.stageSummaries, c.assistanceSettings?.stageSummaries,
                                                           changes: c.messageChanges ?? [:])
         if merged != settings {
-            local.assistanceSettings = merged
+            try local.setAssistanceSettings(merged)
             updatedExisting = true
         }
         if acceptConfiguration || currentDigest == incomingDigest,
@@ -249,7 +267,7 @@ extension BackupImportCoordinator {
             guard let localMsg = existingMessages[incomingMsg.id] else { continue }
             let incomingMeta = BackupEntityMergers.sanitizedRestoredMetadata(incomingMsg.assistanceMetadata ?? AssistanceMetadata())
             var localMeta = localMsg.assistanceMetadata
-            var metaMutated = BackupEntityMergers.mergeReplies(incomingMsg, into: localMsg, metadata: &localMeta, requests: recordsByID)
+            var metaMutated = try BackupEntityMergers.mergeReplies(incomingMsg, into: localMsg, metadata: &localMeta, requests: recordsByID)
             if localMsg.role == .user, incomingMsg.role == localMsg.roleRaw,
                let card = incomingMeta.practiceCard, card.messageID == localMsg.id,
                localMsg.content.contains(card.quote), card.updatedAt > (localMeta.practiceCard?.updatedAt ?? .distantPast) {

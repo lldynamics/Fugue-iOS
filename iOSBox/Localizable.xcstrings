@@ -579,40 +579,6 @@
         }
       }
     },
-    "%@ 正在发言…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ is speaking…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ is speaking…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@が発言中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 正在发言…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 正在發言…"
-          }
-        }
-      }
-    },
     "%@ 的人物操作": {
       "localizations": {
         "en": {
@@ -1459,6 +1425,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 天"
+          }
+        }
+      }
+    },
+    "%lld 字": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld characters"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld characters"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld文字"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 字"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 字"
           }
         }
       }
@@ -6495,36 +6495,36 @@
         }
       }
     },
-    "WebDAV 连接验证成功，已保存当前配置。": {
+    "WebDAV 连接验证成功。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV connection verified and configuration saved."
+            "value": "WebDAV connection verified."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV connection verified and configuration saved."
+            "value": "WebDAV connection verified."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV 接続を確認し、現在の設定を保存しました。"
+            "value": "WebDAV 接続を確認しました。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV 连接验证成功，已保存当前配置。"
+            "value": "WebDAV 连接验证成功。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "WebDAV 連線驗證成功，已儲存目前設定。"
+            "value": "WebDAV 連線驗證成功。"
           }
         }
       }
@@ -9177,6 +9177,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "下拉開啟控制中心，點按左上角「+」→「加入控制項目」，即可加入「新增對話」、「錄音紀要」、「掃描文件」、「收藏知識庫」；同樣可替換鎖定畫面左下角或右下角的快速按鈕。"
+          }
+        }
+      }
+    },
+    "下次复习": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next review"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next review"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次回の復習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次复习"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下次複習"
           }
         }
       }
@@ -12071,40 +12105,6 @@
         }
       }
     },
-    "仅 @ 点名发言": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mention Only (@)"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mention Only (@)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "@ メンション時のみ発言"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仅 @ 点名发言"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "僅 @ 點名發言"
-          }
-        }
-      }
-    },
     "仅 AI": {
       "localizations": {
         "en": {
@@ -12717,6 +12717,40 @@
         }
       }
     },
+    "仅显示差异附近的文字": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show only text near changes"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show only text near changes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更箇所の前後のみ表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅显示差异附近的文字"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只顯示差異附近的文字"
+          }
+        }
+      }
+    },
     "仅显示已收藏消息": {
       "localizations": {
         "en": {
@@ -13125,6 +13159,74 @@
         }
       }
     },
+    "今天已完成 %lld 题，还剩 %lld 题": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld completed today, %lld left"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld completed today, %lld left"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日は%lld問完了、残り%lld問"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天已完成 %lld 题，还剩 %lld 题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天已完成 %lld 題，還剩 %lld 題"
+          }
+        }
+      }
+    },
+    "今天没有待复习的题目": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No reviews due today"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No reviews due today"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日の復習はありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天没有待复习的题目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今天沒有待複習的題目"
+          }
+        }
+      }
+    },
     "今天还没有请求": {
       "localizations": {
         "en": {
@@ -13227,6 +13329,40 @@
         }
       }
     },
+    "今日复习已完成，共 %lld 题": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All done for today · %lld reviewed"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All done for today · %lld reviewed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日の復習が完了しました（計%lld問）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日复习已完成，共 %lld 题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今日複習已完成，共 %lld 題"
+          }
+        }
+      }
+    },
     "今日待练": {
       "localizations": {
         "en": {
@@ -13325,6 +13461,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "今晚想推演什麼問題？"
+          }
+        }
+      }
+    },
+    "从一段对话、一份文档或一项待办开始。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start with a chat, a document, or a task."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start with a chat, a document, or a task."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャット、文書、タスクのいずれかから始めましょう。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从一段对话、一份文档或一项待办开始。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從一段對話、一份文件或一項待辦開始。"
           }
         }
       }
@@ -15811,6 +15981,40 @@
         }
       }
     },
+    "使用「%@」的默认模型、提示词和参考资料。仅创建草稿，不会自动发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the default model, prompt, and references for “%@”. This creates an unsent draft."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the default model, prompt, and references for “%@”. This creates an unsent draft."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」の既定のモデル、プロンプト、参考資料を使用します。下書きのみを作成し、自動送信はしません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用「%@」的默认模型、提示词和参考资料。仅创建草稿，不会自动发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用「%@」的預設模型、提示詞和參考資料。只會建立草稿，不會自動傳送。"
+          }
+        }
+      }
+    },
     "使用个人记忆": {
       "localizations": {
         "en": {
@@ -16967,40 +17171,6 @@
         }
       }
     },
-    "保留交锋锋芒的同时允许展开详细论据与代码示例。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keeps sharp debate dynamics while allowing detailed arguments and code examples."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keeps sharp debate dynamics while allowing detailed arguments and code examples."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "議論の鋭さを保ちつつ、詳細な論拠やコード例の展開を許可します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保留交锋锋芒的同时允许展开详细论据与代码示例。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保留交鋒鋒芒的同時允許展開詳細論據與程式碼範例。"
-          }
-        }
-      }
-    },
     "保留历史消息，后续请求不再携带分割线之前的上下文。": {
       "localizations": {
         "en": {
@@ -17167,6 +17337,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "保留最近 10 個舊版，支援手動加密備份。未選文字時處理全文。"
+          }
+        }
+      }
+    },
+    "保留本机草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Draft on This Device"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Draft on This Device"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスに下書きを残す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留本机草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留本機草稿"
           }
         }
       }
@@ -18905,6 +19109,40 @@
         }
       }
     },
+    "全屏编辑": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full-Screen Editor"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full-Screen Editor"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全画面で編集"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全屏编辑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全螢幕編輯"
+          }
+        }
+      }
+    },
     "全屏预览": {
       "localizations": {
         "en": {
@@ -20571,6 +20809,40 @@
         }
       }
     },
+    "内容处理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text Tools"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text Tools"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキスト処理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容处理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內容處理"
+          }
+        }
+      }
+    },
     "内容已变更，请重新选择资料。": {
       "localizations": {
         "en": {
@@ -20707,6 +20979,40 @@
         }
       }
     },
+    "内容较长，请切换正文对照": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This text is long. Switch to the full-text comparison."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This text is long. Switch to the full-text comparison."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文章が長いため、本文の比較に切り替えてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容较长，请切换正文对照"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內容較長，請切換至內文對照"
+          }
+        }
+      }
+    },
     "内嵌预览": {
       "localizations": {
         "en": {
@@ -20839,6 +21145,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "再鞏固"
+          }
+        }
+      }
+    },
+    "再练一次": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Again"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "もう一度練習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再练一次"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再練一次"
           }
         }
       }
@@ -21383,6 +21723,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "分享與精讀"
+          }
+        }
+      }
+    },
+    "分享图片": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Image"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share Image"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像を共有"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享图片"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享圖片"
           }
         }
       }
@@ -22267,6 +22641,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "建立角色"
+          }
+        }
+      }
+    },
+    "创建项目草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create project draft"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create project draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトの下書きを作成"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建项目草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建立專案草稿"
           }
         }
       }
@@ -24855,6 +25263,40 @@
         }
       }
     },
+    "原件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原本"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原件"
+          }
+        }
+      }
+    },
     "原件和文字": {
       "localizations": {
         "en": {
@@ -25157,6 +25599,108 @@
           "stringUnit": {
             "state": "translated",
             "value": "原檔案已保留。你可以重試或匯出原檔案。"
+          }
+        }
+      }
+    },
+    "原文已更改或移除。将恢复为独立副本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original was changed or removed. Your draft will be restored as a separate copy."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original was changed or removed. Your draft will be restored as a separate copy."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の文書が変更または削除されたため、別のコピーとして復元します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文已更改或移除。将恢复为独立副本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文已變更或移除。將還原為獨立副本。"
+          }
+        }
+      }
+    },
+    "原文已更改或移除，保留当前内容为新文档？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original was changed or removed. Save your edits as a new document?"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original was changed or removed. Save your edits as a new document?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の書類が変更または削除されました。編集内容を新しい書類として保存しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文已更改或移除，保留当前内容为新文档？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文已變更或移除，要將目前內容另存為新文件嗎？"
+          }
+        }
+      }
+    },
+    "原文或待办已变更，无法创建带来源的提醒。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source or task has changed. A linked reminder couldn’t be created."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source or task has changed. A linked reminder couldn’t be created."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の内容またはタスクが変更されたため、リンク付きのリマインダーを作成できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文或待办已变更，无法创建带来源的提醒。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文或待辦已變更，無法建立附有來源的提醒。"
           }
         }
       }
@@ -25565,40 +26109,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "原預設模型無法使用"
-          }
-        }
-      }
-    },
-    "去 AI 公文味，每次 2～4 句直击要害，像真人在微信群里拿手机回消息。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drops the stiff essay tone — 2–4 punchy sentences per turn, like real people texting in a group chat."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Drops the stiff essay tone — 2–4 punchy sentences per turn, like real people texting in a group chat."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "AIらしい堅苦しさをなくし、1回2〜4文で要点を的確に伝えます。グループチャットでスマホから返信するような自然な会話です。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "去 AI 公文味，每次 2～4 句直击要害，像真人在微信群里拿手机回消息。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "去除 AI 公文腔，每次 2–4 句直擊重點，就像真人在聊天群組裡拿手機回訊息。"
           }
         }
       }
@@ -27439,6 +27949,40 @@
         }
       }
     },
+    "另存副本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save a copy"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save a copy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コピーを保存"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另存副本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另存副本"
+          }
+        }
+      }
+    },
     "另存原文件并重新建档": {
       "localizations": {
         "en": {
@@ -28187,40 +28731,6 @@
         }
       }
     },
-    "可直接输入插话": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Type any time to jump in"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Type any time to jump in"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "いつでも入力して発言できます"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可直接输入插话"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可直接輸入插話"
-          }
-        }
-      }
-    },
     "可选 BYOK 语义向量模型（混合检索）": {
       "localizations": {
         "en": {
@@ -28387,6 +28897,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "合約帳單避坑"
+          }
+        }
+      }
+    },
+    "合并后的文本过长，请缩短内容后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The combined text is too long. Shorten it and try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The combined text is too long. Shorten it and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "結合したテキストが長すぎます。短くしてからやり直してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并后的文本过长，请缩短内容后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合併後的文字過長，請縮短內容後重試。"
           }
         }
       }
@@ -31349,6 +31893,40 @@
         }
       }
     },
+    "图片仅包含这条回复。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this reply appears in the image."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this reply appears in the image."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像にはこの返信だけが含まれます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片仅包含这条回复。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圖片只包含這則回覆。"
+          }
+        }
+      }
+    },
     "图片和 PDF 原件": {
       "localizations": {
         "en": {
@@ -31583,40 +32161,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "圓桌沙龍"
-          }
-        }
-      }
-    },
-    "圆桌深度交锋": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deep Roundtable Debate"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Deep Roundtable Debate"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ラウンドテーブル徹底討論"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "圆桌深度交锋"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "圓桌深度交鋒"
           }
         }
       }
@@ -31927,36 +32471,36 @@
         }
       }
     },
-    "在回复的「更多」里收藏": {
+    "在学习目标中完成练习，或将英语句子加入复习。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Save from a reply’s More menu"
+            "value": "Complete an exercise in a learning goal or add an English sentence to review."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Save from a reply’s More menu"
+            "value": "Complete an exercise in a learning goal or add an English sentence to review."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "返信の「その他」から保存"
+            "value": "学習目標の練習を終えるか、英文を復習に追加しましょう。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在回复的「更多」里收藏"
+            "value": "在学习目标中完成练习，或将英语句子加入复习。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "在回覆的「更多」裡收藏"
+            "value": "在學習目標中完成練習，或將英語句子加入複習。"
           }
         }
       }
@@ -31991,6 +32535,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "在目前對話中搜尋"
+          }
+        }
+      }
+    },
+    "在当前项目提问": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask in This Project"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask in This Project"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このプロジェクトで質問"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在当前项目提问"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在目前專案提問"
           }
         }
       }
@@ -32165,6 +32743,40 @@
         }
       }
     },
+    "在普通对话中提问": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask in a Regular Chat"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask in a Regular Chat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通常のチャットで質問"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在普通对话中提问"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在一般對話中提問"
+          }
+        }
+      }
+    },
     "在服务商控制台创建 API Key 后粘贴到这里，密钥保存在本机钥匙串。免鉴权的局域网服务可留空。": {
       "localizations": {
         "en": {
@@ -32195,40 +32807,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "在服務商控制台建立 API Key 後貼上到這裡，金鑰儲存在本機鑰匙圈。免驗證的區域網路服務可留空。"
-          }
-        }
-      }
-    },
-    "在本机处理选文": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Process Selection On-Device"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Process Selection On-Device"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "選択テキストをデバイス上で処理"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在本机处理选文"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在本機處理選取文字"
           }
         }
       }
@@ -32535,6 +33113,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "在專案中新增對話"
+          }
+        }
+      }
+    },
+    "在项目里添加待办，或将阶段总结中的下一步转为待办。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a task in a project or turn a next step from a summary into a task."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a task in a project or turn a next step from a summary into a task."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトにタスクを追加するか、途中経過のまとめから次のステップをタスクに変換します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在项目里添加待办，或将阶段总结中的下一步转为待办。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在專案裡加入待辦，或將階段總結中的下一步轉為待辦。"
           }
         }
       }
@@ -37911,6 +38523,40 @@
         }
       }
     },
+    "对话优先": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats First"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats First"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットを優先"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话优先"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話優先"
+          }
+        }
+      }
+    },
     "对话列表": {
       "localizations": {
         "en": {
@@ -38217,6 +38863,40 @@
         }
       }
     },
+    "对话管理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage Chat"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage Chat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットを管理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对话管理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "對話管理"
+          }
+        }
+      }
+    },
     "导入会保留备份中的个人记忆。新恢复的对话默认不把记忆发给模型；需要时，在该对话的「系统提示词与参数」中重新开启和选择。": {
       "localizations": {
         "en": {
@@ -38383,6 +39063,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "匯入完成"
+          }
+        }
+      }
+    },
+    "导入文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import File"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import File"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルを読み込む"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入檔案"
           }
         }
       }
@@ -40665,6 +41379,40 @@
         }
       }
     },
+    "工作优先": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work First"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work First"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仕事を優先"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作优先"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作優先"
+          }
+        }
+      }
+    },
     "工作区内容 %lld 项": {
       "localizations": {
         "en": {
@@ -41103,6 +41851,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "左右分割畫面"
+          }
+        }
+      }
+    },
+    "差异": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差分"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差异"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差異"
           }
         }
       }
@@ -44337,6 +45119,40 @@
         }
       }
     },
+    "已知费用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Known cost"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Known cost"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "判明している費用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已知费用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已知費用"
+          }
+        }
+      }
+    },
     "已知输入 Token": {
       "localizations": {
         "en": {
@@ -44537,6 +45353,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "已移出可選清單，可手動啟用"
+          }
+        }
+      }
+    },
+    "已移除变更或失效的资料，其余选择已保留。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed or unavailable items were removed. Your other selections are still here."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed or unavailable items were removed. Your other selections are still here."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更された資料または利用できない資料を除き、他の選択は保持しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除变更或失效的资料，其余选择已保留。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除變更或失效的資料，其餘選擇已保留。"
           }
         }
       }
@@ -45455,6 +46305,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "已選 %lld/%lld"
+          }
+        }
+      }
+    },
+    "已选资料": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected Sources"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected Sources"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択中の資料"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选资料"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已選資料"
+          }
+        }
+      }
+    },
+    "已逾期": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overdue"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overdue"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "期限切れ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已逾期"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已逾期"
           }
         }
       }
@@ -46543,40 +47461,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "開啟 %@ App 鎖定"
-          }
-        }
-      }
-    },
-    "开启后收起新建群聊、邀请和部分对话工具。用量可在设置中查看。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hides new group chats, invitations, and some chat tools. Usage is available in Settings."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hides new group chats, invitations, and some chat tools. Usage is available in Settings."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オンにすると、新規グループチャット、招待、一部のチャットツールが非表示になります。使用量は設定から確認できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启后收起新建群聊、邀请和部分对话工具。用量可在设置中查看。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開啟後將收合新增群組聊天、邀請與部分對話工具。用量可在設定中檢視。"
           }
         }
       }
@@ -48315,6 +49199,40 @@
         }
       }
     },
+    "当前待办": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected task"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected task"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したタスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前待办"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前待辦"
+          }
+        }
+      }
+    },
     "当前扬声器外放未启用硬件回声消除，已自动切换为点按轮流发言。": {
       "localizations": {
         "en": {
@@ -48685,6 +49603,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "目前模型「%@」未標記支援識圖，圖片可能被忽略或導致發生錯誤（可在服務商頁面修改「識圖」標記）。"
+          }
+        }
+      }
+    },
+    "当前正文": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Text"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Text"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在の本文"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前正文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前內文"
           }
         }
       }
@@ -49433,6 +50385,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "錄音編碼失敗。"
+          }
+        }
+      }
+    },
+    "待办操作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task Actions"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task Actions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タスクの操作"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待办操作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待辦操作"
+          }
+        }
+      }
+    },
+    "待办最多 500 个字符，请缩短后再添加。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shorten the task to 500 characters or fewer before adding it."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shorten the task to 500 characters or fewer before adding it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タスクを500文字以内に短くしてから追加してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待办最多 500 个字符，请缩短后再添加。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待辦最多 500 個字元，請縮短後再新增。"
           }
         }
       }
@@ -50729,6 +51749,74 @@
         }
       }
     },
+    "恢复到编辑区": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore to Editor"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore to Editor"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エディタに復元"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复到编辑区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還原至編輯區"
+          }
+        }
+      }
+    },
+    "恢复后将新增 %lld 行，修改 %lld 行，删除 %lld 行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restoring adds %lld lines, changes %lld, and removes %lld."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restoring adds %lld lines, changes %lld, and removes %lld."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元すると%lld行追加、%lld行変更、%lld行削除されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复后将新增 %lld 行，修改 %lld 行，删除 %lld 行。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還原後將新增 %lld 行，修改 %lld 行，刪除 %lld 行。"
+          }
+        }
+      }
+    },
     "恢复后，本机已有或恢复的搜索令牌可能发送到此地址。": {
       "localizations": {
         "en": {
@@ -51711,6 +52799,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "我的回答"
+          }
+        }
+      }
+    },
+    "我的学习": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Learning"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Learning"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "学習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的学习"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的學習"
+          }
+        }
+      }
+    },
+    "我的工作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My Work"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My Work"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仕事"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的工作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我的工作"
           }
         }
       }
@@ -52837,6 +53993,40 @@
         }
       }
     },
+    "打开对话 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Chat · %@"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Chat · %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットを開く · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开对话 · %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開對話 · %@"
+          }
+        }
+      }
+    },
     "打开收藏知识库": {
       "localizations": {
         "en": {
@@ -52901,6 +54091,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "開啟最近的對話"
+          }
+        }
+      }
+    },
+    "打开来源": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Source"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出典を開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开来源"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開來源"
+          }
+        }
+      }
+    },
+    "打开系统翻译": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Translation"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open System Translation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムの翻訳を開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开系统翻译"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打開系統翻譯"
           }
         }
       }
@@ -54295,6 +55553,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "掛載參考知識庫"
+          }
+        }
+      }
+    },
+    "指定 %lld 条历史消息": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld selected messages"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld selected messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した過去のメッセージ%lld件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定 %lld 条历史消息"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定 %lld 則歷史訊息"
           }
         }
       }
@@ -56611,6 +57903,40 @@
         }
       }
     },
+    "提醒对应的待办": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linked Task"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linked Task"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リマインダーのタスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒对应的待办"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提醒對應的待辦"
+          }
+        }
+      }
+    },
     "提问": {
       "localizations": {
         "en": {
@@ -56883,40 +58209,6 @@
         }
       }
     },
-    "搜索对话": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search chats"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Search chats"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "チャットを検索"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜索对话"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "搜尋對話"
-          }
-        }
-      }
-    },
     "搜索对话与书架": {
       "localizations": {
         "en": {
@@ -57151,6 +58443,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜尋資料接收方"
+          }
+        }
+      }
+    },
+    "搜索文档和本机草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search documents and local drafts"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search documents and local drafts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文書とこのデバイスの下書きを検索"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索文档和本机草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋文件和本機草稿"
           }
         }
       }
@@ -57865,6 +59191,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "復原刪除"
+          }
+        }
+      }
+    },
+    "撤销恢复": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo Restore"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo Restore"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復元を取り消す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销恢复"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復原還原操作"
           }
         }
       }
@@ -59263,6 +60623,40 @@
         }
       }
     },
+    "收起部分对话工具和用量快捷入口。仍可在设置中查看用量。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide some chat tools and the usage shortcut. Usage is still available in Settings."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide some chat tools and the usage shortcut. Usage is still available in Settings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一部のチャットツールと使用量のショートカットを隠します。使用量は設定から確認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起部分对话工具和用量快捷入口。仍可在设置中查看用量。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起部分對話工具和用量捷徑。仍可在設定中查看用量。"
+          }
+        }
+      }
+    },
     "改写": {
       "localizations": {
         "en": {
@@ -59603,6 +60997,40 @@
         }
       }
     },
+    "放弃并关闭": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard and Close"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard and Close"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "破棄して閉じる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃并关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放棄並關閉"
+          }
+        }
+      }
+    },
     "放弃未保存的修改？": {
       "localizations": {
         "en": {
@@ -59633,6 +61061,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "放棄未儲存的修改？"
+          }
+        }
+      }
+    },
+    "放弃未保存的内容？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard unsaved content?"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard unsaved content?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存の内容を破棄しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放弃未保存的内容？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放棄未儲存的內容？"
           }
         }
       }
@@ -61201,6 +62663,40 @@
         }
       }
     },
+    "无截止日期": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Due Date"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Due Date"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "期限なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无截止日期"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無截止日期"
+          }
+        }
+      }
+    },
     "无效的接口地址：%@": {
       "localizations": {
         "en": {
@@ -61575,6 +63071,40 @@
         }
       }
     },
+    "无法完整读取备份凭据，请解锁设备后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read all backup credentials. Unlock the device and try again."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read all backup credentials. Unlock the device and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックアップの認証情報をすべて読み取れませんでした。端末のロックを解除して再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法完整读取备份凭据，请解锁设备后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法完整讀取備份憑證，請解鎖裝置後重試。"
+          }
+        }
+      }
+    },
     "无法打开全文检索索引库。": {
       "localizations": {
         "en": {
@@ -61877,6 +63407,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法更新專案"
+          }
+        }
+      }
+    },
+    "无法生成分享图片": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t Create Image"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t Create Image"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有画像を作成できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法生成分享图片"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法產生分享圖片"
           }
         }
       }
@@ -62731,6 +64295,40 @@
         }
       }
     },
+    "旧版 %lld · %lld 字": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version %lld · %lld characters"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version %lld · %lld characters"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のバージョン%lld · %lld文字"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版 %lld · %lld 字"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "舊版 %lld · %lld 字"
+          }
+        }
+      }
+    },
     "旧版备份没有可核对的快照校验码。请确认这份备份来自可信来源，且确实是你想恢复的版本。": {
       "localizations": {
         "en": {
@@ -62761,6 +64359,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "舊版備份沒有可核對的快照驗證碼。請確認此備份來自可信來源，且是你想恢復的版本。"
+          }
+        }
+      }
+    },
+    "旧版正文": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Earlier Text"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Earlier Text"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前の本文"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "旧版正文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "舊版內文"
           }
         }
       }
@@ -63241,6 +64873,40 @@
         }
       }
     },
+    "显示已完成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Completed"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Completed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了済みを表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示已完成"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示已完成"
+          }
+        }
+      }
+    },
     "显示已归档项目": {
       "localizations": {
         "en": {
@@ -63305,6 +64971,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "顯示快捷動作"
+          }
+        }
+      }
+    },
+    "显示文件导入": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Import File"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Import File"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイル読み込みを表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示文件导入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示檔案匯入"
           }
         }
       }
@@ -63509,74 +65209,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "智慧工具讀取與檢索"
-          }
-        }
-      }
-    },
-    "智能接力": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Relay"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Relay"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スマートリレー"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智能接力"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智慧接力"
-          }
-        }
-      }
-    },
-    "智能接力讨论": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Relay Discussion"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Smart Relay Discussion"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "スマートリレーディスカッション"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智能接力讨论"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "智慧接力討論"
           }
         }
       }
@@ -63951,6 +65583,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚無內建同名單價，請手動點按模型設定單價。"
+          }
+        }
+      }
+    },
+    "暂无可加入的项目或学习目标。请先在资料库中创建项目或开始学习。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No projects or active learning goals yet. Create a project or start learning in the Library first."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No projects or active learning goals yet. Create a project or start learning in the Library first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追加先のプロジェクトや学習目標がありません。先にライブラリでプロジェクトを作成するか、学習を始めてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无可加入的项目或学习目标。请先在资料库中创建项目或开始学习。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前沒有可加入的專案或學習目標。請先在資料庫中建立專案或開始學習。"
           }
         }
       }
@@ -64737,6 +66403,40 @@
         }
       }
     },
+    "更多搜索范围": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Search Scopes"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Search Scopes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その他の検索範囲"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多搜索范围"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多搜尋範圍"
+          }
+        }
+      }
+    },
     "更多操作": {
       "localizations": {
         "en": {
@@ -65073,6 +66773,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "曾被辨識為：%@"
+          }
+        }
+      }
+    },
+    "替换编辑区正文？保存后才会更新正式文档。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace the text in the editor? The document will update when you save."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace the text in the editor? The document will update when you save."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編集中の本文を置き換えますか？保存すると文書が更新されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换编辑区正文？保存后才会更新正式文档。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取代編輯區內文？儲存後才會更新正式文件。"
           }
         }
       }
@@ -65689,6 +67423,74 @@
         }
       }
     },
+    "最近截止": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Due Date"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next Due Date"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次の期限"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近截止"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近截止"
+          }
+        }
+      }
+    },
+    "最近文档": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent Document"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent Document"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近の文書"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近文档"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近文件"
+          }
+        }
+      }
+    },
     "最近活跃对话": {
       "localizations": {
         "en": {
@@ -65719,6 +67521,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近活躍對話"
+          }
+        }
+      }
+    },
+    "最近草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent Draft"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recent Draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近の下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近草稿"
           }
         }
       }
@@ -65889,6 +67725,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "有 %lld 項憑證未能存入鑰匙圈。請解鎖裝置後重新匯入此備份。"
+          }
+        }
+      }
+    },
+    "有未保存的修改": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsaved Changes"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsaved Changes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存の変更があります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有未保存的修改"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有尚未儲存的修改"
           }
         }
       }
@@ -67385,6 +69255,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "未填寫"
+          }
+        }
+      }
+    },
+    "未完成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完成"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完成"
+          }
+        }
+      }
+    },
+    "未完成待办": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Tasks"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Tasks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完了のタスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完成待办"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完成待辦"
           }
         }
       }
@@ -69497,6 +71435,40 @@
         }
       }
     },
+    "本机草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Drafts"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Drafts"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスの下書き"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機草稿"
+          }
+        }
+      }
+    },
     "本机记忆已满，这条还没有保存。": {
       "localizations": {
         "en": {
@@ -71095,6 +73067,40 @@
         }
       }
     },
+    "来源消息已移除或不在当前项目中。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source message was removed or is outside this project."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The source message was removed or is outside this project."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元のメッセージは削除されたか、このプロジェクトに含まれていません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源消息已移除或不在当前项目中。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "來源訊息已移除或不在目前專案中。"
+          }
+        }
+      }
+    },
     "来源消息（%lld）": {
       "localizations": {
         "en": {
@@ -72077,6 +74083,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看材料和上次回答"
+          }
+        }
+      }
+    },
+    "查看版本": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Versions"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Versions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バージョンを表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看版本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看版本"
           }
         }
       }
@@ -76093,6 +78133,40 @@
         }
       }
     },
+    "此待办已移除": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task was removed"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task was removed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクは削除されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此待办已移除"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此待辦已移除"
+          }
+        }
+      }
+    },
     "此服务商或模型已停用、删除或更改，请重新选择模型。": {
       "localizations": {
         "en": {
@@ -77449,6 +79523,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "沒有可用模型，請先在「夜奔」的服務商設定中啟用模型與系統分享。"
+          }
+        }
+      }
+    },
+    "没有待处理的项目任务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Open Project Tasks"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Open Project Tasks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未完了のプロジェクトタスクはありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有待处理的项目任务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有待處理的專案任務"
           }
         }
       }
@@ -79357,6 +81465,40 @@
         }
       }
     },
+    "清空选择": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Selection"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Selection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択を解除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空选择"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清空選擇"
+          }
+        }
+      }
+    },
     "清除 API Key": {
       "localizations": {
         "en": {
@@ -79935,40 +82077,6 @@
         }
       }
     },
-    "点名": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mention"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mention"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メンション"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "点名"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "點名"
-          }
-        }
-      }
-    },
     "点名 %@": {
       "localizations": {
         "en": {
@@ -80003,6 +82111,40 @@
         }
       }
     },
+    "点回复下方的书签即可收藏": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap the bookmark below a reply to save it."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap the bookmark below a reply to save it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返信の下のブックマークをタップして保存できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点回复下方的书签即可收藏"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "點一下回覆下方的書籤即可收藏"
+          }
+        }
+      }
+    },
     "点按发言": {
       "localizations": {
         "en": {
@@ -80033,6 +82175,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "點按發言"
+          }
+        }
+      }
+    },
+    "点按可查看内容和发送方式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to review the content and how it will be sent"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to review the content and how it will be sent"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タップして内容と送信方法を確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按可查看内容和发送方式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "點一下可查看內容和傳送方式"
           }
         }
       }
@@ -80101,6 +82277,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "版本"
+          }
+        }
+      }
+    },
+    "版本历史": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version History"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version History"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バージョン履歴"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本历史"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本記錄"
           }
         }
       }
@@ -80237,6 +82447,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "獨立畫布"
+          }
+        }
+      }
+    },
+    "独立的本机草稿仍可恢复为副本。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separate local drafts can still be restored as copies."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separate local drafts can still be restored as copies."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスに残っている下書きは、引き続きコピーとして復元できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立的本机草稿仍可恢复为副本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "獨立的本機草稿仍可還原為副本。"
           }
         }
       }
@@ -83539,6 +85783,40 @@
         }
       }
     },
+    "稍后": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今後"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍後"
+          }
+        }
+      }
+    },
     "稳定优先": {
       "localizations": {
         "en": {
@@ -86837,6 +89115,40 @@
         }
       }
     },
+    "组合提问": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask Together"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask Together"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まとめて質問"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "组合提问"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "組合提問"
+          }
+        }
+      }
+    },
     "组合提问（%lld）": {
       "localizations": {
         "en": {
@@ -87245,6 +89557,40 @@
         }
       }
     },
+    "继续上次工作": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Work"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Work"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前回の作業を続ける"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续上次工作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續上次工作"
+          }
+        }
+      }
+    },
     "继续上次未完陪练": {
       "localizations": {
         "en": {
@@ -87517,6 +89863,74 @@
         }
       }
     },
+    "继续编辑文档": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Document"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Document"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文書の編集を再開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续编辑文档"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續編輯文件"
+          }
+        }
+      }
+    },
+    "继续编辑草稿": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Draft"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Draft"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きの編集を再開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续编辑草稿"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續編輯草稿"
+          }
+        }
+      }
+    },
     "继续草稿": {
       "localizations": {
         "en": {
@@ -87683,6 +90097,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "繼續閱讀《%@》"
+          }
+        }
+      }
+    },
+    "继续项目": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Project"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Project"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトを再開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繼續專案"
           }
         }
       }
@@ -88435,6 +90883,40 @@
         }
       }
     },
+    "编辑问题": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Question"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Question"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "質問を編集"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑问题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編輯問題"
+          }
+        }
+      }
+    },
     "缺少搜索词": {
       "localizations": {
         "en": {
@@ -89037,40 +91519,6 @@
         }
       }
     },
-    "群成员正在接力讨论…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group members are discussing…"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Group members are discussing…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "グループメンバーが順に議論中…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群成员正在接力讨论…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群組成員正在接力討論…"
-          }
-        }
-      }
-    },
     "群聊": {
       "localizations": {
         "en": {
@@ -89101,40 +91549,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "群聊"
-          }
-        }
-      }
-    },
-    "群聊口语短句": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conversational Short Bubbles"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Conversational Short Bubbles"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "チャット風の短い吹き出し"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊口语短句"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "群聊口語短句"
           }
         }
       }
@@ -89989,6 +92403,40 @@
         }
       }
     },
+    "自动": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動"
+          }
+        }
+      }
+    },
     "自动匹配主流参考单价": {
       "localizations": {
         "en": {
@@ -90019,6 +92467,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "自動對應主流參考單價"
+          }
+        }
+      }
+    },
+    "自动匹配模型": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Default"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model Default"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデルに合わせて自動選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动匹配模型"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動配對模型"
           }
         }
       }
@@ -91179,6 +93661,40 @@
         }
       }
     },
+    "草稿仅在本机保留。保存为正式文档后才会加入手动加密备份。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafts stay on this device. Only saved documents are included in manual encrypted backups."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drafts stay on this device. Only saved documents are included in manual encrypted backups."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きはこのデバイスのみに保存されます。手動の暗号化バックアップには保存済みの文書だけが含まれます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿仅在本机保留。保存为正式文档后才会加入手动加密备份。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿只保留在本機。儲存為正式文件後才會加入手動加密備份。"
+          }
+        }
+      }
+    },
     "草稿保存失败": {
       "localizations": {
         "en": {
@@ -91209,6 +93725,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "草稿儲存失敗"
+          }
+        }
+      }
+    },
+    "草稿保存失败，点此重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save draft. Tap to retry."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save draft. Tap to retry."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下書きを保存できませんでした。タップして再試行します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿保存失败，点此重试"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "草稿儲存失敗，點此重試"
           }
         }
       }
@@ -99645,40 +102195,6 @@
         }
       }
     },
-    "资料已更新，请重新选择引用。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The sources have changed. Select the excerpts again."
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The sources have changed. Select the excerpts again."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "資料が更新されました。引用する箇所を選び直してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "资料已更新，请重新选择引用。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "資料已更新，請重新選擇引用。"
-          }
-        }
-      }
-    },
     "资料库": {
       "localizations": {
         "en": {
@@ -99777,6 +102293,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "資料來源"
+          }
+        }
+      }
+    },
+    "资料沉淀": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save & Organize"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save & Organize"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存と整理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "资料沉淀"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "資料整理"
           }
         }
       }
@@ -100899,74 +103449,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "輪次"
-          }
-        }
-      }
-    },
-    "轮流": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Round-Robin"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Round-Robin"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "順番"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "轮流"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "輪流"
-          }
-        }
-      }
-    },
-    "轮流依次发言": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Round-Robin Turns"
-          }
-        },
-        "en-US": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Round-Robin Turns"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "順番に発言"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "轮流依次发言"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "輪流依序發言"
           }
         }
       }
@@ -102399,6 +104881,74 @@
         }
       }
     },
+    "还没有进行中的学习目标": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Active Learning Goals"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Active Learning Goals"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進行中の学習目標はありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有进行中的学习目标"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒有進行中的學習目標"
+          }
+        }
+      }
+    },
+    "还没有错题": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Missed Questions"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Missed Questions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "間違えた問題はありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有错题"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "還沒有錯題"
+          }
+        }
+      }
+    },
     "还没配置 Tavily": {
       "localizations": {
         "en": {
@@ -103249,6 +105799,40 @@
         }
       }
     },
+    "连接": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連結"
+          }
+        }
+      }
+    },
     "连接凭据": {
       "localizations": {
         "en": {
@@ -104095,6 +106679,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "選中兩份資料可在本機對照正文變化。"
+          }
+        }
+      }
+    },
+    "选中内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected Text"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected Text"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した内容"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选中内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選取內容"
           }
         }
       }
@@ -107465,6 +110083,40 @@
         }
       }
     },
+    "阅读优先": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading First"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading First"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読書を優先"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "阅读优先"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閱讀優先"
+          }
+        }
+      }
+    },
     "阅读器": {
       "localizations": {
         "en": {
@@ -108209,6 +110861,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "附加內容"
+          }
+        }
+      }
+    },
+    "附有 %lld 个附件、%lld 条引用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld attachments · %lld quotes"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld attachments · %lld quotes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイル%lld件、引用%lld件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附有 %lld 个附件、%lld 条引用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附有 %lld 個附件、%lld 則引用"
           }
         }
       }
@@ -109607,6 +112293,40 @@
         }
       }
     },
+    "项目已暂停或归档，请先在项目设置中恢复。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This project is paused or archived. Resume it in Project Settings first."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This project is paused or archived. Resume it in Project Settings first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このプロジェクトは一時停止中またはアーカイブ済みです。プロジェクト設定で再開してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目已暂停或归档，请先在项目设置中恢复。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專案已暫停或封存，請先在專案設定中恢復。"
+          }
+        }
+      }
+    },
     "项目已移除": {
       "localizations": {
         "en": {
@@ -109637,6 +112357,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "專案已移除"
+          }
+        }
+      }
+    },
+    "项目待办": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project Tasks"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project Tasks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトのタスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目待办"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專案待辦"
           }
         }
       }
@@ -109705,6 +112459,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "專案模型無法使用，請先調整專案設定。"
+          }
+        }
+      }
+    },
+    "项目用量": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project Usage"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Project Usage"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトの使用量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目用量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專案用量"
           }
         }
       }
@@ -110283,6 +113071,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "預覽中的內容將傳送給所選服務商，可能產生 API 費用。結果與用量儲存在「夜奔」；模型摘要不等於事實查核。"
+          }
+        }
+      }
+    },
+    "预览分享图片": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview Share Image"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview Share Image"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有画像をプレビュー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览分享图片"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預覽分享圖片"
           }
         }
       }
@@ -110997,6 +113819,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "首輪對話後自動產生標題"
+          }
+        }
+      }
+    },
+    "首页优先展示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Home Priority"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Home Priority"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホームの優先表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首页优先展示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "首頁優先顯示"
           }
         }
       }

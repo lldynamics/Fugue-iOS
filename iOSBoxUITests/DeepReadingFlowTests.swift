@@ -25,10 +25,13 @@ final class DeepReadingFlowTests: XCTestCase {
         let paragraph = app.staticTexts["reading.paragraph.0"]
         XCTAssertTrue(paragraph.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.buttons["reading.guide"].exists)
-        paragraph.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.5)).press(forDuration: 1)
+        let offset = CGVector(dx: 0.13, dy: 0.5)
+        app.pressForContextMenu(paragraph, horizontalFraction: offset.dx) {
+            paragraph.coordinate(withNormalizedOffset: offset).press(forDuration: 1)
+        }
         let selectText = app.buttons["选择文本"]
         XCTAssertTrue(selectText.waitForExistence(timeout: 5), app.debugDescription)
-        selectText.tap()
+        app.tapContextMenuItem(selectText)
         let text = app.textViews["reading.selectText"]
         XCTAssertTrue(text.waitForExistence(timeout: 6), app.debugDescription)
         let menu = app.buttons["reading.selectionMenu"]

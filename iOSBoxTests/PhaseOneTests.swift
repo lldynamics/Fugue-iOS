@@ -607,6 +607,7 @@ final class PhaseOneTests: XCTestCase {
             providers: [p], context: context, options: .init(omitMemory: true, searchQuery: "fixture query")), .sent)
         try await waitForCompletion(engine, c)
         let reply = try XCTUnwrap(c.sortedMessages.last(where: { $0.role == .assistant }))
+        XCTAssertTrue(reply.assistanceMetadata.omittedMemory)
         XCTAssertTrue(reply.assistanceMetadata.requiresManualSearchRetryNotice)
         engine.turns.regenerate(assistantMessage: reply, in: c, providers: [p], context: context)
         try await waitForCompletion(engine, c)

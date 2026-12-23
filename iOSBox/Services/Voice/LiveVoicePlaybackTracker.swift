@@ -102,10 +102,6 @@ final class LiveVoicePlaybackTracker {
         receivedPlaybackEnd && playbackFrames > 0 && renderedItemFrames(pipeline: pipeline) == playbackFrames
     }
 
-    func remainingItemFrames(pipeline: (any LiveVoicePlaybackOutput)?) -> AVAudioFramePosition {
-        playbackFrames - renderedItemFrames(pipeline: pipeline)
-    }
-
     func interrupt(
         pipeline: (any LiveVoicePlaybackOutput)?,
         adapter: (any RealtimeVoiceProtocolAdapter)?,

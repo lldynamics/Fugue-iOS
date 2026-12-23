@@ -196,6 +196,13 @@ private struct MCPServerRow: View {
     }
 }
 
+enum MCPEndpointEdit {
+    static func token(afterChanging old: String, to next: String, current: String) -> String {
+        old.trimmingCharacters(in: .whitespacesAndNewlines) == next.trimmingCharacters(in: .whitespacesAndNewlines)
+            ? current : ""
+    }
+}
+
 private struct MCPServerEditorSheet: View {
     let existing: MCPServerConfig?
     let onSave: (MCPServerConfig, String) throws -> Void
@@ -203,6 +210,13 @@ private struct MCPServerEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var endpointURL: String
+    private var endpointBinding: Binding<String> {
+        Binding(get: { endpointURL }, set: { next in
+            bearerToken = MCPEndpointEdit.token(afterChanging: endpointURL, to: next, current: bearerToken)
+            endpointURL = next
+        })
+    }
+
     @State private var bearerToken: String
     @State private var requireApproval: Bool
     @State private var customHeaders: [CustomHeader]
@@ -247,7 +261,7 @@ private struct MCPServerEditorSheet: View {
                                 ForEach(Self.templates) { tpl in
                                     Button(tpl.title) {
                                         name = tpl.title
-                                        endpointURL = tpl.endpoint
+                                        endpointBinding.wrappedValue = tpl.endpoint
                                         errorText = nil
                                     }
                                     .buttonStyle(.bordered)
@@ -263,14 +277,11 @@ private struct MCPServerEditorSheet: View {
                 Section("基本连接信息") {
                     TextField("名称（如 Notion / GitHub）", text: $name)
                         .accessibilityIdentifier("mcp.editor.name")
-                    TextField("Streamable HTTP 地址（https://...）", text: $endpointURL)
+                    TextField("Streamable HTTP 地址（https://...）", text: endpointBinding)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("mcp.editor.endpoint")
-                        .onChange(of: endpointURL) { old, _ in
-                            if old == existing?.endpointURL { bearerToken = "" }
-                        }
                     SecureField("Bearer Token / API Key（可选）", text: $bearerToken)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

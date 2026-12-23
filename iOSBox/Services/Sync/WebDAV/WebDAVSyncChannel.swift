@@ -42,7 +42,6 @@ final class WebDAVSyncChannel {
     private(set) var remoteMetadata: WebDAVRemoteMetadata?
 
     var localChangeGeneration: UInt64 { changeTracker.localGeneration }
-    var syncedChangeGeneration: UInt64 { changeTracker.syncedGeneration }
     var hasLocalChangesPending: Bool {
         if changeTracker.hasPendingChanges { return true }
         let workspaceChangeID: String

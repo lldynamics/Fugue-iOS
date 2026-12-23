@@ -4,6 +4,47 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
+/// One owner per extension invocation. A provider may finish after the host cancels.
+final class ShareStaging: @unchecked Sendable {
+    private let lock = NSLock()
+    private var closed = false
+    private var file: URL?
+
+    func register(_ url: URL) throws {
+        try lock.withLock {
+            guard !closed, file == nil else { throw CancellationError() }
+            file = url
+        }
+    }
+
+    func close() {
+        let url = lock.withLock {
+            closed = true
+            defer { file = nil }
+            return file
+        }
+        if let url { try? FileManager.default.removeItem(at: url) }
+    }
+
+    deinit { close() }
+
+    static func removeExpired(in directory: URL = FileManager.default.temporaryDirectory, now: Date = Date()) {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
+        )) ?? []
+        for url in files where url.pathExtension == "pdf" {
+            let name = url.deletingPathExtension().lastPathComponent
+            let prefix = "share-staged-"
+            guard name.hasPrefix(prefix), UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
+                  let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  values.isSymbolicLink != true, let modified = values.contentModificationDate,
+                  now.timeIntervalSince(modified) > 86_400 else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
 @MainActor
 enum ShareInputLoader {
     nonisolated private static let maximumSharedImageFileBytes = 24 * 1024 * 1024
@@ -11,7 +52,20 @@ enum ShareInputLoader {
     nonisolated private static let maximumURLLength = 8_192
     nonisolated private static let pdfHeaderMagic = Data("%PDF-".utf8)
 
-    static func load(_ items: [NSExtensionItem]) async throws -> ReadingInput {
+    static func load(_ items: [NSExtensionItem], staging: ShareStaging) async throws -> ReadingInput {
+        do {
+            let input = try await withTaskCancellationHandler {
+                try await read(items, staging: staging)
+            } onCancel: { staging.close() }
+            try Task.checkCancellation()
+            return input
+        } catch {
+            staging.close()
+            throw error
+        }
+    }
+
+    private static func read(_ items: [NSExtensionItem], staging: ShareStaging) async throws -> ReadingInput {
         let providers = items.lazy.flatMap { $0.attachments ?? [] }
         var fallbackText = ""
         var fallbackURL: URL?
@@ -40,7 +94,7 @@ enum ShareInputLoader {
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
                 guard !containsPDF else { throw SystemEntryError.pdfLimit }
-                sharedAttachments.append(try await loadSharedPDF(from: provider))
+                sharedAttachments.append(try await loadSharedPDF(from: provider, staging: staging))
                 containsPDF = true
                 continue
             }
@@ -135,7 +189,7 @@ enum ShareInputLoader {
         }
     }
 
-    private static func loadSharedPDF(from provider: NSItemProvider) async throws -> MessageAttachment {
+    private static func loadSharedPDF(from provider: NSItemProvider, staging: ShareStaging) async throws -> MessageAttachment {
         let suggestedName = provider.suggestedName
         return try await loadFile(from: provider, type: UTType.pdf.identifier) { url in
             guard let fileURL = url, fileURL.isFileURL else { throw SystemEntryError.invalidInput }
@@ -171,6 +225,7 @@ enum ShareInputLoader {
                 }
                 let name = suggestedName.flatMap { $0.isEmpty ? nil : $0 } ?? fileURL.lastPathComponent
                 let stem = String((((name as NSString).lastPathComponent as NSString).deletingPathExtension).prefix(240))
+                try staging.register(stagedURL)
                 let filename = (stem.isEmpty ? "Document" : stem) + ".pdf"
                 return MessageAttachment(
                     kind: .document, fileName: filename, mimeType: "application/pdf",
@@ -247,7 +302,7 @@ enum ShareInputLoader {
         }
     }
 
-    private static func loadURL(_ provider: NSItemProvider, type: String) async throws -> URL? {
+    static func loadURL(_ provider: NSItemProvider, type: String) async throws -> URL? {
         try await loadItem(from: provider, type: type) { item in
             if let url = item as? URL, url.absoluteString.utf8.count <= maximumURLLength { return url }
             if let text = item as? NSString, text.length <= maximumURLLength { return URL(string: text as String) }

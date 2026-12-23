@@ -6,14 +6,15 @@ struct TokenSavingsSettingsView: View {
     @State private var showsPresetDetails = false
     @State private var preferences = AppPreferences.shared
     @Query(sort: \ProviderConfig.sortOrder) private var providers: [ProviderConfig]
-    @Query private var records: [RequestRecord]
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var phase
+    @State private var expanded = false
+    @State private var revision = UUID()
+    @State private var groups: [RequestLedger.TokenUsage]?
+    @State private var usageError: String?
+    private let reference: Date?
 
-    init(now: Date = .now) {
-        let month = Calendar.current.dateInterval(of: .month, for: now) ?? DateInterval(start: now, duration: 0)
-        let start = month.start
-        let end = month.end
-        _records = Query(filter: #Predicate<RequestRecord> { $0.startedAt >= start && $0.startedAt < end })
-    }
+    init(now: Date? = nil) { reference = now }
 
     var body: some View {
         Form {
@@ -113,10 +114,11 @@ struct TokenSavingsSettingsView: View {
             }
 
             Section {
-                DisclosureGroup("按用途查看本月用量") {
-                    let groups = RequestLedger.tokenUsageByKind(records)
-                    if groups.isEmpty { Text("暂无请求记录").foregroundStyle(.secondary) }
-                    ForEach(groups) { usage in
+                DisclosureGroup("按用途查看本月用量", isExpanded: $expanded) {
+                    if let usageError { Text(verbatim: usageError).foregroundStyle(DS.StatusText.error) }
+                    else if groups == nil { ProgressView() }
+                    else if groups?.isEmpty == true { Text("暂无请求记录").foregroundStyle(.secondary) }
+                    ForEach(groups ?? []) { usage in
                         VStack(alignment: .leading, spacing: 4) {
                             LabeledContent(usage.id.title) { Text("\(usage.reported)/\(usage.requests) 次请求已上报") }
                             Text("输入 \(usage.input?.formatted() ?? "—") · 输出 \(usage.output?.formatted() ?? "—") token")
@@ -130,6 +132,27 @@ struct TokenSavingsSettingsView: View {
             }
         }
         .navigationTitle("Token 用量与节省")
+        .onReceive(NotificationCenter.default.modelSaves(in: context.container)) { event in
+            if expanded, event.affectsModels(["RequestRecord"]) { revision = UUID() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            groups = nil
+            revision = UUID()
+        }
+        .onChange(of: phase) { if phase == .active { revision = UUID() } }
+        .task(id: expanded ? revision : nil) {
+            guard expanded else { groups = nil; return }
+            usageError = nil
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                guard let month = LedgerPeriod.month.dateInterval(for: reference ?? .now) else { return }
+                let result = try await RequestLedger.tokenUsage(in: context.container, month: month)
+                try Task.checkCancellation()
+                groups = result
+            } catch {
+                if !Task.isCancelled { groups = nil; usageError = error.localizedDescription }
+            }
+        }
         .onChange(of: preferences.tokenSavingsPreset) { showsPresetDetails = false }
     }
 }

@@ -24,32 +24,10 @@ private final class LockedCounter: @unchecked Sendable {
 }
 
 private final class EnhancementFixtureURLProtocol: URLProtocol {
-    static let lock = NSLock()
-    nonisolated(unsafe) private static var capturedBodies: [[String: Any]] = []
-
-    static func bodies() -> [[String: Any]] {
-        lock.lock(); defer { lock.unlock() }
-        return capturedBodies
-    }
-
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        var bodyData = request.httpBody ?? Data()
-        if let stream = request.httpBodyStream {
-            stream.open(); defer { stream.close() }
-            var buf = [UInt8](repeating: 0, count: 2048)
-            while stream.hasBytesAvailable {
-                let n = stream.read(&buf, maxLength: buf.count)
-                if n <= 0 { break }
-                bodyData.append(contentsOf: buf.prefix(n))
-            }
-        }
-        if let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
-            Self.lock.lock(); Self.capturedBodies.append(json); Self.lock.unlock()
-        }
-
         let path = request.url!.path
         let statusCode = 200
         let contentType = "text/event-stream"

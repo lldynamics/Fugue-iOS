@@ -312,9 +312,8 @@ extension ProviderDetailView {
                         .controlSize(.small)
 
                         Button(role: .destructive) {
-                            provider.removeCustomHeader(id: header.id)
                             do {
-                                try modelContext.save()
+                                try provider.removeCustomHeader(id: header.id) { try modelContext.save() }
                                 saveError = nil
                             } catch {
                                 saveError = error.localizedDescription

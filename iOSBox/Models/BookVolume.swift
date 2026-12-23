@@ -83,10 +83,6 @@ final class BookVolume {
         }
     }
 
-    var referencedCASDigests: Set<String> {
-        Set(chapterManifest.map { $0.blobDigest.lowercased() })
-    }
-
     func chapterText(at index: Int, from store: CASBlobStore = .shared) -> String? {
         BookChapterCASHelper.loadChapter(at: index, manifest: chapterManifest, from: store)?.text
     }

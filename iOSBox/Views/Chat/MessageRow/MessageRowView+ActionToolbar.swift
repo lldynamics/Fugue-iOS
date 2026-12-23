@@ -161,7 +161,7 @@ extension MessageRowView {
                               systemImage: copiedToastText == nil ? "doc.on.doc" : "checkmark")
                             .labelStyle(.iconOnly)
                             .font(.footnote.weight(.medium))
-                            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                            .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -192,123 +192,32 @@ extension MessageRowView {
                         }
                     }
                 }
+                if let bookmark = actions.onToggleBookmark {
+                    Button(action: bookmark) {
+                        Image(systemName: meta.isBookmarked ? "bookmark.fill" : "bookmark")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(meta.isBookmarked ? preferences.accentTheme.readableText : DS.Surface.inkSecondary)
+                            .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel(meta.isBookmarked ? Text("取消收藏") : Text("收藏消息"))
+                    .accessibilityAddTraits(meta.isBookmarked ? .isSelected : [])
+                    .accessibilityIdentifier("reply.bookmark")
+                }
                 Menu {
-                    if canCheckClaim {
-                        Button("逐条核对出处") {
-                            actions.onPresentSheet?(.claimCheck(
-                                id: UUID(),
-                                message: message,
-                                text: inlineSelection.text ?? message.content,
-                                version: .init(message),
-                                sources: resolvedClaimSources(),
-                                onOpenCitation: actions.onOpenCitation
-                            ))
-                        }
-                    }
                     if !message.content.isEmpty {
-                        if let mark = actions.onMarkStageConclusion {
-                            Button("标记为阶段结论") { mark(inlineSelection.text) }
-                                .accessibilityIdentifier("reply.stageConclusion")
-                        }
-                        Button("用这段练习") {
-                            let origin = message.conversation.map { QuoteOrigin.message(conversationID: $0.id, messageID: message.id) }
-                            actions.onPresentSheet?(.practiceMaterial(LearningMaterial(
-                                text: inlineSelection.text ?? message.content,
-                                sourceTitle: message.conversation?.title ?? exportSpeaker,
-                                origin: origin
-                            )))
-                        }
-                        .accessibilityIdentifier("reply.practiceMaterial")
-                        Button("成果文档") {
-                            actions.onPresentSheet?(.workDocument(
-                                WorkDocument(
-                                    title: message.conversation?.title ?? exportSpeaker,
-                                    body: inlineSelection.text ?? message.content,
-                                    projectID: message.conversation?.assistanceSettings.project?.id
-                                ),
-                                message: message
-                            ))
-                        }
-                        Button("选择会议待办") { actions.onPresentSheet?(.meetingReminders(message)) }
-                    }
-                    Button("在本机处理选文") {
-                        actions.onPresentSheet?(.workshop(id: UUID(), text: inlineSelection.text ?? message.content))
-                    }
-                    // Frequent, non-destructive actions sit in one compact row at the top of the menu.
-                    if !message.content.isEmpty || actions.onToggleBookmark != nil {
-                        ControlGroup {
-                            if !message.content.isEmpty {
-                                MessageSpeakMenuButton(
-                                    messageID: message.id,
-                                    text: message.content,
-                                    personaID: meta.groupMemberID,
-                                    onToggleSpeak: actions.onToggleSpeak
-                                )
-                            }
-                            if let onToggleBookmark = actions.onToggleBookmark {
-                                Button {
-                                    onToggleBookmark()
-                                } label: {
-                                    Label(
-                                        meta.isBookmarked ? String(localized: "取消收藏") : String(localized: "收藏消息"),
-                                        systemImage: meta.isBookmarked ? "bookmark.slash" : "bookmark"
-                                    )
-                                }
-                            }
-                            if !message.content.isEmpty {
-                                Button {
-                                    actions.onPresentSheet?(.textSelection(id: UUID(), text: message.content, onQuote: actions.onQuote))
-                                } label: {
-                                    Label("选择文本", systemImage: "selection.pin.in.out")
-                                }
-                            }
-                        }
-                        .controlGroupStyle(.compactMenu)
-                    }
-
-                    Section {
-                        if let retry = actions.onRegenerate {
-                            regenerateMenu(retry)
-                        }
-                        Button("回复详情") { showReplyDetails = true }
-                            .accessibilityIdentifier("reply.details")
-                    }
-
-                    if !message.content.isEmpty {
-                        Section {
-                            Button {
-                                UIPasteboard.general.string = message.content
-                                triggerCopiedToast(String(localized: "已复制 Markdown"))
-                            } label: {
-                                Label("复制 Markdown 原文", systemImage: "doc.on.doc")
-                            }
-                            Button {
-                                exportSinglePDF(speaker: exportSpeaker)
-                            } label: {
-                                Label("导出 PDF 文档", systemImage: "doc.richtext")
-                            }
-                        }
-                    }
-
-                    Section {
-                        forkConversationMenuButton()
-                        toggleExcludeContextMenuButton(meta: meta)
-                    }
-
-                    if let onDeleteMessage = actions.onDeleteMessage {
-                        Section {
-                            Button(role: .destructive) {
-                                onDeleteMessage()
-                            } label: {
-                                Label("删除此条消息", systemImage: "trash")
-                            }
-                        }
-                    }
+                        processingMenu(meta: meta, canCheckClaim: canCheckClaim)
+                        collectionMenu(meta: meta, speaker: exportSpeaker)
+                    } else if canCheckClaim { claimCheckButton }
+                    managementMenu(meta: meta)
+                    if !message.content.isEmpty { sharingMenu(speaker: exportSpeaker) }
                 } label: {
                     Label("更多", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                         .font(.footnote.weight(.medium))
-                        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                        .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
                         .contentShape(Rectangle())
                 }
                 .hoverEffect(.highlight)
@@ -325,6 +234,99 @@ extension MessageRowView {
             }
         }
         .padding(.top, 2)
+    }
+
+    private var claimCheckButton: some View {
+        Button("逐条核对出处") {
+            actions.onPresentSheet?(.claimCheck(
+                id: UUID(), message: message, text: inlineSelection.text ?? message.content,
+                version: .init(message), sources: resolvedClaimSources(), onOpenCitation: actions.onOpenCitation
+            ))
+        }
+    }
+
+    private func processingMenu(meta: AssistanceMetadata, canCheckClaim: Bool) -> some View {
+        Menu {
+            Button {
+                actions.onPresentSheet?(.textSelection(id: UUID(), text: message.content, onQuote: actions.onQuote))
+            } label: {
+                Label("选择文本", systemImage: "selection.pin.in.out")
+            }
+            MessageSpeakMenuButton(messageID: message.id, text: message.content, personaID: meta.groupMemberID,
+                                   onToggleSpeak: actions.onToggleSpeak)
+            if canCheckClaim { claimCheckButton }
+            Divider()
+            ForEach(ModelWorkshop.LocalAction.allCases) { action in
+                Button {
+                    actions.onPresentSheet?(.workshop(id: UUID(), text: inlineSelection.text ?? message.content, action: action))
+                } label: {
+                    Label { Text(verbatim: action.title) } icon: { Image(systemName: action.symbol) }
+                }
+            }
+        } label: { Label("内容处理", systemImage: "textformat") }
+        .accessibilityIdentifier("reply.process")
+    }
+
+    private func collectionMenu(meta: AssistanceMetadata, speaker: String) -> some View {
+        Menu {
+            userBookmarkMenuButton(meta: meta)
+            Button {
+                actions.onPresentSheet?(.workDocument(
+                    WorkDocument(title: message.conversation?.title ?? speaker,
+                                 body: inlineSelection.text ?? message.content,
+                                 projectID: message.conversation?.assistanceSettings.project?.id),
+                    message: message
+                ))
+            } label: { Label("成果文档", systemImage: "doc.text") }
+            Button {
+                actions.onPresentSheet?(.collect(id: UUID(), text: inlineSelection.text ?? message.content))
+            } label: { Label("加入项目或学习目标", systemImage: "folder.badge.plus") }
+            .accessibilityIdentifier("reply.collect")
+            if let mark = actions.onMarkStageConclusion {
+                Button("标记为阶段结论") { mark(inlineSelection.text) }
+                    .accessibilityIdentifier("reply.stageConclusion")
+            }
+            Button("用这段练习") {
+                let origin = message.conversation.map { QuoteOrigin.message(conversationID: $0.id, messageID: message.id) }
+                actions.onPresentSheet?(.practiceMaterial(LearningMaterial(
+                    text: inlineSelection.text ?? message.content,
+                    sourceTitle: message.conversation?.title ?? speaker, origin: origin
+                )))
+            }
+            .accessibilityIdentifier("reply.practiceMaterial")
+            Button("选择会议待办") { actions.onPresentSheet?(.meetingReminders(message)) }
+        } label: { Label("资料沉淀", systemImage: "tray.and.arrow.down") }
+        .accessibilityIdentifier("reply.organize")
+    }
+
+    private func managementMenu(meta: AssistanceMetadata) -> some View {
+        Menu {
+            if let retry = actions.onRegenerate { regenerateMenu(retry) }
+            Button("回复详情") { showReplyDetails = true }
+                .accessibilityIdentifier("reply.details")
+            forkConversationMenuButton()
+            toggleExcludeContextMenuButton(meta: meta)
+            userDeleteMenuButton()
+        } label: { Label("对话管理", systemImage: "bubble.left.and.bubble.right") }
+        .accessibilityIdentifier("reply.manage")
+    }
+
+    private func sharingMenu(speaker: String) -> some View {
+        Menu {
+            Button {
+                UIPasteboard.general.string = message.content
+                triggerCopiedToast(String(localized: "已复制 Markdown"))
+            } label: { Label("复制 Markdown 原文", systemImage: "doc.on.doc") }
+            Button { exportSinglePDF(speaker: speaker) } label: {
+                Label("导出 PDF 文档", systemImage: "doc.richtext")
+            }
+            if message.conversation != nil {
+                Button { actions.onPresentSheet?(.shareImage(message)) } label: {
+                    Label("预览分享图片", systemImage: "photo")
+                }.accessibilityIdentifier("reply.image")
+            }
+        } label: { Label("分享", systemImage: "square.and.arrow.up") }
+        .accessibilityIdentifier("reply.share")
     }
 
     var replySelectionContext: ReplySelectionContext? {
@@ -376,7 +378,7 @@ extension MessageRowView {
             Image(systemName: icon).accessibilityLabel(Text(title))
         }
         .font(.footnote.weight(.medium))
-        .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+        .frame(minWidth: DS.TouchTarget.minimum + 2, minHeight: DS.TouchTarget.minimum + 2)
         .contentShape(Rectangle())
     }
 

@@ -201,14 +201,13 @@ struct AppearanceSettingsView: View {
             } header: {
                 Text("界面模式")
             } footer: {
-                Text("开启后收起新建群聊、邀请和部分对话工具。用量可在设置中查看。")
+                Text("收起部分对话工具和用量快捷入口。仍可在设置中查看用量。")
             }
 
             Section {
                 Toggle("语习私教", isOn: $preferences.moduleEnglishCoachEnabled)
                 if !preferences.showsFriendsWorkspace { DisabledCoachJournalLink() }
                 Toggle("书中好友与角色目录", isOn: $preferences.moduleBookFriendsEnabled)
-                Toggle("圆桌沙龙", isOn: $preferences.moduleGroupChatEnabled)
                 Toggle("侧栏用量快捷入口", isOn: $preferences.moduleUsageTabEnabled)
             } header: {
                 Text("空间模块开关")

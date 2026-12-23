@@ -226,6 +226,18 @@ struct SentDocumentPreviewSheet: View {
     let attachment: MessageAttachment
     @Environment(\.dismiss) private var dismiss
     @State private var pdfData: Data?
+    @State private var chunks: [String] = []
+
+    nonisolated static func textChunks(_ text: String) -> [String] {
+        var start = text.startIndex
+        var result: [String] = []
+        while start < text.endIndex {
+            let end = text.index(start, offsetBy: 4_096, limitedBy: text.endIndex) ?? text.endIndex
+            result.append(String(text[start..<end]))
+            start = end
+        }
+        return result
+    }
     @State private var textContent: String?
     @State private var isLoading = true
     @State private var copied = false
@@ -241,11 +253,14 @@ struct SentDocumentPreviewSheet: View {
                         .ignoresSafeArea(edges: .bottom)
                 } else if let textContent, !textContent.isEmpty {
                     ScrollView {
-                        Text(verbatim: textContent)
-                            .font(.callout)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(chunks.indices, id: \.self) { index in
+                                Text(verbatim: chunks[index])
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }.padding()
                     }
                 } else {
                     ContentUnavailableView {
@@ -275,15 +290,16 @@ struct SentDocumentPreviewSheet: View {
             }
             .task(id: attachment.id) {
                 let item = attachment
-                let (loadedPDF, loadedText) = await Task.detached(priority: .userInitiated) {
+                let (loadedPDF, loadedText, parts) = await Task.detached(priority: .userInitiated) {
                     let pdf = item.mimeType == "application/pdf"
                         ? item.hydratedData(from: .shared, maximumBytes: MessageAttachment.maximumRequestBinaryBytes)
                         : nil
                     let text = item.hydratedExtractedText(from: .shared)
-                    return (pdf, text)
+                    return (pdf, text, pdf == nil ? Self.textChunks(text ?? "") : [])
                 }.value
                 guard !Task.isCancelled else { return }
                 pdfData = loadedPDF
+                chunks = parts
                 textContent = loadedText
                 isLoading = false
             }
@@ -400,8 +416,23 @@ struct MessageRowSheetHost: ViewModifier {
                     }
                 case .workDocument(let doc, let message):
                     WorkDocumentEditor(seed: doc, message: message)
-                case .workshop(_, let text):
-                    NavigationStack { ModelWorkshop(mode: .local, input: text) }
+                case .workshop(_, let text, let action):
+                    NavigationStack {
+                        ModelWorkshop(mode: .local, input: text, action: action)
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { sheet = nil } } }
+                    }
+                case .collect(_, let text):
+                    NavigationStack {
+                        Form {
+                            CollectActions(text: text)
+                            Section("选中内容") { Text(verbatim: text).textSelection(.enabled) }
+                        }
+                        .navigationTitle("加入项目或学习目标")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { Button("完成") { sheet = nil } }
+                    }
+                case .shareImage(let message):
+                    ReplyImagePreview(message: message)
                 case .meetingReminders(let message):
                     MeetingRemindersSheet(reply: message)
                 case .practiceMaterial(let material):

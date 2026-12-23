@@ -174,6 +174,45 @@ enum TokenEstimator {
         return Int(ceil(total))
     }
 
+    /// Pure draft work shared by the composer and model picker. SwiftData objects never
+    /// cross actors, and the synchronous send review uses the same calculation.
+    struct DraftInput: Equatable, Sendable {
+        let text: String
+        let attachments: [MessageAttachment]
+        let quote: String?
+        let materials: [ChatMaterial]?
+        let group: Bool
+        let windowAPI: APIProtocolType
+
+        func measure(for apis: Set<APIProtocolType>) -> DraftMeasurement {
+            let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let excerpt = quote?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = PromptAssembler.promptContent(question,
+                quotedExcerpt: excerpt.map { ChatMaterial.excerpt($0, items: materials) },
+                separator: group ? "\n" : "\n\n")
+            let questionTokens = estimateTokens(for: question)
+            let textTokens = body == question ? questionTokens : estimateTokens(for: body)
+            var payload: [APIProtocolType: Int] = [:]
+            for api in apis.union([windowAPI]) {
+                payload[api] = attachments.isEmpty ? textTokens : estimateTokens(
+                    for: body, attachments: attachments, api: api, estimateStoredDocumentText: true)
+            }
+            return DraftMeasurement(hasBody: !body.isEmpty, question: questionTokens,
+                                    text: textTokens, payload: payload)
+        }
+
+        @concurrent func measureInBackground(for apis: Set<APIProtocolType>) async -> DraftMeasurement {
+            measure(for: apis)
+        }
+    }
+
+    struct DraftMeasurement: Sendable {
+        let hasBody: Bool
+        let question: Int
+        let text: Int
+        let payload: [APIProtocolType: Int]
+    }
+
     @MainActor
     static func estimateUpcomingInput(
         conversation: Conversation,
@@ -188,7 +227,8 @@ enum TokenEstimator {
         quotedMaterials: [ChatMaterial]? = nil,
         historySelection: TurnHistorySelection? = nil,
         retryReplyID: UUID? = nil,
-        review: TurnReviewPrompt? = nil
+        review: TurnReviewPrompt? = nil,
+        measuredDraft: DraftMeasurement? = nil
     ) -> Estimate {
         let effectiveTarget = target ?? (conversation.isGroupMode ? conversation.activeGroupMembers.first?.target : nil)
             ?? conversation.primaryTarget
@@ -260,25 +300,26 @@ enum TokenEstimator {
                 tokens += estimateTokens(for: tool.name + " " + tool.description + " " + tool.parametersSchemaJSON)
             }
         }
-        let quote = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = PromptAssembler.promptContent(draftText.trimmingCharacters(in: .whitespacesAndNewlines),
-                                            quotedExcerpt: quote.map { ChatMaterial.excerpt($0, items: quotedMaterials) },
-                                            separator: conversation.isGroupMode ? "\n" : "\n\n")
-        // Match PromptHistoryWindow's anchor charge without reading any binary payloads.
-        // An unlimited window keeps the same cached history across all keystrokes.
         let budget = AppPreferences.shared.historyTextBudget
         let windowAPI = conversation.isGroupMode ? .openAICompatible : conversation.primaryTarget?.protocolType ?? .openAICompatible
-        let charge = budget > 0 ? min(budget, estimateTokens(for: body, attachments: attachments,
-                                                            api: windowAPI, estimateStoredDocumentText: true) + 4) : nil
+        let measured: DraftMeasurement
+        if let measuredDraft, measuredDraft.payload[api] != nil, measuredDraft.payload[windowAPI] != nil {
+            measured = measuredDraft
+        } else {
+            measured = DraftInput(text: draftText, attachments: attachments, quote: quotedText,
+                                  materials: quotedMaterials, group: conversation.isGroupMode, windowAPI: windowAPI)
+                .measure(for: [api])
+        }
+        let charge = budget > 0 ? min(budget, (measured.payload[windowAPI] ?? 0) + 4) : nil
         let history = historyTokens(in: conversation, hasMedia: attachments.contains(where: \.hasBinaryPayload),
-                                    hasBody: !body.isEmpty, api: api, selection: historySelection, draftCost: charge, retryReplyID: retryReplyID)
-        let payload = estimateTokens(for: body, attachments: attachments, api: api, estimateStoredDocumentText: true)
+                                    hasBody: measured.hasBody, api: api, selection: historySelection, draftCost: charge, retryReplyID: retryReplyID)
+        let payload = measured.payload[api] ?? 0
         tokens += history + payload
         var estimate = pricedEstimate(tokens: tokens, target: effectiveTarget, providers: providers)
         estimate.history = history
         estimate.memory = memoryTokens
-        estimate.question = estimateTokens(for: draftText.trimmingCharacters(in: .whitespacesAndNewlines))
-        let textTokens = estimateTokens(for: body)
+        estimate.question = measured.question
+        let textTokens = measured.text
         estimate.references = max(0, textTokens - estimate.question)
         estimate.attachments = max(0, payload - textTokens)
         return estimate

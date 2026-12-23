@@ -184,13 +184,21 @@ enum SavedLibraryDraft {
     }
 
     static func create(materials parts: [ChatMaterial], in context: ModelContext,
+                       project: ChatProject? = nil,
                        store: ChatDraftStore = .shared) throws -> Conversation {
         guard let text = ChatMaterial.composed(parts) else { throw ChatMaterial.Failure.limit }
         guard PersistenceController.canCommitUserData(in: context) else { throw CocoaError(.fileWriteNoPermission) }
-        let chat = Conversation()
-        chat.assistanceSettings.usePersonalMemory = false
-        chat.assistanceSettings.scopedMemoryIDs = []
-        // No source documents, model request, or memory access are attached. Just the chosen excerpt.
+        let chat: Conversation
+        if let project {
+            guard try ChatProject.current(id: project.id, in: context) == project else { throw ChatMaterial.Failure.changed }
+            let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
+            chat = try project.makeChat(providers: providers, books: context.fetch(FetchDescriptor<BookVolume>()))
+        } else {
+            chat = Conversation()
+            chat.assistanceSettings.usePersonalMemory = false
+            chat.assistanceSettings.scopedMemoryIDs = []
+        }
+        // Both paths create a draft. Project defaults are an explicit opt-in.
         do {
             try store.save(.init(quotedText: text, quoteOrigin: parts.count == 1 ? parts[0].origin : nil,
                                  quotedMaterials: parts), for: chat.id)
@@ -225,8 +233,8 @@ struct SavedLibraryView: View {
                                  retryLoading: failed ? { version &+= 1 } : nil,
                                  savedUsage: { useSaved = $0 })
         }
-        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
-            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation", "BookVolume"], in: context.container) {
+        .onReceive(NotificationCenter.default.modelSaves(in: context.container)) { event in
+            if event.affectsModels(["Conversation", "ChatMessage", "ReadingAnnotation", "BookVolume"]) {
                 version &+= 1
             }
         }
@@ -268,12 +276,10 @@ struct SavedLibraryContents: View {
         let query: String
     }
 
-    private enum LibraryScope: Hashable { case all, books, saved, conversations }
-    @State private var scope: LibraryScope = .all
     @State private var searchHit: BookSearchHit?
     @FocusState private var searchFocused: Bool
     @State private var query = ""
-    @State private var selection: [String] = []
+    @State private var selection: [SavedLibraryItem] = []
     @State private var collected: WorkDocument?
     @State private var showCollect = false
     @State private var choosing = false
@@ -284,12 +290,11 @@ struct SavedLibraryContents: View {
     @State private var error: String?
     @State private var export: ReadingNotesDocument?
 
-    private var showingSaved: Bool { search == nil || scope == .saved }
+    private var showingSaved: Bool { search == nil }
 
     private var fieldPrompt: Text {
         if showingSaved { return Text("搜索收藏、摘录或批注") }
-        if scope == .all { return Text("搜索书架、收藏、对话和文档") }
-        return scope == .books ? Text("搜索书名或章节") : Text("搜索对话")
+        return Text("搜索书架、收藏、对话和文档")
     }
 
     private var searchSection: some View {
@@ -318,18 +323,6 @@ struct SavedLibraryContents: View {
             }
             .frame(minHeight: DS.TouchTarget.minimum)
             .listRowBackground(DS.Surface.card)
-            if search != nil {
-                Picker("搜索范围", selection: $scope) {
-                    Text("全部").tag(LibraryScope.all)
-                    Text("书架").tag(LibraryScope.books)
-                    Text("已保存").tag(LibraryScope.saved)
-                    Text("对话").tag(LibraryScope.conversations)
-                }
-                .pickerStyle(.segmented)
-                .disabled(choosing)
-                .accessibilityIdentifier("library.search.scope")
-                .listRowBackground(DS.Surface.card)
-            }
         } footer: {
             if showingSaved {
                 Text("这里只搜索你主动保存的资料，不搜索个人记忆。")
@@ -364,6 +357,15 @@ struct SavedLibraryContents: View {
             }
         }
         .onChange(of: showingSaved, initial: true) { _, value in savedUsage?(value) }
+        .onChange(of: snapshot.id) {
+            guard !loadingSaved, retryLoading == nil, !selection.isEmpty else { return }
+            let remaining = selection.filter { snapshot.items.contains($0) }
+            if remaining.count != selection.count {
+                selection = remaining
+                showCollect = false
+                error = String(localized: "已移除变更或失效的资料，其余选择已保留。")
+            }
+        }
         // Keep the reader on the search stack. Lazy result rows can disappear as the keyboard closes.
         .navigationDestination(item: $searchHit) { hit in
             if let search {
@@ -397,7 +399,7 @@ struct SavedLibraryContents: View {
         }
         .sheet(isPresented: $showCollect) {
             NavigationStack {
-                let current = selection.compactMap { id in snapshot.items.first(where: { $0.id == id }) }
+                let current = selection.filter { snapshot.items.contains($0) }
                 let text = current.map(\.quoteText).joined(separator: "\n\n")
                 Form {
                     if current.count == selection.count {
@@ -420,28 +422,19 @@ struct SavedLibraryContents: View {
 
     @ViewBuilder
     private func scopedList(_ items: [SavedLibraryItem], searching: Bool) -> some View {
-        if let search, scope == .all {
+        if let search {
             KnowledgeFinderList(onMessage: onOpenMessage, open: search.openConversation,
                                 onBookHit: { searchHit = $0 }, query: $query) { searchSection }
         } else {
             List { scopedRows(items, searching: searching) }
+                .accessibilityIdentifier("library.saved.list")
         }
     }
 
     @ViewBuilder
     private func scopedRows(_ items: [SavedLibraryItem], searching: Bool) -> some View {
         searchSection
-        if let search, !showingSaved {
-            let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !keyword.isEmpty {
-                LibraryIndexResults(
-                    query: HistorySearchQuery(text: keyword, scope: scope == .books ? .books : .conversations,
-                                              includeReasoning: false),
-                    openConversation: search.openConversation, openMessage: onOpenMessage,
-                    openBookHit: { searchHit = $0 }
-                )
-            }
-        } else if let retryLoading {
+        if let retryLoading {
             Button("资料加载失败，点击重试", action: retryLoading)
         } else if searching || loadingSaved {
             ProgressView().frame(maxWidth: .infinity).listRowBackground(DS.Surface.card)
@@ -454,18 +447,18 @@ struct SavedLibraryContents: View {
             ForEach(items) { item in
                 if choosing && item.canQuote {
                     Button {
-                        if let index = selection.firstIndex(of: item.id) { selection.remove(at: index) }
-                        else if selection.count < ChatMaterial.maximum { selection.append(item.id) }
+                        if let index = selection.firstIndex(of: item) { selection.remove(at: index) }
+                        else if selection.count < ChatMaterial.maximum { selection.append(item) }
                         else { error = ChatMaterial.Failure.limit.localizedDescription }
                     } label: {
                         HStack {
-                            if let index = selection.firstIndex(of: item.id) {
+                            if let index = selection.firstIndex(of: item) {
                                 Image(systemName: "\(index + 1).circle.fill")
                             } else { Image(systemName: "circle") }
                             Text(verbatim: item.quoteText).lineLimit(4).foregroundStyle(.primary)
                         }
                     }.accessibilityIdentifier("library.saved.select")
-                    .accessibilityAddTraits(selection.contains(item.id) ? .isSelected : [])
+                    .accessibilityAddTraits(selection.contains(item) ? .isSelected : [])
                 } else if choosing && !item.attachmentLabels.isEmpty {
                     // Keep an attachment-only search match visible even when it cannot be quoted.
                     VStack(alignment: .leading, spacing: DS.Spacing.xs) {
@@ -487,7 +480,6 @@ struct SavedLibraryContents: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(DS.Surface.canvas.ignoresSafeArea())
-        .accessibilityIdentifier("library.saved.list")
         .navigationTitle(search == nil ? Text("已保存资料") : Text("搜索资料库"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -510,7 +502,7 @@ struct SavedLibraryContents: View {
         }
         .safeAreaInset(edge: .bottom) {
             if choosing {
-                let selected = selection.compactMap { id in snapshot.items.first { $0.id == id } }
+                let selected = selection.filter { snapshot.items.contains($0) }
                 HStack {
                     Menu {
                         Button("导出 Markdown") { export = ReadingNotesDocument(markdown: SavedLibraryItem.markdown(selected)) }
@@ -527,8 +519,11 @@ struct SavedLibraryContents: View {
                     Spacer()
                     Button("组合提问（\(selection.count)）") {
                         do {
-                            let current = selection.compactMap { id in snapshot.items.first(where: { $0.id == id }) }
-                            guard current.count == selection.count else { throw ChatMaterial.Failure.changed }
+                            let current = selection.filter { snapshot.items.contains($0) }
+                            guard current.count == selection.count,
+                                  try current.allSatisfy({ try SavedLibraryItem.current($0.id, in: context) == $0 }) else {
+                                throw ChatMaterial.Failure.changed
+                            }
                             try onQuote(current)
                         } catch { self.error = error.localizedDescription }
                     }

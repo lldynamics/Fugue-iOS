@@ -150,14 +150,6 @@ struct BookSearchHit: Identifiable, Hashable, Sendable {
 struct GlobalSearchResults: Sendable {
     var conversations: [ConversationSearchResult] = []
     var books: [BookSearchHit] = []
-
-    var isEmpty: Bool {
-        conversations.isEmpty && books.isEmpty
-    }
-
-    var totalCount: Int {
-        conversations.count + books.count
-    }
 }
 
 struct HistorySearchQuery: Equatable, Sendable {

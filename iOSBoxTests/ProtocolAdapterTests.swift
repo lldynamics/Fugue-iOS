@@ -100,10 +100,50 @@ final class ProtocolAdapterTests: XCTestCase {
             thinkingBudgetTokens: 6000
         )
         let body = OpenAICompatibleAdapter.buildRequestBody(req)
-        XCTAssertEqual((body["reasoning"] as? [String: Any])?["max_tokens"] as? Int, 6000)
+        XCTAssertEqual((body["reasoning"] as? [String: Any])?["max_tokens"] as? Int, 3976)
+        let larger = makeRequest(baseURL: req.baseURL, modelID: req.modelID, supportsReasoning: true,
+                                 maxOutputTokens: 8192, thinkingBudgetTokens: 6000)
+        XCTAssertEqual((OpenAICompatibleAdapter.reasoningParameters(for: larger)["reasoning"] as? [String: Int])?["max_tokens"], 6000)
         XCTAssertNil(body["reasoning_effort"])
         XCTAssertEqual(body["max_tokens"] as? Int, 5000)
         XCTAssertNil(body["temperature"], "o-series via OpenRouter still must not get temperature")
+    }
+
+    func testReasoningBudgetReservesResponseSpaceAndOmitsImpossibleBudget() {
+        for limit in [512, 1024, 2048, 4096] {
+            let request = makeRequest(baseURL: "https://example.com", modelID: "qwen3-32b",
+                                      supportsReasoning: true, maxOutputTokens: limit, thinkingBudgetTokens: 8000)
+            let parameters = OpenAICompatibleAdapter.reasoningParameters(for: request)
+            XCTAssertEqual(parameters["enable_thinking"] as? Bool, limit > 1024)
+            XCTAssertEqual(parameters["thinking_budget"] as? Int, limit > 1024 ? limit - 1024 : nil)
+        }
+    }
+
+    func testCompletedResponseReplacesUnindexedReplayAndDeduplicatesItems() throws {
+        var state = OpenAIResponsesAdapter.StreamParserState()
+        let reason = ["type": "reasoning", "id": "r1"]
+        let call = ["type": "function_call", "id": "f1", "name": "test", "call_id": "c1", "arguments": "{}"]
+        try state.retain(reason, at: nil)
+        try state.retain(call, at: nil)
+        let output = [["type": "image_generation_call"], reason, reason, call]
+        _ = try OpenAIResponsesAdapter.parseSSEEventObject(
+            ["type": "response.completed", "response": ["output": output]], state: &state)
+        guard case .responsesToolOutput(let items, let ids) = state.replayEvent() else {
+            return XCTFail("missing replay")
+        }
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(ids, ["c1"])
+        XCTAssertEqual(SSEDecoder.streamLimit(forEventLimit: 20 * 1024 * 1024), 60 * 1024 * 1024)
+        XCTAssertEqual(SSEDecoder.streamLimit(forEventLimit: Int.max), 60 * 1024 * 1024)
+    }
+
+    func testUnavailableBillingUsageNeverReportsTheLimitAsRemaining() throws {
+        let subscription = Data(#"{"hard_limit_usd":120}"#.utf8)
+        XCTAssertThrowsError(try ProviderBalanceService.parseOpenAICompatibleBilling(subscriptionData: subscription, usageData: nil))
+        XCTAssertThrowsError(try ProviderBalanceService.parseOpenAICompatibleBilling(subscriptionData: subscription, usageData: Data("{}".utf8)))
+        let zero = try ProviderBalanceService.parseOpenAICompatibleBilling(subscriptionData: subscription,
+                                                                          usageData: Data(#"{"total_usage":0}"#.utf8))
+        XCTAssertEqual(zero.available, 120)
     }
 
     func testQwen3HybridGetsEnableThinkingButFixedModeVariantsDoNot() {

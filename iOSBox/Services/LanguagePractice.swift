@@ -104,18 +104,6 @@ enum LanguagePractice {
     {"type":"object","properties":{"cards":{"type":"array","items":{"type":"object","properties":{"source":{"type":"integer"},"quote":{"type":"string"},"expression":{"type":"string"},"note":{"type":"string"}},"required":["source","quote","expression","note"],"additionalProperties":false}}},"required":["cards"],"additionalProperties":false}
     """#
 
-    private static let excludedGeminiSubstrings = ["live", "native-audio", "embed", "tts", "imagen"]
-
-    static func reviewModels(for provider: ProviderConfig) -> [ModelSpec] {
-        if provider.protocolType == .gemini {
-            return provider.enabledModels.filter { spec in
-                let lower = spec.id.lowercased()
-                return lower.contains("gemini") && !excludedGeminiSubstrings.contains { lower.contains($0) }
-            }
-        }
-        return provider.enabledModels.filter { OpenAICompatibleAdapter.isOpenAIChatModel($0.id) }
-    }
-
     static func saveTranscript(_ lines: [LiveVoiceLine], model: String, lesson: PracticeLesson? = nil,
                                target: ResolvedModelTarget? = nil, id: UUID = UUID(), in context: ModelContext) throws -> Conversation {
         let title = lesson.map { String(localized: "口语练习 · \($0.profile.trimmedScene)") } ?? String(localized: "实时语音 · \(model)")

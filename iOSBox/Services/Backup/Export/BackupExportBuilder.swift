@@ -98,15 +98,24 @@ enum BackupExportBuilder {
     }
 
     static func payloadWithSecrets(archive: BackupArchive, context: ModelContext,
-                                   mcpTokensSnapshot: [String: String]? = nil) throws -> EncryptedBackupFullPayload {
+                                   mcpTokensSnapshot: [String: String]? = nil,
+                                   read: (String) -> KeychainService.SecretReadState = KeychainService.shared.readSecretState(account:)) throws -> EncryptedBackupFullPayload {
+        func secret(_ account: String) throws -> String {
+            switch read(account) {
+            case .value(let value): return value
+            case .missing: return ""
+            case .unavailable: throw BackupError.credentialsUnavailable
+            }
+        }
+
         let providers = try context.fetch(FetchDescriptor<ProviderConfig>(sortBy: [SortDescriptor(\.sortOrder)]))
 
-        let bundles: [BackupProviderSecretBundle] = providers.map { p in
+        let bundles: [BackupProviderSecretBundle] = try providers.map { p in
             var headerSecrets: [String: String] = [:]
             for header in p.customHeaders {
                 if header.isSecret {
-                    let secret = KeychainService.shared.loadSecret(
-                        account: KeychainService.headerAccount(providerID: p.credentialID, headerID: header.id)
+                    let secret = try secret(
+                        KeychainService.headerAccount(providerID: p.credentialID, headerID: header.id)
                     )
                     if !secret.isEmpty {
                         headerSecrets[header.id.uuidString] = secret
@@ -115,21 +124,25 @@ enum BackupExportBuilder {
                     headerSecrets[header.id.uuidString] = header.value
                 }
             }
-            let extras = p.extraAPIKeys
+            let key = p.usesChatGPTPlan ? "" : try secret(p.credentialID.uuidString)
+            let raw = try secret(KeychainService.extraKeysAccount(providerID: p.credentialID))
+            let extras: [String]
+            do { extras = try KeychainService.decodeExtraAPIKeys(raw).filter(p.matchesIssuer) }
+            catch { throw BackupError.credentialsUnavailable }
             let customTimeout = p.idleTimeoutSeconds
             return BackupProviderSecretBundle(
                 providerID: p.id,
                 rawBaseURL: p.baseURL,
                 isEnabled: p.isEnabled,
-                apiKey: p.apiKey,
+                apiKey: p.matchesIssuer(key) ? key : "",
                 extraAPIKeys: extras.isEmpty ? nil : extras,
                 idleTimeoutSeconds: customTimeout > 0 ? customTimeout : nil,
                 secretHeaders: headerSecrets
             )
         }
 
-        let tavilyKey = KeychainService.shared.loadSecret(account: TavilySearchClient.keychainAccount)
-        let extraSearch = WebSearchClient.exportExtraSearchSecrets()
+        let tavilyKey = try secret(TavilySearchClient.keychainAccount)
+        let extraSearch = try WebSearchClient.exportExtraSearchSecrets(read: secret)
         let searxngURL = WebSearchClient.searxngBaseURL()
         let isPersistent = !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly)
         let mcpTokens = isPersistent ? try (mcpTokensSnapshot ?? MCPServerStore.exportBearerTokens(for: archive.mcpServers ?? [])) : [:]

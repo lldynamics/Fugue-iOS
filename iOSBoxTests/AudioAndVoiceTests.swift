@@ -173,6 +173,16 @@ final class AudioAndVoiceTests: XCTestCase {
     }
 
     @MainActor
+    func testDroppingRecorderCancelsPendingPreviewOwner() {
+        let session = VoiceAudioSession(configure: { _, _, _ in }, deactivate: {})
+        var recorder: AudioRecorderService? = AudioRecorderService(audioSession: session)
+        recorder?.togglePreviewPlayback(data: Data([0]))
+        XCTAssertNotNil(session.owner)
+        recorder = nil
+        XCTAssertNil(session.owner)
+    }
+
+    @MainActor
     func testPrivacyLockCancelsPendingAudioPreview() {
         let session = VoiceAudioSession(configure: { _, _, _ in }, deactivate: {})
         let recorder = AudioRecorderService(audioSession: session)

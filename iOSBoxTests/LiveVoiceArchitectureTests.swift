@@ -458,6 +458,36 @@ final class LiveVoiceArchitectureTests: XCTestCase {
 
     // MARK: - 3. LiveVoiceTranscriptStore Ordering, Caps & Interrupted Lines
 
+    func testEmptyTranscriptFinalizesAndClearsPending() throws {
+        let store = LiveVoiceTranscriptStore()
+        try store.rememberItem("silence")
+        store.markPending("silence")
+        XCTAssertTrue(store.finalize(item: "silence"))
+        XCTAssertFalse(store.hasPendingTranscripts)
+        store.abandonPending()
+        XCTAssertFalse(store.incompleteTranscript)
+        XCTAssertTrue(store.lines.isEmpty)
+    }
+
+    func testManualGeminiTextAndNewMemoriesRequireExplicitTurnsAndSelection() throws {
+        let adapter: any RealtimeVoiceProtocolAdapter = GeminiLiveVoiceAdapter()
+        let frames = adapter.textInputFrames("example", manual: true)
+        let inputs = frames.compactMap { $0["realtimeInput"] as? [String: Any] }
+        XCTAssertEqual(inputs.map { $0.keys.sorted() }, [["activityStart"], ["text"], ["activityEnd"]])
+        XCTAssertEqual(adapter.textInputFrames("example").count, 1)
+        XCTAssertTrue(adapter.textInputFrames(" ", manual: true).isEmpty)
+        let a = UUID(), b = UUID()
+        var selection = VoiceMemorySelection()
+        selection.suggestOnce([a])
+        selection.restrict(to: [a, b])
+        selection.suggestOnce([a, b])
+        XCTAssertEqual(selection.ids, [a])
+        selection.set(b, selected: true)
+        selection.restrict(to: [b])
+        selection.restrict(to: [a, b])
+        XCTAssertEqual(selection.ids, [b])
+    }
+
     func testTranscriptStoreOrderingByteAndItemCapsAndInterruptedLines() throws {
         let store = LiveVoiceTranscriptStore()
 
@@ -499,6 +529,37 @@ final class LiveVoiceArchitectureTests: XCTestCase {
     }
 
     // MARK: - 4. Multimodal Dispatcher Concurrency, Cancellation & 24-Call Cap
+
+    func testLateCancelledToolResultCannotRemoveReusedID() async throws {
+        let runtime = LiveVoiceRuntime()
+        let generation = UUID()
+        runtime.state.resetForStart(generation: generation, tapToTalk: true)
+        runtime.state.phase = .active(generation: generation)
+        let socket = ArchSocketSpy()
+        let dispatcher = runtime.multimodal
+        var releases = [String: CheckedContinuation<(label: String, outputJSON: String), Never>]()
+        var completed = Set<String>()
+        dispatcher.toolHandler = { _, name, _ in
+            let result = await withCheckedContinuation { releases[name] = $0 }
+            completed.insert(name)
+            return result
+        }
+        func start(_ name: String) {
+            dispatcher.scheduleToolCall(callID: "same", name: name, argumentsJSON: "{}", socket: socket,
+                                        generationID: generation, state: runtime.state, transport: runtime.transport,
+                                        adapterProvider: { nil }, onFail: { XCTFail($0) })
+        }
+        start("first")
+        try await waitUntil { releases["first"] != nil }
+        dispatcher.reset(state: runtime.state)
+        start("second")
+        try await waitUntil { releases["second"] != nil }
+        releases["first"]?.resume(returning: ("stale", "{}"))
+        try await waitUntil { completed.contains("first") }
+        XCTAssertEqual(runtime.state.activeToolCallLabel, "second")
+        releases["second"]?.resume(returning: ("current", "{}"))
+        try await waitUntil { completed.contains("second") && runtime.state.activeToolCallLabel == nil }
+    }
 
     func testMultimodalDispatcherConcurrencyCancelAndCallLimit() async throws {
         let (provider, cleanup) = makeOpenAIProvider()

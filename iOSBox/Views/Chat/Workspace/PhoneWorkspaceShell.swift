@@ -126,14 +126,16 @@ extension ConversationListView {
             .environment(\.friendChatRoute, FriendChatRoute(open: { phoneFriendChat = $0 }))
     }
 
+    private func openPhoneBookshelf() {
+        if let workspaceNavigation { workspaceNavigation.openBookshelf() }
+        else { selectSection?(1) }
+    }
+
     private var phoneLibraryStack: some View {
         NavigationStack {
             PhoneLibraryView(
                 books: books,
-                onOpenBookshelf: {
-                    if let workspaceNavigation { workspaceNavigation.openBookshelf() }
-                    else { selectSection?(1) }
-                },
+                onOpenBookshelf: openPhoneBookshelf,
                 onOpenConversation: { chat in
                     openConversation(chat)
                 },
@@ -218,14 +220,21 @@ extension ConversationListView {
     private var phoneInboxStack: some View {
         NavigationStack(path: $phonePath) {
             PhoneInboxView(
-                conversations: conversations, theme: theme, studyEntry: studyEntry,
+                conversations: conversations, books: books, theme: theme, studyEntry: studyEntry,
                 preview: { conversationPreview($0, font: .subheadline) },
                 openConversation: openConversation,
+                openMessage: openSearchRoute,
+                openBook: openBookFromPalette,
+                openBookshelf: openPhoneBookshelf,
+                openSettings: {
+                    if let workspaceNavigation { workspaceNavigation.openSettings() }
+                    else { selectSection?(2) }
+                },
                 resumeDraft: { openPhoneChat($0, entry: .writing) },
                 compose: startPhoneChat,
                 openArchive: { phonePath.append(.archive) },
                 search: {
-                    phonePath.append(.archive)
+                    phonePath.append(.find)
                     historySearchPresented = true
                 }
             )
@@ -233,9 +242,18 @@ extension ConversationListView {
                 switch destination {
                 case .archive:
                     phoneHistory(.phoneArchive)
+                case .find:
+                    KnowledgeFinderList(onMessage: openSearchRoute, open: openSearchConversation,
+                                        onBookHit: { selectedBookSearchHit = $0 }, query: $globalQuery) { EmptyView() }
+                        .navigationTitle("跨资料搜索")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .searchable(text: $globalQuery, isPresented: $historySearchPresented,
+                                    placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书架、收藏、对话和文档")
+                        .scrollContentBackground(.hidden)
+                        .background(DS.Surface.canvas)
                 case .chat:
                     stageDetailContent
-                        .navigationBarBackButtonHidden(usesPhoneChatColumns && !phonePath.contains(.archive))
+                        .navigationBarBackButtonHidden(usesPhoneChatColumns && !phonePath.contains(.archive) && !phonePath.contains(.find))
                 }
             }
         }
@@ -246,7 +264,8 @@ extension ConversationListView {
                 phoneComposeEntry = nil
                 landingDraft = nil
             }
-            if !path.contains(.archive) {
+            if !path.contains(.find) { globalQuery = "" }
+            if !path.contains(.archive) && !path.contains(.find) {
                 historySearchPresented = false
                 searchText = ""
                 isBatchSelecting = false

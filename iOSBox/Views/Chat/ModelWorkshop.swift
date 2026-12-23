@@ -5,6 +5,7 @@ import FuguePersistence
 #endif
 import SwiftData
 import SwiftUI
+import Translation
 
 enum LabMode: String, Identifiable, CaseIterable {
     case extract = "资料提取表", local = "本机摘要与改写"
@@ -31,9 +32,10 @@ struct ModelWorkshop: View {
     @State private var primary = ""
     @FocusState private var inputFocused: Bool
     @State private var selectedBooks = Set<UUID>()
-    private enum LocalAction: String, CaseIterable, Identifiable {
+    enum LocalAction: String, CaseIterable, Identifiable {
         case summarize = "摘要"
         case rewrite = "改写"
+        case translate = "翻译"
         case extractTags = "提取标签"
 
         var id: Self { self }
@@ -42,9 +44,25 @@ struct ModelWorkshop: View {
             switch self {
             case .summarize: String(localized: "摘要")
             case .rewrite: String(localized: "改写")
+            case .translate: String(localized: "翻译")
             case .extractTags: String(localized: "提取标签")
             }
         }
+
+        var symbol: String {
+            switch self {
+            case .summarize: "text.alignleft"
+            case .rewrite: "pencil"
+            case .translate: "character.bubble"
+            case .extractTags: "tag"
+            }
+        }
+    }
+
+    init(mode: LabMode, input: String = "", action: LocalAction = .summarize) {
+        self.mode = mode
+        _input = State(initialValue: input)
+        _localAction = State(initialValue: action)
     }
 
     @State private var fields = String(localized: "项目,数量,单价,币种")
@@ -55,6 +73,7 @@ struct ModelWorkshop: View {
     @State private var pendingExtractionModel: TaskModel?
     @State private var revision = ""
     @State private var localAction: LocalAction = .summarize
+    @State private var translate = false
     @State private var issue = ""
     @State private var task: Task<Void, Never>?
     @State private var consent = AIConsentGate()
@@ -128,7 +147,11 @@ struct ModelWorkshop: View {
                 }
             }
         }
-        .navigationTitle(mode.title).aiConsentSheet(consent)
+        .navigationTitle(mode == .local && localAction == .translate ? localAction.title : mode.title)
+        .translationPresentation(isPresented: $translate, text: input) { translated in
+            revision = translated
+        }
+        .aiConsentSheet(consent)
         .sheet(isPresented: $showsExtractionPreview, onDismiss: { pendingExtractionModel = nil }) {
             let batchCount = DocumentBatchExtractor.partitionBatches(from: previewedSources).count
             NavigationStack {
@@ -210,7 +233,7 @@ struct ModelWorkshop: View {
     private var runLabel: String {
         switch mode {
         case .extract: String(localized: "发送所选资料并提取")
-        case .local: String(localized: "在本机运行")
+        case .local: localAction == .translate ? String(localized: "打开系统翻译") : String(localized: "在本机运行")
         }
     }
     @ViewBuilder private var extractionControls: some View {
@@ -419,6 +442,10 @@ struct ModelWorkshop: View {
         case .local:
             guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 issue = String(localized: "请输入内容")
+                return
+            }
+            if localAction == .translate {
+                translate = true
                 return
             }
             task = Task { @MainActor in

@@ -185,6 +185,8 @@ extension ComposerBarView {
             || showsThinkingChip
             || showsAgentToolsChip
             || skippingMemory
+            || requestOptions.historySelection != nil
+            || requestOptions.omitKnowledge
             || routingUnavailable
             || (routedTarget != nil && routedTarget?.id != conversation.primaryTarget?.id)
     }
@@ -211,6 +213,24 @@ extension ComposerBarView {
 
     @ViewBuilder
     var statusChips: some View {
+                    if let history = requestOptions.historySelection {
+                        let title: LocalizedStringKey = switch history {
+                        case .recent: "最近 6 条"
+                        case .question: "不带历史消息"
+                        case .selected(let selection): "指定 \(selection.count) 条历史消息"
+                        }
+                        Button { presentComposerTool(.context) } label: {
+                            passiveStatusChip(title, foreground: theme.readableText, fill: theme.softFill)
+                                .frame(minHeight: DS.TouchTarget.minimum)
+                        }
+                        .accessibilityIdentifier("chatComposer.historyScope")
+                        .disabled(isGenerating)
+                    }
+                    if requestOptions.omitKnowledge {
+                        removableChip(title: String(localized: "本次不使用知识库"), systemImage: "books.vertical",
+                                      tint: theme.readableText) { requestOptions.omitKnowledge = false }
+                            .disabled(isGenerating)
+                    }
                     if let temp = requestOptions.temporaryTarget {
                         removableChip(
                             title: String(localized: "本次 · \(temp.modelDisplayName)"),
@@ -314,20 +334,54 @@ extension ComposerBarView {
         .accessibilityIdentifier("chatComposer.context")
     }
 
+    private struct MeterInput: Equatable {
+        let chatID: UUID
+        let target: ResolvedModelTarget?
+        let options: ComposerRequestOptions
+        let draft: TokenEstimator.DraftInput
+        let revision: UUID
+        let historyLimit: Int
+        let omitted: Bool
+        let activeLeaf: UUID?
+        let providers: [Date]
+    }
+
     private var tokenMeterLabel: some View {
         let target = effectiveTarget
-        let textForEstimate = debouncedEstimateText.isEmpty || Self.estimatesImmediately(draft.text) ? draft.text : debouncedEstimateText
-        let estimate = TokenEstimator.estimateUpcomingInput(
-            conversation: conversation,
-            providers: providers,
-            draftText: textForEstimate,
-            attachments: draft.attachments,
-            quotedText: draft.quotedText,
-            target: target,
-            omitMemory: skippingMemory, omitKnowledge: requestOptions.omitKnowledge,
-            selectedMemoryIDs: requestOptions.retryMemoryIDs.map { Set($0) }, quotedMaterials: draft.quotedMaterials,
-            historySelection: requestOptions.historySelection, retryReplyID: requestOptions.retryReplyID
-        )
+        let input = MeterInput(chatID: conversation.id, target: target, options: requestOptions,
+            draft: .init(text: Self.estimatesImmediately(draft.text) ? draft.text : debouncedEstimateText,
+                         attachments: draft.attachments, quote: draft.quotedText, materials: draft.quotedMaterials,
+                         group: conversation.isGroupMode,
+                         windowAPI: conversation.isGroupMode ? .openAICompatible : conversation.primaryTarget?.protocolType ?? .openAICompatible),
+            revision: estimateRevision, historyLimit: preferences.historyTextBudget, omitted: skippingMemory,
+            activeLeaf: conversation.activeLeafMessageID, providers: providers.map(\.updatedAt))
+        return Group {
+            if let tokenEstimate, tokenEstimate.chatID == input.chatID {
+                meterLabel(for: tokenEstimate.estimate, target: target)
+            } else {
+                Text(verbatim: "…").font(.caption2)
+            }
+        }
+        .onReceive(NotificationCenter.default.modelSaves(in: modelContext.container)) { change in
+            if change.affectsModels(["Conversation", "ChatMessage", "PersonalMemory"]) { estimateRevision = UUID() }
+        }
+        .task(id: input) {
+            let api = input.target?.protocolType ?? input.draft.windowAPI
+            let measured = await input.draft.measureInBackground(for: [api])
+            guard !Task.isCancelled, !conversation.isDeleted, input.chatID == conversation.id else { return }
+            let estimate = TokenEstimator.estimateUpcomingInput(
+                conversation: conversation, providers: providers, draftText: input.draft.text,
+                attachments: input.draft.attachments, quotedText: input.draft.quote, target: input.target,
+                omitMemory: input.omitted, omitKnowledge: input.options.omitKnowledge,
+                selectedMemoryIDs: input.options.retryMemoryIDs.map { Set($0) }, quotedMaterials: input.draft.materials,
+                historySelection: input.options.historySelection, retryReplyID: input.options.retryReplyID,
+                measuredDraft: measured
+            )
+            tokenEstimate = (input.chatID, estimate)
+        }
+    }
+
+    private func meterLabel(for estimate: TokenEstimator.Estimate, target: ResolvedModelTarget?) -> some View {
         let windowLimit = ContextWindowCatalog.contextLimit(for: target?.modelID)
         let formattedWindow = ContextWindowCatalog.formattedWindow(windowLimit)
         let fillRatio = ContextWindowCatalog.fillRatio(inputTokens: estimate.inputTokens, modelID: target?.modelID)

@@ -32,7 +32,7 @@ struct PhoneLibrarySavedSection: View {
                 .accessibilityIdentifier("library.tile.notes")
             Divider()
             collectionRow(title: "对话收藏", count: bookmarksCount, symbol: "bookmark",
-                          emptyHint: "在回复的「更多」里收藏", action: onOpenBookmarks)
+                          emptyHint: "点回复下方的书签即可收藏", action: onOpenBookmarks)
                 .accessibilityIdentifier("library.tile.bookmarks")
         }
         .buttonStyle(.plain)

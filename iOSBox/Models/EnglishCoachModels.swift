@@ -342,6 +342,10 @@ struct CoachReviewCard: Codable, Identifiable, Equatable, Sendable {
         "\(language.lowercased())|\(expression.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
+    func isScheduledEnglishPhrase(_ phrase: String) -> Bool {
+        due != nil && dedupeKey == "en|" + phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     var isDueNow: Bool {
         due.map { $0 <= Date() } ?? false
     }

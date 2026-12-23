@@ -27,7 +27,7 @@ enum LedgerPeriod: String, CaseIterable, Identifiable {
 }
 
 enum RequestLedger {
-    struct TokenUsage: Identifiable {
+    struct TokenUsage: Identifiable, Sendable {
         let id: RequestKind
         var requests = 0
         var reported = 0
@@ -39,17 +39,37 @@ enum RequestLedger {
 
     static func tokenUsageByKind(_ records: [RequestRecord]) -> [TokenUsage] {
         var groups: [RequestKind: TokenUsage] = [:]
-        for record in records {
-            let kind = record.kind
-            let input = LLMUsage.valid(record.promptTokens)
-            let output = LLMUsage.valid(record.completionTokens)
-            var usage = groups[kind] ?? TokenUsage(id: kind)
-            usage.requests += 1
-            if input != nil || output != nil { usage.reported += 1 }
-            if let input { usage.input = LLMUsage.saturatedSum(usage.input ?? 0, input) }
-            if let output { usage.output = LLMUsage.saturatedSum(usage.output ?? 0, output) }
-            groups[kind] = usage
+        for record in records { accumulate(record, in: &groups) }
+        return sortedUsage(groups)
+    }
+
+    @concurrent
+    static func tokenUsage(in container: ModelContainer, month: DateInterval) async throws -> [TokenUsage] {
+        let start = month.start, end = month.end
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<RequestRecord>(predicate: #Predicate { $0.startedAt >= start && $0.startedAt < end })
+        descriptor.propertiesToFetch = [\.kindRaw, \.promptTokens, \.completionTokens]
+        var groups: [RequestKind: TokenUsage] = [:]
+        try context.enumerate(descriptor, batchSize: 256) { record in
+            try Task.checkCancellation()
+            accumulate(record, in: &groups)
         }
+        return sortedUsage(groups)
+    }
+
+    private static func accumulate(_ record: RequestRecord, in groups: inout [RequestKind: TokenUsage]) {
+        let kind = record.kind
+        let input = LLMUsage.valid(record.promptTokens)
+        let output = LLMUsage.valid(record.completionTokens)
+        var usage = groups[kind] ?? TokenUsage(id: kind)
+        usage.requests += 1
+        if input != nil || output != nil { usage.reported += 1 }
+        if let input { usage.input = LLMUsage.saturatedSum(usage.input ?? 0, input) }
+        if let output { usage.output = LLMUsage.saturatedSum(usage.output ?? 0, output) }
+        groups[kind] = usage
+    }
+
+    private static func sortedUsage(_ groups: [RequestKind: TokenUsage]) -> [TokenUsage] {
         return groups.values.sorted { lhs, rhs in
             if lhs.total != rhs.total { return lhs.total > rhs.total }
             if (lhs.reported > 0) != (rhs.reported > 0) { return lhs.reported > 0 }
@@ -189,21 +209,6 @@ enum RequestLedger {
         let date: Date
         let requestCount: Int
         let totalTokens: Int
-    }
-
-    static func trendBuckets(_ records: [RequestRecord], period: LedgerPeriod, calendar: Calendar = .current) -> [TrendBucket] {
-        guard !records.isEmpty else { return [] }
-        let component: Calendar.Component = (period == .today) ? .hour : (period == .month ? .day : .month)
-        let grouped = Dictionary(grouping: records) { record -> Date in
-            calendar.dateInterval(of: component, for: record.startedAt)?.start ?? record.startedAt
-        }
-        return grouped.map { bucketDate, items in
-            let tokens = items.reduce(0) { total, item in
-                LLMUsage.saturatedSum(total, LLMUsage.combined(item.promptTokens, item.completionTokens) ?? 0)
-            }
-            return TrendBucket(id: bucketDate, date: bucketDate, requestCount: items.count, totalTokens: tokens)
-        }
-        .sorted { $0.date < $1.date }
     }
 
     static func costText(_ value: Double, currency: String) -> String {

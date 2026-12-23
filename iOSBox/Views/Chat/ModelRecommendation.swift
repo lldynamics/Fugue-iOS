@@ -16,6 +16,20 @@ struct ModelRecommendation: View {
     @State private var requirement = "当前草稿"
     @State private var localOnly = false
     @State private var recent: [RequestRecord] = []
+    @State private var ranked: [Candidate] = []
+    @State private var ranking = false
+    @State private var generation = UUID()
+
+    private struct RankingInput: Equatable {
+        let draft: ChatDraft
+        let chat: UUID
+        let options: ComposerRequestOptions
+        let settings: [String]
+        let localOnly: Bool
+        let providerDates: [Date]
+        let generation: UUID
+    }
+
     @State private var open = false
 
     struct Candidate: Identifiable {
@@ -114,8 +128,8 @@ struct ModelRecommendation: View {
                 Text("超出预算或价格未知时确认。输出、重试和工具用量按实际计费。").font(.footnote)
             }
             if open {
-                let ranked = candidates()
-                if ranked.isEmpty { Text("当前没有满足所选条件的模型") }
+                if ranking { ProgressView() }
+                else if ranked.isEmpty { Text("当前没有满足所选条件的模型") }
                 ForEach(ranked.prefix(4)) { item in
                     candidateButton(item)
                 }
@@ -131,9 +145,29 @@ struct ModelRecommendation: View {
             if let saved = requestOptions.budget { currency = saved.currency; budget = String(saved.amount) }
         }.task(id: open) {
             guard open else { return }
+            ranked = []
             var descriptor = FetchDescriptor<RequestRecord>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
             descriptor.fetchLimit = 500
             recent = (try? context.fetch(descriptor)) ?? []
+            generation = UUID()
+        }
+        .task(id: open ? RankingInput(draft: draft, chat: conversation.id, options: requestOptions,
+                 settings: [requirement, preference, currency, budget], localOnly: localOnly,
+                 providerDates: providers.map(\.updatedAt), generation: generation) : nil) {
+            guard open else { return }
+            ranking = true
+            ranked = []
+            defer { if !Task.isCancelled { ranking = false } }
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            guard !conversation.isDeleted else { return }
+            let input = TokenEstimator.DraftInput(text: draft.text, attachments: draft.attachments,
+                quote: draft.quotedText, materials: draft.quotedMaterials, group: conversation.isGroupMode,
+                windowAPI: conversation.isGroupMode ? .openAICompatible : conversation.primaryTarget?.protocolType ?? .openAICompatible)
+            let measured = await input.measureInBackground(for: Set(providers.map(\.protocolType)))
+            guard !Task.isCancelled, !conversation.isDeleted else { return }
+            ranked = Self.rank(providers: providers, recent: recent, requirement: requirement, preference: preference,
+                               currency: currency, budget: budget, conversation: conversation, draft: draft,
+                               options: requestOptions, localOnly: localOnly, measuredDraft: measured)
         }
     }
 
@@ -170,14 +204,10 @@ struct ModelRecommendation: View {
         .accessibilityIdentifier("modelPicker.recommend.\(item.model.spec.id)")
     }
 
-    private func candidates() -> [Candidate] {
-        Self.rank(providers: providers, recent: recent, requirement: requirement, preference: preference, currency: currency,
-                  budget: budget, conversation: conversation, draft: draft, options: requestOptions, localOnly: localOnly)
-    }
-
     static func rank(providers: [ProviderConfig], recent: [RequestRecord], requirement: String, preference: String,
                      currency: String, budget: String, conversation: Conversation, draft: ChatDraft,
-                     options: ComposerRequestOptions, localOnly: Bool = false) -> [Candidate] {
+                     options: ComposerRequestOptions, localOnly: Bool = false,
+                     measuredDraft: TokenEstimator.DraftMeasurement? = nil) -> [Candidate] {
         let settings = conversation.assistanceSettings
         var preferredID: String?
         if requirement == "当前草稿", settings.automaticRouting {
@@ -198,7 +228,7 @@ struct ModelRecommendation: View {
                 conversation: conversation, providers: providers, draftText: draft.text, attachments: draft.attachments,
                 quotedText: draft.quotedText, target: target, omitMemory: options.omitMemory,
                 omitKnowledge: options.omitKnowledge, selectedMemoryIDs: options.retryMemoryIDs.map { Set($0) },
-                quotedMaterials: draft.quotedMaterials, historySelection: options.historySelection, retryReplyID: options.retryReplyID
+                quotedMaterials: draft.quotedMaterials, historySelection: options.historySelection, retryReplyID: options.retryReplyID, measuredDraft: measuredDraft
             )
             let result = (estimate.inputTokens, estimate.history)
             inputs[target.protocolType] = result

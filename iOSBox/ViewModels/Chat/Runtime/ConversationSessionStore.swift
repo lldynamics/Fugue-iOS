@@ -48,10 +48,6 @@ final class ConversationSessionStore {
         activeConversationIDs.contains(conversationID)
     }
 
-    func activeGroupSpeaker(in conversationID: UUID) -> String? {
-        sessions[conversationID]?.activeGroupSpeaker
-    }
-
     func activeGenerationToken(for conversationID: UUID) -> UUID? {
         activeGenerations[conversationID]?.token
     }

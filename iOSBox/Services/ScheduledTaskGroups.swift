@@ -162,6 +162,7 @@ enum ScheduledGroupMigrationPlan: SchemaMigrationPlan {
         values.isExcludedFromBackup = true
         try? localDirectory.setResourceValues(values)
         let storeURL = directory.appending(path: "groups.store")
+        try PersistenceController.restoreInterruptedArchive(at: storeURL)
         let schema = Schema(versionedSchema: ScheduledGroupSchemaV1.self)
         let config = ModelConfiguration(schema: schema, url: storeURL, cloudKitDatabase: .none)
         let container: ModelContainer
@@ -171,7 +172,7 @@ enum ScheduledGroupMigrationPlan: SchemaMigrationPlan {
             guard PersistenceController.shouldRebuildCorruptedStore(
                 after: error, storeURL: storeURL, isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
             ) else { throw error }
-            _ = try? PersistenceController.backupStoreFiles(at: storeURL)
+            _ = try PersistenceController.backupStoreFiles(at: storeURL)
             container = try ModelContainer(for: schema, migrationPlan: ScheduledGroupMigrationPlan.self, configurations: config)
         }
         cached = container

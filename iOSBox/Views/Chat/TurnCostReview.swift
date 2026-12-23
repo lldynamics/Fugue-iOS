@@ -10,6 +10,7 @@ struct TurnCostReview {
         let name: String
         let budget: TurnBudget
         let spent: Double?
+        var knownSubtotal: Double?
     }
 
     struct Monthly: Equatable {
@@ -71,28 +72,34 @@ struct TurnCostReview {
         if let project = conversation.assistanceSettings.project, let amount = project.spendingLimit, amount > 0 {
             let currency = project.currency ?? "CNY"
             let spent = try? Self.spending(project: project, currency: currency, context: context)
-            limits.append(.init(name: String(localized: "项目预算"), budget: .init(currency: currency, amount: amount), spent: spent))
+            limits.append(.init(name: String(localized: "项目预算"), budget: .init(currency: currency, amount: amount),
+                                spent: spent?.complete == true ? spent?.known : nil, knownSubtotal: spent?.known))
         }
         self.limits = limits
     }
 
-    private static func spending(project: ChatProject, currency: String, context: ModelContext) throws -> Double? {
+    static func spending(project: ChatProject, currency: String, context: ModelContext) throws -> (known: Double, complete: Bool) {
         var members: [UUID] = []
-        try context.enumerate(FetchDescriptor<Conversation>(), batchSize: 128) { chat in
+        var chats = FetchDescriptor<Conversation>(predicate: #Predicate { $0.assistanceSettingsData != nil })
+        chats.propertiesToFetch = [\.id, \.assistanceSettingsData]
+        try context.enumerate(chats, batchSize: 128) { chat in
             if chat.assistanceSettings.project?.id == project.id { members.append(chat.id) }
         }
-        let ids = members
-        let rows = FetchDescriptor<RequestRecord>(predicate: #Predicate { ids.contains($0.conversationID) })
-        var total: Double? = 0
-        try context.enumerate(rows, batchSize: 256) { row in
-            guard row.status != .blocked, !row.kind.isNonModelRequest, let accumulated = total else { return }
-            guard row.status != .running, let cost = row.estimatedCost, row.chargeCurrency == currency else {
-                total = nil
-                return
+        var total = 0.0
+        var complete = true
+        for start in stride(from: 0, to: members.count, by: 400) {
+            let ids = Array(members[start..<min(members.count, start + 400)])
+            let rows = FetchDescriptor<RequestRecord>(predicate: #Predicate { ids.contains($0.conversationID) })
+            try context.enumerate(rows, batchSize: 256) { row in
+                guard row.status != .blocked, !row.kind.isNonModelRequest else { return }
+                guard row.status != .running, let cost = row.estimatedCost, row.chargeCurrency == currency else {
+                    complete = false
+                    return
+                }
+                total += cost
             }
-            total = accumulated + cost
         }
-        return total
+        return (total, complete)
     }
 
     func evaluate(_ estimates: [TokenEstimator.Estimate]) -> ChatSendReview.Costs {
@@ -113,6 +120,10 @@ struct TurnCostReview {
             if let spent = limit.spent {
                 let remaining = RequestLedger.costText(max(0, budget.amount - spent), currency: budget.currency)
                 details.append(limit.name + " · " + String(localized: "剩余 \(remaining) / \(total)"))
+            }
+            if limit.spent == nil, let known = limit.knownSubtotal {
+                let subtotal = RequestLedger.costText(known, currency: budget.currency)
+                details.append(limit.name + " · " + String(localized: "已知费用") + " " + subtotal + " / " + total)
             }
             if budget.needsConfirmation(estimate: amount, spent: limit.spent ?? .nan) {
                 let projected = amount.flatMap { cost in limit.spent.map { RequestLedger.costText(cost + $0, currency: budget.currency) } }

@@ -38,12 +38,13 @@ struct AddProviderSheet: View {
                 if draft.serviceID == ProviderTemplate.openAIResponses.id, ChatGPTPlan.isEnabled {
                     ChatGPTConnectionSection { provider, _ in dismiss(); onCreated(provider) }
                 }
-                if draft.serviceID == "custom_openai" || draft.serviceID == "ollama" {
+                if draft.showsEndpointFirst {
                     Section {
                         TextField("Base URL（如 https://api.example.com/v1）", text: $draft.baseURL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
+                            .accessibilityIdentifier("providerSetup.endpoint")
                         Text("实际对话端点：\(EndpointResolver.previewChatEndpoint(baseURL: draft.baseURL, protocolType: draft.protocolType))")
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
@@ -58,15 +59,19 @@ struct AddProviderSheet: View {
                 Section {
                     DisclosureGroup("高级设置", isExpanded: $showingAdvanced) {
                         TextField("服务商显示名称", text: $draft.name)
+                            .accessibilityIdentifier("providerSetup.name")
                         ProviderSetupProtocolPicker(draft: $draft)
-                        TextField("Base URL", text: $draft.baseURL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        Text("实际对话端点：\(EndpointResolver.previewChatEndpoint(baseURL: draft.baseURL, protocolType: draft.protocolType))")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                        InsecureHTTPWarningView(baseURL: draft.baseURL)
+                        if !draft.showsEndpointFirst {
+                            TextField("Base URL", text: $draft.baseURL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .accessibilityIdentifier("providerSetup.advancedEndpoint")
+                            Text("实际对话端点：\(EndpointResolver.previewChatEndpoint(baseURL: draft.baseURL, protocolType: draft.protocolType))")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                            InsecureHTTPWarningView(baseURL: draft.baseURL)
+                        }
                     }
                     Button { fillFromClipboard() } label: {
                         Label("从剪贴板识别 Key 与地址", systemImage: "doc.on.clipboard")
@@ -116,7 +121,7 @@ struct AddProviderSheet: View {
                 chosenID = nil
             }
             .onChange(of: draft.serviceID) {
-                if ["custom_openai", "ollama"].contains(draft.serviceID) { showingAdvanced = true }
+                if draft.showsEndpointFirst { showingAdvanced = true }
             }
             .onDisappear { catalog.reset() }
             .sheet(isPresented: $showingQRScanner) {

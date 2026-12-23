@@ -29,6 +29,8 @@ final class CoachRuntime {
     var unreadableFileURL: URL? { loadFailure == nil ? nil : fileURL }
 
     @ObservationIgnored private let historyStorage = CoachHistoryStorage()
+    @ObservationIgnored private var durableState = CoachPersistedState()
+    @ObservationIgnored private var checkpointState: CoachPersistedState?
     @ObservationIgnored private var pendingCheckpoint: DispatchWorkItem?
     @ObservationIgnored private var checkpointGeneration = 0
     @ObservationIgnored private let fileURL: URL?
@@ -70,9 +72,7 @@ final class CoachRuntime {
     var recentTopicTitles: [String] { lessons.recentTopicTitles }
     var journalEntries: [EnglishStudyLogEntry] { lessons.journalEntries }
     var reviewCards: [CoachReviewCard] { reviewCardsStore.reviewCards }
-    var removedReviewCards: [String: Date]? { reviewCardsStore.removedReviewCards }
     var freePracticeSessions: [CoachPracticeSession] { freeSessions.freePracticeSessions }
-    var deletedFreeSessionIDs: [String: Date]? { freeSessions.deletedFreeSessionIDs }
 
     var currentStreakDays: Int {
         lessons.currentStreakDays(freePracticeSessions: freeSessions.freePracticeSessions)
@@ -114,7 +114,11 @@ final class CoachRuntime {
         try work()
     }
 
-    private func commit(_ state: CoachPersistedState) throws {
+    func reportLegacyImportFailure(_ error: Error) {
+        storageError = error.localizedDescription
+    }
+
+    func commit(_ state: CoachPersistedState) throws {
         try persist(state)
         install(state)
     }
@@ -131,6 +135,7 @@ final class CoachRuntime {
                 var state = try CoachHistoryWriter.readHistory(from: fileURL)
                 CoachStateMerger.reconcileLearningFacts(in: &state)
                 install(state)
+                durableState = state
                 loadFailure = nil
                 storageError = nil
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -153,16 +158,25 @@ final class CoachRuntime {
     }
 
     func save() {
-        try? persist(snapshotState)
+        saveCurrentState(edit: nil)
+    }
+
+    private func saveCurrentState(edit: CoachHistoryStorage.SessionEdit?) {
+        do { try persist(snapshotState, editedSession: edit) }
+        catch {
+            install(durableState)
+            storageError = error.localizedDescription
+        }
     }
 
     private func persist(_ state: CoachPersistedState,
                          editedSession: (previous: [CoachPracticeSession], id: UUID)? = nil) throws {
         if let loadFailure { throw loadFailure }
         do {
-            guard let fileURL else { return }
+            guard let fileURL else { durableState = state; return }
             flushVoiceCheckpoint()
             try historyStorage.save(state, to: fileURL, edit: editedSession)
+            durableState = state
             storageError = nil
             if fileURL == Self.defaultFileURL() {
                 cloudSync.markLocalDataChanged()
@@ -190,13 +204,17 @@ final class CoachRuntime {
         pendingCheckpoint?.cancel()
         checkpointGeneration &+= 1
         let generation = checkpointGeneration
-        pendingCheckpoint = historyStorage.checkpoint(snapshotState, to: fileURL, edit: edit) { [weak self] error in
+        let state = snapshotState
+        checkpointState = state
+        pendingCheckpoint = historyStorage.checkpoint(state, to: fileURL, edit: edit) { [weak self] error in
             guard let self, generation == self.checkpointGeneration else { return }
             self.finishCheckpoint(error)
         }
     }
 
     private func finishCheckpoint(_ error: String?) {
+        if error == nil, let checkpointState { durableState = checkpointState }
+        checkpointState = nil
         pendingCheckpoint = nil
         storageError = error
         if error == nil, fileURL == Self.defaultFileURL() { cloudSync.markLocalDataChanged() }
@@ -271,10 +289,6 @@ final class CoachRuntime {
         saveIfChanged(memoryStore.removeGrammarBlindspot(id: id))
     }
 
-    func recordGrammarBlindspot(pattern: String, userExample: String, nativeFix: String) {
-        memoryStore.recordGrammarBlindspot(pattern: pattern, userExample: userExample, nativeFix: nativeFix)
-    }
-
     // MARK: - Roleplay Turn & Dual-Mode Sync
 
     /// Commit the learner's turn before sending the network request. A retry reuses its ID.
@@ -291,6 +305,17 @@ final class CoachRuntime {
             turns.append(turn)
         }
         return turn
+    }
+
+    func abandonPendingReply(sessionID: UUID, turnID: UUID, now: Date = .now) throws {
+        try updateTurnBasedSession(sessionID, now: now) { turns, _ in
+            guard let i = turns.indices.last, turns[i].id == turnID, turns[i].speaker == .learner,
+                  turns[i].awaitingTutorReply == true else { throw AppCompliance.RequestChanged() }
+            // Preserve an explicit terminal state when an offline peer still holds a pending copy.
+            turns[i].awaitingTutorReply = false
+            turns[i].interrupted = true
+            turns[i].usedTargetPhrases = []
+        }
     }
 
     func finishTurnBasedReply(
@@ -433,7 +458,7 @@ final class CoachRuntime {
             ending: ending,
             now: now
         ) {
-            try? persist(snapshotState, editedSession: (previous, sessionID))
+            saveCurrentState(edit: (previous, sessionID))
         }
     }
 

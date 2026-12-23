@@ -147,16 +147,6 @@ enum FriendsDirectoryFilter {
                 || friend.progressLabel(in: book).localizedStandardContains(trimmed)
         }
     }
-
-    static func groups(_ conversations: [Conversation], matching query: String) -> [Conversation] {
-        let groups = conversations.filter(\.isGroupMode)
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return groups }
-        return groups.filter { chat in
-            chat.title.localizedStandardContains(trimmed)
-                || chat.groupMembers.contains { $0.name.localizedStandardContains(trimmed) }
-        }
-    }
 }
 
 struct FriendActionLabel: View {

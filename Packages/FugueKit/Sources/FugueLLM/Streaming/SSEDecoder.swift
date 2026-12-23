@@ -8,6 +8,11 @@ public enum SSEDecoder {
     public static let maximumStreamBytes = 32 * 1024 * 1024
     public static let maximumEvents = 200_000
 
+    public static func streamLimit(forEventLimit limit: Int) -> Int {
+        // Image responses can repeat the complete image in both item and completion events.
+        max(maximumStreamBytes, min(20 * 1024 * 1024, max(0, limit)) * 3)
+    }
+
     public static func events<Bytes: AsyncSequence>(
         _ bytes: Bytes,
         maximumBytes: Int = defaultMaximumBytes,
@@ -47,6 +52,7 @@ public enum SSEDecoder {
             private var fields: [String] = []
             private var eventSize = 0
             private var bytesSinceTouch = 0
+            private let streamLimit: Int
             private var streamBytes = 0
             private var emittedEvents = 0
             private var skipLF = false
@@ -56,6 +62,7 @@ public enum SSEDecoder {
             init(bytes: Bytes.AsyncIterator, maximumBytes: Int = defaultMaximumBytes, onActivity: (@Sendable () -> Void)? = nil) {
                 self.bytes = bytes
                 self.maximumBytes = maximumBytes
+                self.streamLimit = SSEDecoder.streamLimit(forEventLimit: maximumBytes)
                 self.onActivity = onActivity
             }
 
@@ -65,7 +72,7 @@ public enum SSEDecoder {
                 while let byte = try await bytes.next() {
                     try Task.checkCancellation()
                     streamBytes += 1
-                    guard streamBytes <= SSEDecoder.maximumStreamBytes else { throw LLMError.interruptedStream }
+                    guard streamBytes <= streamLimit else { throw LLMError.interruptedStream }
                     if skipLF { skipLF = false; if byte == 10 { continue } }
                     if byte == 13 || byte == 10 {
                         bytesSinceTouch = 0

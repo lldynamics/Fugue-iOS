@@ -28,6 +28,8 @@ var ExtensionPreprocessingJS = {
                 if (normalized === "transparent") return true;
                 var m = /^(?:rgba|hsla)\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(normalized);
                 if (m) return parseFloat(m[1]) < 0.01;
+                var alpha = /\/\s*([0-9.]+)(%)?\s*\)$/.exec(normalized);
+                if (alpha) return parseFloat(alpha[1]) < (alpha[2] ? 1 : 0.01);
                 return false;
             }
 
@@ -69,6 +71,14 @@ var ExtensionPreprocessingJS = {
                             } else if (typeof cs.opacity === "string" && cs.opacity.length > 0) {
                                 var computedOpacity = parseFloat(cs.opacity);
                                 if (!isNaN(computedOpacity) && computedOpacity < 0.05) hidden = true;
+                            }
+                            if (!hidden && /^(?:absolute|fixed)$/.test(cs.position)) {
+                                hidden = [cs.left, cs.top].some(function (offset) {
+                                    return /^-\d+(?:\.\d+)?px$/.test(offset) && parseFloat(offset) <= -4096;
+                                });
+                            }
+                            if (!hidden && /^rect\(\s*0(?:px)?(?:[\s,]+0(?:px)?){3}\s*\)$/i.test(cs.clip || "")) {
+                                hidden = true;
                             }
                             if (!hidden && isTransparentColor(cs.color)) {
                                 hidden = true;

@@ -13,6 +13,26 @@ struct SVGArtifactSanitizerTests {
         #expect(SVGSafeAllowlistSanitizer.sanitize("<svg><filter><filter/></filter></svg>").isEmpty)
     }
 
+    @Test func validatesLocalReferencesAndFilterRanges() {
+        let valid = "<svg><use href=\"#shape\"/><g id=\"shape\"><circle r=\"2\"/></g></svg>"
+        #expect(!SVGSafeAllowlistSanitizer.sanitize(valid).isEmpty)
+        let recursive = "<svg><g id=\"a\"><use href=\"#a\"/></g></svg>"
+        #expect(SVGSafeAllowlistSanitizer.sanitize(recursive).isEmpty)
+        for (tag, key, accepted, rejected) in [
+            ("feGaussianBlur", "stdDeviation", "2 4", "2 65"),
+            ("feMorphology", "radius", "1, 2", "-1"),
+            ("feTurbulence", "numOctaves", "4", "9"),
+            ("feConvolveMatrix", "order", "3", "16"),
+            ("feDisplacementMap", "scale", "-12", "NaN")
+        ] {
+            func clean(_ value: String) -> String {
+                SVGSafeAllowlistSanitizer.sanitize("<svg><filter><\(tag) \(key)=\"\(value)\"/></filter></svg>")
+            }
+            #expect(!clean(accepted).isEmpty)
+            #expect(clean(rejected).isEmpty)
+        }
+    }
+
     @Test func preservesNamespacedSiblingReferences() {
         let source = #"""
         <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><circle id="marker" r="5"/></defs><g><use xlink:href="#marker"/></g><g><use xlink:href="#marker"/></g></svg>

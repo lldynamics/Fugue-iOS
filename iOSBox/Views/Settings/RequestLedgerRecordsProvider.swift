@@ -60,8 +60,8 @@ struct RequestLedgerRecordsProvider<Content: View>: View {
         .onReceive(NotificationCenter.default.publisher(for: .fugueLedgerPricesCommitted).receive(on: RunLoop.main)) { event in
             if let source = event.object as? ModelContainer, source === context.container { version &+= 1 }
         }
-        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
-            if event.affectsModels(["RequestRecord", "PracticeMeterRecord"], in: context.container) { version &+= 1 }
+        .onReceive(NotificationCenter.default.modelSaves(in: context.container)) { event in
+            if event.affectsModels(["RequestRecord", "PracticeMeterRecord"]) { version &+= 1 }
         }
     }
 }

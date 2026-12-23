@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 import FugueCore
 import FuguePersistence
 
@@ -47,6 +48,24 @@ struct BookReaderLayoutMetrics: Equatable {
     }
 }
 
+// During a single drag SwiftUI can ask for the same paragraph on every frame.
+// The drop still refers to the first provider. Registering a new one each time
+// can evict that first citation from the bounded local payload store.
+@MainActor
+final class ReadingParagraphDragSource {
+    private var current: (citation: ReadingCitation, provider: NSItemProvider)?
+
+    func itemProvider(for citation: ReadingCitation) -> NSItemProvider {
+        if let current, current.citation == citation,
+           CrossWindowDragPayload.hasLocalPayload(from: current.provider) {
+            return current.provider
+        }
+        let provider = CrossWindowDragPayload.readingCitation(citation).makeItemProvider()
+        current = (citation, provider)
+        return provider
+    }
+}
+
 struct BookOriginalView: View {
     let volumeID: UUID
     let throughChapter: Int?
@@ -75,6 +94,7 @@ struct BookOriginalView: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var paragraphDragSource = ReadingParagraphDragSource()
     @State private var showNotes = false
     @State private var showTypographyPopover = false
     @State private var showChaptersPopover = false
@@ -337,30 +357,43 @@ struct BookOriginalView: View {
 
     private func paragraphText(_ paragraph: BookReadingPage.Paragraph, chapter: Int, chapterNotes: [ReadingAnnotation]) -> some View {
         let effectiveSize = max(15, readerLayoutMetrics.baseReadingSize + CGFloat(clampedFontDelta))
-        return Text(formatted(paragraph, chapterNotes: chapterNotes))
+        let citation = source(for: paragraph, chapter: chapter)
+        let text = Text(formatted(paragraph, chapterNotes: chapterNotes))
             .font(.system(size: effectiveSize, design: .serif))
             .lineSpacing(CGFloat(clampedLineSpacing))
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .contextMenu {
-                if let citation = source(for: paragraph, chapter: chapter) {
-                    Button("引用这段") { quote(citation) }
-                    Button("摘录与批注") { noteDraft = ReadingNoteDraft(citation: citation) }
-                    Button("选择文本") { selectionDraft = ReadingNoteDraft(citation: citation) }
-                    Button("深度阅读") { readingFocus = DeepReadingFocus(selection: citation) }
-                    Button("用这段练习") {
-                        practiceMaterial = LearningMaterial(text: citation.excerpt, sourceTitle: citation.quoteHeading,
-                                                            origin: .book(citation))
-                    }
-                }
-            }
-            .onDrag {
-                if let citation = source(for: paragraph, chapter: chapter) {
-                    return CrossWindowDragPayload.readingCitation(citation).makeItemProvider()
-                }
-                return NSItemProvider(object: paragraph.text as NSString)
-            }
             .accessibilityIdentifier(paragraph.highlight == nil ? "reading.paragraph.\(paragraph.id)" : "reading.highlight")
+        return paragraphWithMenu(text, citation: citation).onDrag {
+            guard let citation else { return NSItemProvider(object: paragraph.text as NSString) }
+            return paragraphDragSource.itemProvider(for: citation)
+        }
+    }
+
+    @ViewBuilder
+    private func paragraphWithMenu(_ text: some View, citation: ReadingCitation?) -> some View {
+        if let citation {
+            let actions: [ReadingParagraphAction] = [
+                .init(title: "引用这段") { quote(citation) },
+                .init(title: "摘录与批注") { noteDraft = ReadingNoteDraft(citation: citation) },
+                .init(title: "选择文本") { selectionDraft = ReadingNoteDraft(citation: citation) },
+                .init(title: "深度阅读") { readingFocus = DeepReadingFocus(selection: citation) },
+                .init(title: "用这段练习") {
+                    practiceMaterial = LearningMaterial(text: citation.excerpt, sourceTitle: citation.quoteHeading,
+                                                        origin: .book(citation))
+                }
+            ]
+            let buttons = ForEach(actions.indices, id: \.self) { index in
+                Button(actions[index].title, action: actions[index].perform)
+            }
+            if #available(iOS 27.2, *), UIDevice.current.userInterfaceIdiom == .pad {
+                PadReadingParagraph(content: text.accessibilityActions { buttons }, actions: actions)
+            } else {
+                text.contextMenu { buttons }
+            }
+        } else {
+            text
+        }
     }
 
     private func source(for paragraph: BookReadingPage.Paragraph, chapter: Int) -> ReadingCitation? {
@@ -505,5 +538,58 @@ struct BookOriginalView: View {
             }
         }
         return text
+    }
+}
+
+private struct ReadingParagraphAction {
+    let title: LocalizedStringResource
+    let perform: @MainActor () -> Void
+}
+
+// On iPadOS 27.2 a SwiftUI paragraph menu can cancel a touch already on a row
+// when presentation finishes. Give UIKit one menu for the whole interaction.
+// Hosting the text itself keeps the original preview and leaves dragging to SwiftUI.
+private struct PadReadingParagraph<Content: View>: UIViewRepresentable {
+    let content: Content
+    let actions: [ReadingParagraphAction]
+
+    private var configuration: some UIContentConfiguration {
+        UIHostingConfiguration { content }.margins(.all, 0).minSize(width: 0, height: 0)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = configuration.makeContentView()
+        view.addInteraction(UIContextMenuInteraction(delegate: context.coordinator))
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.actions = actions
+        (view as? any UIContentView)?.configuration = configuration
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return uiView.systemLayoutSizeFitting(
+            CGSize(width: width, height: 0),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        )
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
+        var actions: [ReadingParagraphAction] = []
+
+        func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                    configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+            // Keep the citation that was pressed even if the reader updates while the menu is open.
+            UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [actions] _ in
+                UIMenu(children: actions.map { item in
+                    UIAction(title: String(localized: item.title)) { _ in item.perform() }
+                })
+            }
+        }
     }
 }

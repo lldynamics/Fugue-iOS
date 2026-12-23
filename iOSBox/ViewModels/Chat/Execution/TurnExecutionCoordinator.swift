@@ -497,7 +497,7 @@ final class TurnExecutionCoordinator {
         meta.selectedMemoryIDs = options.selectedMemoryIDs
         meta.historySelection = options.historySelection
         meta.omittedKnowledge = options.omitKnowledge
-        meta.omittedMemory = options.omitMemory && conversation.hasPersonalMemoryOptions
+        meta.omittedMemory = options.omitMemory
         meta.memoryCount = memoryInfo.count
         meta.routeNotice = plan.routeNotice
         meta.requestedSearchQuery = validatedSearchQuery

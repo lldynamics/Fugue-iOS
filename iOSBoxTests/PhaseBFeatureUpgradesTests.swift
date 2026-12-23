@@ -1,4 +1,3 @@
-import SwiftData
 import XCTest
 @testable import iOSBox
 import FugueCore
@@ -44,27 +43,14 @@ private final class PhaseBMockURLProtocol: URLProtocol {
 
 @MainActor
 final class PhaseBFeatureUpgradesTests: XCTestCase {
-    private var containers: [ModelContainer] = []
-
     override func tearDown() async throws {
         PhaseBMockURLProtocol.handler.value = nil
-        containers.removeAll()
     }
 
     private func makeMockSession() -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [PhaseBMockURLProtocol.self]
         return URLSession(configuration: cfg)
-    }
-
-    private func makeInMemoryContainer() throws -> ModelContainer {
-        let schema = Schema(versionedSchema: CurrentSchema.self)
-        let container = try ModelContainer(
-            for: schema,
-            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
-        )
-        containers.append(container)
-        return container
     }
 
     // MARK: - 1. BookReferenceSearch Lexical Scoring & Spoiler Cutoff

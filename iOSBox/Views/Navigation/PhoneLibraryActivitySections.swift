@@ -36,25 +36,10 @@ struct LibraryResumeReading: View {
     var body: some View {
         let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if let progress = readingStates.first(where: { $0.updatedTimestamp != nil && byID[$0.bookID] != nil }),
-           let book = byID[progress.bookID],
-           let chapter = BookshelfChapterPosition(savedIndex: progress.chapter, count: book.chapterTitles.count) {
-            Button { onResume(book) } label: {
-                HStack(spacing: DS.Spacing.md) {
-                    BookshelfBookCover(title: nil, color: BookshelfReadingMetrics.coverColor(for: book), width: 40, height: 56)
-                    VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
-                        Text("最近在读").font(.caption.weight(.semibold)).foregroundStyle(theme.readableText)
-                        Text(verbatim: book.title).font(.headline)
-                        Text("上次读到 \(book.chapterTitles[chapter.index])")
-                            .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.forward").foregroundStyle(DS.Surface.inkSecondary).accessibilityHidden(true)
-                }
-                .dsCard(fill: DS.Surface.card, padding: DS.Spacing.md)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("继续阅读")
-            .accessibilityIdentifier("workspace.workshop.resumeReading")
+           let book = byID[progress.bookID] {
+            HomeReadingRow(book: book, state: progress, featured: true) { onResume(book) }
+                .homeEntryCard()
+                .accessibilityIdentifier("workspace.workshop.resumeReading")
         }
     }
 }
@@ -64,27 +49,62 @@ struct LibrarySearchActions {
     let openConversation: (Conversation) -> Void
 }
 
-struct LibraryIndexResults: View {
-    let query: HistorySearchQuery
-    let openConversation: (Conversation) -> Void
-    let openMessage: (ConversationMessageRoute) -> Void
-    let openBookHit: (BookSearchHit) -> Void
-
-    @Environment(\.modelContext) private var context
-    @Query private var conversations: [Conversation]
-    @State private var session = HistorySearchSession()
-    @State private var revision = 0
+struct HomeReadingRow: View {
+    let book: BookVolume
+    let state: ShelfReadingState?
+    var featured = false
+    let open: () -> Void
 
     var body: some View {
-        ConversationSearchResults(
-            conversations: conversations, query: query, session: session,
-            retry: { revision += 1 },
-            onSelectConversation: openConversation,
-            onSelectRoute: openMessage,
-            onSelectBookHit: openBookHit
-        )
-        .task(id: ConversationListView.SearchRefresh(query: query, revision: revision)) {
-            await session.update(query, in: context.container)
+        Button(action: open) {
+            HStack(spacing: DS.Spacing.md) {
+                BookshelfBookCover(title: nil, color: BookshelfReadingMetrics.coverColor(for: book), width: 36, height: 50)
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    if featured {
+                        Text(state == nil ? "最近导入" : "最近在读")
+                            .font(.caption.weight(.semibold)).foregroundStyle(AppPreferences.shared.accentTheme.readableText)
+                    }
+                    Text(verbatim: book.title).font(.headline).lineLimit(2)
+                    if let state, let position = BookshelfChapterPosition(savedIndex: state.chapter, count: book.chapterTitles.count) {
+                        Text("上次读到 \(book.chapterTitles[position.index])")
+                            .font(.subheadline).lineLimit(2).foregroundStyle(DS.Surface.inkSecondary)
+                    } else {
+                        Text("开始阅读").font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            .padding(.vertical, featured ? DS.Spacing.xs : DS.Spacing.md)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(state == nil ? Text("开始阅读") : Text("继续阅读"))
+    }
+}
+
+struct HomeReadingRows: View {
+    let books: [BookVolume]
+    let history: [ShelfReadingState]
+    let open: (BookVolume) -> Void
+
+    var body: some View {
+        let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let states = history.filter { $0.updatedTimestamp != nil && byID[$0.bookID] != nil }
+        if states.isEmpty && !books.isEmpty {
+            Text("最近导入").font(.caption).foregroundStyle(.secondary).padding(.top, DS.Spacing.xs)
+            ForEach(books.sorted { $0.importedAt > $1.importedAt }.prefix(5)) { book in
+                HomeReadingRow(book: book, state: nil) { open(book) }
+                    .accessibilityIdentifier("inbox.reading")
+                Divider()
+            }
+        } else {
+            ForEach(states.prefix(5)) { state in
+                if let book = byID[state.bookID] {
+                    HomeReadingRow(book: book, state: state) { open(book) }
+                        .accessibilityIdentifier("inbox.reading")
+                    Divider()
+                }
+            }
         }
     }
 }

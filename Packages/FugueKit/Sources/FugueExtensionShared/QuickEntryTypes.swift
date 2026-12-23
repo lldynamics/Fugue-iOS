@@ -78,6 +78,11 @@ public enum QuickEntryAction: String, CaseIterable, Codable, Sendable, Identifia
 public enum SystemDeepLink: Equatable, Sendable {
     case conversation(UUID)
     case meetingSource(conversation: UUID, message: UUID)
+    case projectTask(project: UUID, task: UUID)
+
+    public static func projectTaskURL(project: UUID, task: UUID) -> URL {
+        URL(string: "iosbox://project-task/\(project.uuidString)/\(task.uuidString)")!
+    }
 
     public static func meetingURL(conversation: UUID, message: UUID) -> URL {
         URL(string: "iosbox://meeting/\(conversation.uuidString)/\(message.uuidString)")!
@@ -92,6 +97,11 @@ public enum SystemDeepLink: Equatable, Sendable {
         }
 
         switch host {
+        case "project-task":
+            let parts = url.pathComponents
+            guard parts.count == 3, let project = UUID(uuidString: parts[1]),
+                  let task = UUID(uuidString: parts[2]) else { return nil }
+            return .projectTask(project: project, task: task)
         case "meeting":
             let ids = url.path.split(separator: "/")
             guard ids.count == 2, let chat = UUID(uuidString: String(ids[0])),

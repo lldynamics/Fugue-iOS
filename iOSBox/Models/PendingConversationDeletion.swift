@@ -113,30 +113,46 @@ final class PendingProviderActivation {
 @MainActor
 enum PendingSyncDeletions {
     static func stage(kind: SyncEntityKind, id: UUID, in context: ModelContext, at date: Date = .now) throws {
-        guard !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
-        guard context.container.schema.entitiesByName["PendingSyncEntityDeletion"] != nil else { throw BackupError.storageUnavailable }
-        context.insert(PendingSyncEntityDeletion(kind: kind, id: id, deletedAt: date))
+        try stageEvents([PendingSyncEntityDeletion(kind: kind, id: id, deletedAt: date)], in: context)
     }
 
-    // Restores share the deletion outbox's unique entity key so a later delete supersedes a restore.
-    static func stageRestorations(_ items: [(SyncEntityKind, UUID)], in context: ModelContext, at date: Date = .now) throws {
-        guard !items.isEmpty else { return }
+    private static func stageEvents(_ events: [PendingSyncEntityDeletion], in context: ModelContext) throws {
+        guard !events.isEmpty, !context.container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
         guard context.container.schema.entitiesByName["PendingSyncEntityDeletion"] != nil else { throw BackupError.storageUnavailable }
-        for (kind, id) in items {
+        var known = [String: PendingSyncEntityDeletion]()
+        if events.count == 1 {
+            let key = events[0].key
+            let query = FetchDescriptor<PendingSyncEntityDeletion>(predicate: #Predicate { $0.key == key })
+            known[key] = try context.fetch(query).first
+        } else {
+            for row in try context.fetch(FetchDescriptor<PendingSyncEntityDeletion>()) { known[row.key] = row }
+        }
+        for event in events {
+            if let row = known[event.key] {
+                guard event.deletedAt >= row.deletedAt else { continue }
+                row.kindRaw = event.kindRaw
+                row.deletedAt = event.deletedAt
+            } else {
+                context.insert(event)
+                known[event.key] = event
+            }
+        }
+    }
+
+    static func stageRestorations(_ items: [(SyncEntityKind, UUID)], in context: ModelContext, at date: Date = .now) throws {
+        try stageEvents(items.map { kind, id in
             let entry = PendingSyncEntityDeletion(kind: kind, id: id, deletedAt: date)
             entry.kindRaw = "restore/" + kind.rawValue
-            context.insert(entry)
-        }
+            return entry
+        }, in: context)
     }
 
     static func stagePeerRestorations(_ events: [SyncRestoration], in context: ModelContext) throws {
-        guard !events.isEmpty else { return }
-        guard context.container.schema.entitiesByName["PendingSyncEntityDeletion"] != nil else { throw BackupError.storageUnavailable }
-        for event in events {
+        try stageEvents(events.map { event in
             let entry = PendingSyncEntityDeletion(kind: event.kind, id: event.id, deletedAt: event.restoredAt)
             entry.kindRaw = "peerRestore/" + event.kind.rawValue
-            context.insert(entry)
-        }
+            return entry
+        }, in: context)
     }
 
     static func delete<T: PersistentModel>(_ entity: T, kind: SyncEntityKind, id: UUID, in context: ModelContext) throws {

@@ -191,7 +191,17 @@ struct SemanticShelfView: View {
             }.disabled(selection.isEmpty || queryIsEmpty)
             if let target = KnowledgeEmbeddingConfig.shared.resolveTarget(in: providers) {
                 Button("将查询和所选书目未缓存的正文发送至 \(target.providerName)（\(URL(string: target.baseURL)?.host ?? target.baseURL)）检索") {
-                    consent.perform(recipients: [target.providerName]) { search(using: target) }
+                    let expectedBooks = selection
+                    let expectedQuery = query
+                    let generation = AppLockController.shared.lockGeneration
+                    let recipient = AppCompliance.recipient(provider: target.providerName, model: target.modelID, baseURL: target.baseURL)
+                    consent.perform(recipients: [recipient], isCurrent: {
+                        task == nil && selection == expectedBooks && query == expectedQuery
+                            && expectedBooks.isSubset(of: Set(books.map(\.id)))
+                            && !AppLockController.shared.effectiveIsLocked()
+                            && AppLockController.shared.lockGeneration == generation
+                            && KnowledgeEmbeddingConfig.shared.resolveTarget(in: providers) == target
+                    }) { search(using: target) }
                 }.disabled(task != nil || selection.isEmpty || queryIsEmpty)
             }
             if !notice.isEmpty { Text(notice) }
@@ -201,16 +211,17 @@ struct SemanticShelfView: View {
                 }
                 .accessibilityIdentifier("semanticSearch.result.\(hit.id)")
             }
-        }.aiConsentSheet(consent).navigationTitle("书架语义检索").onDisappear { task?.cancel() }
+        }.aiConsentSheet(consent).navigationTitle("书架语义检索").onDisappear { consent.pending = nil; task?.cancel() }
     }
 
     private func search(using target: ResolvedEmbeddingTarget?) {
         let snapshots = KnowledgeRuntime.snapshots(for: Array(selection), in: context)
+        let requestedQuery = query
         hits = []; notice = ""
         task = Task {
             defer { task = nil }
             do {
-                hits = try await KnowledgeRuntime.shared.retrieve(from: snapshots, query: query, maxPassages: 12, semantic: true, embeddingTarget: target).passages
+                hits = try await KnowledgeRuntime.shared.retrieve(from: snapshots, query: requestedQuery, maxPassages: 12, semantic: true, embeddingTarget: target).passages
                 if hits.isEmpty { notice = String(localized: "未找到相关原文") }
             } catch { if !Task.isCancelled { notice = error.localizedDescription } }
         }

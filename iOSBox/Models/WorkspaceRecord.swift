@@ -6,12 +6,22 @@ struct ProjectTask: Codable, Equatable, Identifiable, Sendable {
     var title: String
     var due: Date?
     var completed = false
+    var sourceConversationID: UUID?
+    var sourceMessageID: UUID?
+
+    @MainActor func source(in members: [Conversation], projectID: UUID) -> ConversationMessageRoute? {
+        guard let sourceConversationID, let sourceMessageID,
+              let chat = members.first(where: { $0.id == sourceConversationID && !$0.isDeleted }),
+              chat.assistanceSettings.project?.id == projectID,
+              chat.messages.contains(where: { $0.id == sourceMessageID && !$0.isDeleted }) else { return nil }
+        return .init(conversation: chat, messageID: sourceMessageID)
+    }
 }
 
 /// Local independent records. Member conversations still carry portable project settings.
 @Model final class WorkspaceRecord {
     #Index<WorkspaceRecord>([\.kind, \.updated])
-    enum Kind: String { case project, document, versions, search, workflow }
+    enum Kind: String { case project, document, documentDraft, versions, search, workflow }
     @Attribute(.unique) var id: UUID
     var kind: String
     var data: Data
@@ -70,12 +80,13 @@ struct WorkDocument: Codable, Identifiable, Equatable {
         body = text
     }
 
-    @MainActor func save(replacing original: Self?, in context: ModelContext) throws {
+    @MainActor func save(replacing original: Self?, in context: ModelContext, clearing draft: DocumentDraft? = nil) throws {
         let record = try WorkspaceRecord.find(id, in: context)
         if let record {
             guard record.kind == WorkspaceRecord.Kind.document.rawValue,
                   try JSONDecoder().decode(Self.self, from: record.data) == original else { throw ChatMaterial.Failure.changed }
         } else if original != nil { throw ChatMaterial.Failure.changed }
+        let recovery = try draft?.checkedRecord(in: context)
         let encoded = try JSONEncoder().encode(self)
         try WorkspaceRecord.commit(in: context) {
             if let record {
@@ -84,6 +95,7 @@ struct WorkDocument: Codable, Identifiable, Equatable {
             } else {
                 context.insert(WorkspaceRecord(id: id, kind: .document, data: encoded))
             }
+            if let recovery { context.delete(recovery) }
         }
     }
 }

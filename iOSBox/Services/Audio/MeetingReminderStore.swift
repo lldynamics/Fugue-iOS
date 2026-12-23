@@ -63,7 +63,7 @@ final class MeetingReminderStore {
             switch self {
             case .permission: String(localized: "请在系统设置中允许夜奔访问提醒事项，然后重试。")
             case .noList: String(localized: "请先在系统提醒事项中设置一个可写入的默认列表。")
-            case .missingSource: String(localized: "会议原文已移除，无法创建带来源的提醒。")
+            case .missingSource: String(localized: "原文或待办已变更，无法创建带来源的提醒。")
             }
         }
     }

@@ -256,6 +256,7 @@ struct MainTabView: View {
     @State private var pendingConversationToOpen: Conversation?
     @State private var pendingMessageRouteToOpen: ConversationMessageRoute?
     @State private var sourceChatMissing = false
+    @State private var routedProject: ProjectLocation?
     @State private var showStartupNotice = false
     @State private var hasSyncedSpotlightOnLaunch = false
     @State private var didRestoreScenePadSpace = false
@@ -419,6 +420,34 @@ struct MainTabView: View {
             refreshIntegrationIfUnlocked()
         }
         .onChange(of: entryRouter.conversationID) { _, _ in openRoutedConversation() }
+        .task(id: scenePhase == .active && !AppLockController.shared.isLocked && navigation.activeModal == nil
+              && routedProject == nil ? entryRouter.projectLocation : nil) {
+            guard let location = entryRouter.projectLocation, scenePhase == .active,
+                  !AppLockController.shared.isLocked, navigation.activeModal == nil, routedProject == nil,
+                  navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase) else { return }
+            // A reminder may arrive while a document or draft is open. Leave that
+            // sheet intact and consume the request only when this window is free.
+            for attempt in 0...16 {
+                guard navigation.windowScene?.windows.contains(where: {
+                    !$0.isHidden && $0.rootViewController?.presentedViewController != nil
+                }) == true else { break }
+                guard attempt < 16 else { return } // Keep the route pending for the next activation.
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            }
+            guard !Task.isCancelled, !AppLockController.shared.effectiveIsLocked(),
+                  entryRouter.projectLocation == location else { return }
+            entryRouter.projectLocation = nil
+            routedProject = location
+        }
+        .sheet(item: $routedProject) { destination in
+            ProjectWorkspace(initialLocation: destination, openMessage: { route in
+                routedProject = nil
+                presentConversation(route.conversation, messageID: route.messageID)
+            }, open: { chat in
+                routedProject = nil
+                presentConversation(chat)
+            })
+        }
         .onChange(of: entryRouter.pendingQuickAction, initial: true) { _, action in
             if action != nil, navigation.isActiveCommandTarget(fallbackScenePhase: scenePhase) {
                 navigation.openChat()

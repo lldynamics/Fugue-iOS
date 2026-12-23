@@ -58,6 +58,49 @@ public enum SVGSafeAllowlistSanitizer {
         var prefixes: [String: String]
         let canonicalElement: String?
         var emittedXlinkNS: Bool = false
+        var node: Int = 0
+    }
+
+    private struct RenderNode {
+        var children: [Int] = []
+        var references: [String] = []
+    }
+
+    /// Count the work of each instance, including forward references. Keep the walk iterative
+    /// and bounded even when a symbol is referenced recursively.
+    private static func withinRenderBudget(_ nodes: [RenderNode], ids: [String: Int]) -> Bool {
+        var remaining = 65_536
+        var stack = [(node: 0, depth: 0, uses: 0)]
+        while let item = stack.popLast() {
+            guard item.depth <= 128, item.uses <= 16 else { return false }
+            let node = nodes[item.node]
+            remaining -= node.children.count + node.references.count
+            guard remaining >= 0 else { return false }
+            for child in node.children { stack.append((child, item.depth + 1, item.uses)) }
+            for target in node.references {
+                if let child = ids[target] { stack.append((child, item.depth + 1, item.uses + 1)) }
+            }
+        }
+        return true
+    }
+
+    private static func acceptsFilterParameter(_ name: String, _ value: String) -> Bool {
+        let range: ClosedRange<Double>
+        let count: Int
+        let integer: Bool
+        switch name {
+        case "stdDeviation", "radius": (range, count, integer) = (0...64, 2, false)
+        case "numOctaves": (range, count, integer) = (1...8, 1, true)
+        case "order": (range, count, integer) = (1...15, 2, true)
+        case "scale": (range, count, integer) = (-256...256, 1, false)
+        case "kernelMatrix": (range, count, integer) = (-65_536...65_536, 225, false)
+        default: return true
+        }
+        let parts = value.split { $0 == "," || $0.isWhitespace }
+        return (1...count).contains(parts.count) && parts.allSatisfy {
+            guard let number = Double($0), number.isFinite, range.contains(number) else { return false }
+            return !integer || number.rounded() == number
+        }
     }
 
     public static func sanitize(_ rawSVG: String) -> String {
@@ -83,6 +126,8 @@ public enum SVGSafeAllowlistSanitizer {
         var styleBuffer = ""
         var emittedXMLHeader = false
         var hasNonWhitespaceOutput = false
+        var nodes = [RenderNode()]
+        var ids: [String: Int] = [:]
         var remainingElements = 16_384
         var remainingUses = 256
         var remainingFilters = 32
@@ -321,6 +366,7 @@ public enum SVGSafeAllowlistSanitizer {
                         guard let cleanAttrVal = sanitizeAttributeValue(decodedVal) else { continue }
                         finalValue = cleanAttrVal
                     }
+                    if canonicalTag.hasPrefix("fe"), !acceptsFilterParameter(canonicalAttr, finalValue) { return "" }
                     if seenAttrNames.insert(canonicalAttr).inserted {
                         sanitizedAttrs.append((canonicalAttr, finalValue))
                     }
@@ -336,6 +382,16 @@ public enum SVGSafeAllowlistSanitizer {
                     frame.emittedXlinkNS = true
                 }
 
+                let nodeIndex = nodes.count
+                nodes[nsStack.last?.node ?? 0].children.append(nodeIndex)
+                var node = RenderNode()
+                for (key, value) in sanitizedAttrs {
+                    if key == "id", !value.isEmpty, ids[value] == nil { ids[value] = nodeIndex }
+                    if canonicalTag == "use", key == "href" || key == "xlink:href" {
+                        node.references.append(String(value.dropFirst()))
+                    }
+                }
+                nodes.append(node)
                 out.append("<\(canonicalTag)")
                 hasNonWhitespaceOutput = true
                 for (k, v) in sanitizedAttrs {
@@ -349,7 +405,8 @@ public enum SVGSafeAllowlistSanitizer {
                         defaultNS: frame.defaultNS,
                         prefixes: frame.prefixes,
                         canonicalElement: canonicalTag,
-                        emittedXlinkNS: frame.emittedXlinkNS
+                        emittedXlinkNS: frame.emittedXlinkNS,
+                        node: nodeIndex
                     ))
                 }
             } else {
@@ -383,6 +440,7 @@ public enum SVGSafeAllowlistSanitizer {
                 out.append("</\(openTag)>")
             }
         }
+        if remainingUses < 256, !withinRenderBudget(nodes, ids: ids) { return "" }
         return out
     }
 

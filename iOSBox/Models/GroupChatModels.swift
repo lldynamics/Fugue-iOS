@@ -7,23 +7,6 @@ enum GroupSpeakingMode: String, Codable, CaseIterable, Sendable, Identifiable {
     case mentionOnly
 
     var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .smartRelay: return String(localized: "智能接力讨论")
-        case .roundRobin: return String(localized: "轮流依次发言")
-        case .mentionOnly: return String(localized: "仅 @ 点名发言")
-        }
-    }
-
-    var shortBadge: String {
-        switch self {
-        case .smartRelay: return String(localized: "智能接力")
-        case .roundRobin: return String(localized: "轮流")
-        case .mentionOnly: return String(localized: "点名")
-        }
-    }
-
 }
 
 enum GroupSpeechStyle: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -31,20 +14,6 @@ enum GroupSpeechStyle: String, Codable, CaseIterable, Sendable, Identifiable {
     case deepDebate
 
     var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .naturalShort: return String(localized: "群聊口语短句")
-        case .deepDebate: return String(localized: "圆桌深度交锋")
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .naturalShort: return String(localized: "去 AI 公文味，每次 2～4 句直击要害，像真人在微信群里拿手机回消息。")
-        case .deepDebate: return String(localized: "保留交锋锋芒的同时允许展开详细论据与代码示例。")
-        }
-    }
 }
 
 enum GroupSpeechIntent: String, Codable, CaseIterable, Sendable {
@@ -77,19 +46,6 @@ enum GroupSpeechIntent: String, Codable, CaseIterable, Sendable {
         case .mediate: return "scale.3d"
         case .vote: return "hand.raised.fill"
         case .summarize: return "list.clipboard.fill"
-        }
-    }
-
-    static func parse(_ raw: String) -> GroupSpeechIntent? {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "open", "openperspective", "perspective": return .openPerspective
-        case "rebuttal", "disagree", "challenge", "critique": return .rebuttal
-        case "alternative", "alt", "brainstorm": return .alternative
-        case "probe", "probedetail", "question", "ask": return .probeDetail
-        case "mediate", "compromise", "converge": return .mediate
-        case "vote": return .vote
-        case "summarize", "summary": return .summarize
-        default: return nil
         }
     }
 }
@@ -145,8 +101,6 @@ struct GroupMember: Codable, Equatable, Sendable, Identifiable {
     var persona: GroupPersona?
     var bookFriend: BookFriend?
 
-    var isSimulatedPersona: Bool { profileID != nil || persona != nil || bookFriend != nil }
-
     init(
         id: UUID = UUID(),
         name: String,
@@ -195,11 +149,6 @@ struct GroupMember: Codable, Equatable, Sendable, Identifiable {
             return cleanTitle
         }
         return "\(cleanTitle)·\(cleanName)"
-    }
-
-    var mentionToken: String {
-        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleanName.isEmpty ? displayLabel : cleanName
     }
 
     static let paletteHexes: [String] = [

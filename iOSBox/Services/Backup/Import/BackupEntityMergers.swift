@@ -185,7 +185,7 @@ enum BackupEntityMergers {
         into local: ChatMessage,
         metadata: inout AssistanceMetadata,
         requests: [UUID: RequestRecord]
-    ) -> Bool {
+    ) throws -> Bool {
         guard local.role == .assistant, incoming.role == local.roleRaw, !local.isStreaming else { return false }
         let remoteMeta = sanitizedRestoredMetadata(incoming.assistanceMetadata ?? AssistanceMetadata())
         let remote = MessageRevision(
@@ -256,6 +256,9 @@ enum BackupEntityMergers {
             }
         }
         if !newVersions.isEmpty {
+            guard metadata.revisions.count <= BackupArchiveValidator.maximumRevisionsPerMessage - newVersions.count else {
+                throw BackupError.fileTooLarge
+            }
             metadata.revisions.insert(contentsOf: newVersions, at: insertAt)
             if let index = metadata.activeRevisionIndex, index >= insertAt { metadata.activeRevisionIndex = index + newVersions.count }
             added = true

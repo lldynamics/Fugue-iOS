@@ -109,10 +109,11 @@ struct ConversationListView: View {
     @State var phoneWindowWidth: CGFloat = 0
     @State var phoneFriendChat: Conversation?
     @State var phoneTab: PhoneWorkspaceTab = .conversation
-    enum PhoneDestination: Hashable { case archive, chat }
+    enum PhoneDestination: Hashable { case archive, find, chat }
     @State var phonePath: [PhoneDestination] = []
     @State var phoneComposeEntry: PhoneComposeEntry?
     @State var historySearchPresented = false
+    @State var globalQuery = ""
     @State var isPhoneKeyboardVisible = false
     @State var preferredPadColumn: NavigationSplitViewColumn = .detail
     @State var settingsDestination: PadSettingsSplitView.Destination = .overview

@@ -111,7 +111,9 @@ public enum OpenAICompatibleAdapter {
                         || lower.contains("thinking_budget") || lower.contains("thinking")
                         || lower.contains("reasoning")) {
                     state.useReasoningParams = false
-                    newlyDisabled.insert(.reasoningParams)
+                    if !lower.contains("budget"), !lower.contains("max_tokens"), !lower.contains("max_completion_tokens") {
+                        newlyDisabled.insert(.reasoningParams)
+                    }
                     return true
                 }
                 if hasMaxTokens && !state.hasToggledMaxTokensField && state.useMaxCompletionTokens && lower.contains("max_completion_tokens") {
@@ -555,9 +557,15 @@ public enum OpenAICompatibleAdapter {
         guard request.supportsReasoning else { return [:] }
         let baseModel = baseModelName(request.modelID)
         let budget = max(1024, request.thinkingBudgetTokens)
+        let bounded: Int? = {
+            guard let maximum = request.maxOutputTokens, maximum > 0 else { return budget }
+            guard maximum > 1024 else { return nil }
+            return min(budget, maximum - min(1024, maximum - 1024))
+        }()
 
         if isOpenRouter(request.baseURL) {
-            return request.enableThinking ? ["reasoning": ["max_tokens": budget]] : [:]
+            guard request.enableThinking, let bounded else { return [:] }
+            return ["reasoning": ["max_tokens": bounded]]
         }
 
         if isOpenAIReasoningModel(baseModel) {
@@ -581,9 +589,9 @@ public enum OpenAICompatibleAdapter {
         }
 
         if baseModel.contains("qwen3"), !baseModel.contains("instruct"), !baseModel.contains("thinking") {
-            var params: [String: Any] = ["enable_thinking": request.enableThinking]
-            if request.enableThinking {
-                params["thinking_budget"] = budget
+            var params: [String: Any] = ["enable_thinking": request.enableThinking && bounded != nil]
+            if request.enableThinking, let bounded {
+                params["thinking_budget"] = bounded
             }
             return params
         }

@@ -15,6 +15,7 @@ struct ReadingComposerView: View {
 
     @Environment(\.openURL) private var openURL
     @State private var selection = ""
+    @State private var confirmDiscard = false
     @State private var didInitialize = false
     @State private var consent = AIConsentGate()
     @State private var action: ReadingAction = .summarize
@@ -221,7 +222,11 @@ struct ReadingComposerView: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
                 if let error = session.saveError {
-                    Section { Text(error).foregroundStyle(.red); Button("重试保存") { session.retrySave() } }
+                    Section {
+                        Text(error).foregroundStyle(.red)
+                        Button("重试保存") { session.retrySave() }
+                        Button("放弃并关闭", role: .destructive) { confirmDiscard = true }
+                    }
                 }
             }
             .navigationTitle("分享与精读")
@@ -237,6 +242,13 @@ struct ReadingComposerView: View {
                         }
                     }
                 }
+            }
+            .confirmationDialog("放弃未保存的内容？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("放弃并关闭", role: .destructive) {
+                    session.cancel()
+                    close(nil)
+                }
+                Button("取消", role: .cancel) {}
             }
             .aiConsentSheet(consent)
             .onAppear {

@@ -66,7 +66,9 @@ struct TurnContextSheet: View {
                 if !draft.attachments.isEmpty {
                     Section("本条附件") {
                         ForEach(draft.attachments) { attachment in
-                            Text(verbatim: attachment.fileName)
+                            LabeledContent {
+                                Text(verbatim: attachment.draftDeliveryLabel)
+                            } label: { Text(verbatim: attachment.fileName) }
                         }
                     }
                 }

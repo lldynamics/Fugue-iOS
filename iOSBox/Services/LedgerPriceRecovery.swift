@@ -116,14 +116,21 @@ extension RequestLedger {
         var changed = false
         if row.inputPricePerMillion == nil, let input { row.inputPricePerMillion = input; changed = true }
         if row.outputPricePerMillion == nil, let output { row.outputPricePerMillion = output; changed = true }
-        if let incoming = peer.cachePricePair {
-            let current = CachePriceSnapshotStore.shared.entry(for: row.id) ?? .init()
+        if var incoming = peer.cachePricePair {
+            if currency != "USD" { incoming.reportedCostUSD = nil }
+            let current = supplemental[row.id] ?? CachePriceSnapshotStore.shared.entry(for: row.id) ?? .init()
             let merged = current.fillingMissing(from: incoming)
             if merged != current { supplemental[row.id] = merged; changed = true }
         }
         if row.kind.usesAudioPricing, let incoming = peer.practiceMeter, let rates = incoming.rates {
             let existing = try PracticeMeterRecord.find(row.id, in: context)
-            var meter = try existing.map { try JSONDecoder().decode(PracticeMeter.self, from: $0.data) } ?? incoming
+            var meter = try existing.map { try JSONDecoder().decode(PracticeMeter.self, from: $0.data) } ?? PracticeMeter(rates: nil)
+            // A missing transcription meter can recover its duration once. Peer token
+            // counts never replace recorded usage or supply units for another kind.
+            if existing == nil, row.kind == .practiceTranscription, row.promptTokens == nil,
+               row.completionTokens == nil, row.cachedTokens == nil, row.cacheWriteTokens == nil {
+                meter.seconds = PracticeMeter.validSeconds(incoming.seconds)
+            }
             let current = existing != nil ? (meter.rates ?? .init()) : .init()
             let merged = PracticeAudioRates(input: current.input ?? RequestRecord.validPrice(rates.input),
                                             output: current.output ?? RequestRecord.validPrice(rates.output),
@@ -136,7 +143,7 @@ extension RequestLedger {
                 changed = true
             }
         }
-        if row.currency == nil, changed || input != nil || output != nil || peer.cachePricePair?.reportedCostUSD != nil {
+        if row.currency == nil, changed || input != nil || output != nil || (currency == "USD" && peer.cachePricePair?.reportedCostUSD != nil) {
             row.currency = currency
             changed = true
         }

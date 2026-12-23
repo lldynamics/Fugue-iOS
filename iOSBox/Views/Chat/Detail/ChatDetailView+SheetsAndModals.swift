@@ -4,6 +4,46 @@ import UIKit
 import FugueCore
 import FugueLLM
 
+extension ChatDraftState {
+    enum InsertionFailure: LocalizedError {
+        case unavailable, tooLong, storage(String)
+        var errorDescription: String? {
+            switch self {
+            case .unavailable: String(localized: "无法保存草稿")
+            case .tooLong: String(localized: "合并后的文本过长，请缩短内容后重试。")
+            case .storage(let message): message
+            }
+        }
+    }
+
+    func insertComposerText(_ incoming: String) throws {
+        guard isLoaded, !isDeleted else { throw InsertionFailure.unavailable }
+        let previous = text
+        let merged = ChatDetailView.mergingComposerDraft(existing: previous, incoming: incoming)
+        guard merged.count <= AttachmentProcessor.maxTextCharacters else { throw InsertionFailure.tooLong }
+        text = merged
+        save()
+        if let persistenceError {
+            text = previous
+            save() // Restore the store’s pending snapshot as well as the visible editor.
+            throw InsertionFailure.storage(persistenceError)
+        }
+    }
+
+    func insertCapture(_ attachment: MessageAttachment) throws {
+        guard isLoaded, !isDeleted else { throw InsertionFailure.unavailable }
+        let candidate = attachments + [attachment]
+        try AttachmentProcessor.validate(candidate)
+        attachments = candidate
+        save()
+        if let persistenceError {
+            attachments.removeLast()
+            save() // Restore the store’s pending snapshot as well as the visible editor.
+            throw InsertionFailure.storage(persistenceError)
+        }
+    }
+}
+
 extension ChatDetailView {
     func presentSheet(_ sheet: ChatActiveSheet) {
         pendingSheetDismissAction = nil
@@ -157,24 +197,16 @@ extension ChatDetailView {
 
         case .audioTranscription:
             AudioTranscriptionSheet(providers: providers) { transcript, sourceLabel, mode in
-                let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !clean.isEmpty else { return }
-                activateLandingDraft()
-                if mode == .insertRaw {
-                    draft.text = Self.mergingComposerDraft(existing: draft.text, incoming: clean)
-                    saveDraft()
-                    return
-                }
                 let prompt = MeetingMinutesPromptBuilder.buildPrompt(
-                    transcript: clean,
-                    sourceLabel: sourceLabel,
-                    mode: mode
+                    transcript: transcript, sourceLabel: sourceLabel, mode: mode
                 )
-                guard !prompt.isEmpty else { return }
-                draft.text = Self.mergingComposerDraft(existing: draft.text, incoming: prompt)
-                saveDraft()
+                guard !prompt.isEmpty, draft.isLoaded, !draft.isDeleted, !conversation.isDeleted else {
+                    throw ChatDraftState.InsertionFailure.unavailable
+                }
+                activateLandingDraft()
+                try draft.insertComposerText(prompt)
                 dismissActiveSheet {
-                    handleSend()
+                    if mode != .insertRaw { handleSend() }
                 }
             }
             .presentationSizing(.page)
@@ -275,8 +307,8 @@ enum ModalPresentationGate {
                 }
                 try? await Task.sleep(for: .milliseconds(25))
             }
-            guard !Task.isCancelled else { return }
             await Task.yield()
+            guard !Task.isCancelled, !extraCheck(), !hasActiveOrDismissingModalInWindow() else { return }
             action()
         }
     }
@@ -326,10 +358,13 @@ enum ChatCloudTTSCoordinator {
     }
 
     static func authorizeAndBuildTemplate(
-        state: @escaping () -> Configuration,
+        state: @escaping @MainActor () -> Configuration,
+        isMessageCurrent: @escaping @MainActor () -> Bool = { true },
         gate: AIConsentGate,
         completion: @escaping (CloudTTSRequest?) -> Void
     ) {
+        guard !AppLockController.shared.effectiveIsLocked(), isMessageCurrent() else { return }
+        let generation = AppLockController.shared.lockGeneration
         let initial = state()
         guard initial.useCloudTTS,
               let provider = resolveCompatibleProvider(in: initial.providers, preferredID: initial.preferredProviderID) else {
@@ -341,28 +376,33 @@ enum ChatCloudTTSCoordinator {
         let expectedProtocol = provider.protocolRaw
         let expectedProviderID = provider.id
         let expectedModel = effectiveModel(initial.model)
+        let expectedVoice = effectiveVoice(initial.voice)
         let expectedRecipient = recipient(for: provider, model: expectedModel)
         let approval = AutomaticAIRecipientPlan.Entry(
             purpose: .cloudSpeechPlayback, friendKey: nil, targetID: expectedModel, recipient: expectedRecipient,
             connection: AutomaticAIRecipientPlan.Entry.connectionIdentity(for: provider), requiresConsent: true
         )
 
+        let isCurrent: @MainActor @Sendable () -> Bool = {
+            guard !AppLockController.shared.effectiveIsLocked(), AppLockController.shared.lockGeneration == generation,
+                  isMessageCurrent() else { return false }
+            let current = state()
+            guard current.useCloudTTS, effectiveVoice(current.voice) == expectedVoice,
+                  effectiveModel(current.model) == expectedModel,
+                  let latest = resolveCompatibleProvider(in: current.providers, preferredID: current.preferredProviderID) else {
+                return false
+            }
+            return latest.id == expectedProviderID && latest.baseURL == expectedAddress && latest.credentialID == expectedAccount
+                && latest.protocolRaw == expectedProtocol && recipient(for: latest, model: expectedModel) == expectedRecipient
+                && AutomaticAIRecipientPlan.Entry.connectionIdentity(for: latest) == approval.connection
+        }
         gate.perform(
             recipients: [expectedRecipient],
             automaticRecipients: [approval.disclosure],
             automaticScopes: [approval.scope],
-            isCurrent: {
-                let current = state()
-                guard current.useCloudTTS,
-                      effectiveModel(current.model) == expectedModel,
-                      let latest = resolveCompatibleProvider(in: current.providers, preferredID: current.preferredProviderID) else {
-                    return false
-                }
-                return latest.id == expectedProviderID && latest.baseURL == expectedAddress && latest.credentialID == expectedAccount
-                    && latest.protocolRaw == expectedProtocol && recipient(for: latest, model: expectedModel) == expectedRecipient
-                    && AutomaticAIRecipientPlan.Entry.connectionIdentity(for: latest) == approval.connection
-            },
+            isCurrent: isCurrent,
             send: {
+                guard isCurrent() else { return }
                 let current = state()
                 guard current.useCloudTTS,
                       let latest = resolveCompatibleProvider(in: current.providers, preferredID: current.preferredProviderID) else {
@@ -373,6 +413,7 @@ enum ChatCloudTTSCoordinator {
                 completion(
                     CloudTTSRequest(
                         providerID: latest.id, validateBeforeSending: {
+                            guard isCurrent() else { throw AppCompliance.RequestChanged() }
                             try validate()
                             try AppCompliance.requireConsent()
                             guard AppCompliance.hasAcceptedAutomaticRecipients([approval.scope]) else { throw AppCompliance.ConsentRequired() }

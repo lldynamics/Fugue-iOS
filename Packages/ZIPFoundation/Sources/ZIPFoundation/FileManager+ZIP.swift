@@ -265,7 +265,9 @@ extension FileManager {
         let fileManager = FileManager()
         let entryFileSystemRepresentation = fileManager.fileSystemRepresentation(withPath: URL.path)
         var fileStat = stat()
-        lstat(entryFileSystemRepresentation, &fileStat)
+        guard lstat(entryFileSystemRepresentation, &fileStat) == 0 else {
+            throw POSIXError(errno, path: URL.path)
+        }
         let permissions = fileStat.st_mode
         return UInt16(permissions)
     }
@@ -277,7 +279,9 @@ extension FileManager {
         }
         let entryFileSystemRepresentation = fileManager.fileSystemRepresentation(withPath: url.path)
         var fileStat = stat()
-        lstat(entryFileSystemRepresentation, &fileStat)
+        guard lstat(entryFileSystemRepresentation, &fileStat) == 0 else {
+            throw POSIXError(errno, path: url.path)
+        }
 #if os(macOS) || os(iOS) || os(tvOS) || os(visionOS) || os(watchOS)
         let modTimeSpec = fileStat.st_mtimespec
 #else
@@ -297,7 +301,9 @@ extension FileManager {
 
         let entryFileSystemRepresentation = fileManager.fileSystemRepresentation(withPath: url.path)
         var stats = stat()
-        lstat(entryFileSystemRepresentation, &stats)
+        guard lstat(entryFileSystemRepresentation, &stats) == 0 else {
+            throw POSIXError(errno, path: url.path)
+        }
         guard stats.st_size >= 0 else { throw CocoaError(.fileReadTooLarge, userInfo: [NSFilePathErrorKey: url.path]) }
 
         // `st_size` is a signed int value
@@ -311,7 +317,9 @@ extension FileManager {
         }
         let entryFileSystemRepresentation = fileManager.fileSystemRepresentation(withPath: url.path)
         var fileStat = stat()
-        lstat(entryFileSystemRepresentation, &fileStat)
+        guard lstat(entryFileSystemRepresentation, &fileStat) == 0 else {
+            throw POSIXError(errno, path: url.path)
+        }
         return Entry.EntryType(mode: mode_t(fileStat.st_mode))
     }
 }
@@ -365,7 +373,7 @@ public extension URL {
         // with single delimiters.
         // More details: https://github.com/weichsel/ZIPFoundation/issues/281
         let sanitizedEntryPathURL: URL = {
-            let sanitizedPath = self.path.replacingOccurrences(of: "//", with: "/")
+            let sanitizedPath = self.path.replacingOccurrences(of: "/{2,}", with: "/", options: .regularExpression)
             return URL(fileURLWithPath: sanitizedPath)
         }()
         return sanitizedEntryPathURL.standardized.absoluteString.hasPrefix(parentDirectoryURL.absoluteString)

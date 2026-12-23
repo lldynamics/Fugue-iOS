@@ -38,25 +38,8 @@ struct PendingToolApproval: Identifiable, Equatable, Sendable {
     let kind: ToolApprovalKind
     var toolCallID: String? = nil
 
-    var host: String { url.host ?? url.absoluteString }
-
     var searchQuery: String? {
         if case .webSearch(let query) = kind { return query }
-        return nil
-    }
-
-    var mcpServerID: UUID? {
-        if case .mcpTool(let serverID, _, _) = kind { return serverID }
-        return nil
-    }
-
-    var mcpToolTitle: String? {
-        if case .mcpTool(_, let title, _) = kind { return title }
-        return nil
-    }
-
-    var mcpToolDetail: String? {
-        if case .mcpTool(_, _, let detail) = kind { return detail }
         return nil
     }
 }

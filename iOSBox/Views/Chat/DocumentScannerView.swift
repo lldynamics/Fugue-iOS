@@ -1,14 +1,34 @@
 import SwiftUI
 import VisionKit
+import FugueCore
 
 struct DocumentScannerView: UIViewControllerRepresentable {
-    let onScan: @MainActor ([UIImage]) -> Void
+    let remainingSlots: Int
+    let onScan: @MainActor ([MessageAttachment]) -> Void
     let onError: @MainActor (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     static var isSupported: Bool {
         VNDocumentCameraViewController.isSupported
+    }
+
+    @MainActor
+    static func processPages(count: Int, remainingSlots: Int, load: (Int) -> UIImage) async -> [MessageAttachment] {
+        let limit = max(0, min(count, remainingSlots, AttachmentProcessor.maximumAttachmentCount))
+        var results: [MessageAttachment] = []
+        for index in 0..<limit {
+            guard !Task.isCancelled else { break }
+            // Read one VisionKit page on the main actor, then encode it before requesting the next.
+            let image = autoreleasepool { load(index) }
+            let page = await Task.detached(priority: .userInitiated) {
+                autoreleasepool {
+                    AttachmentProcessor.processImage(image, fileName: "scan-\(index + 1).jpg", quality: .standard)
+                }
+            }.value
+            if let page { results.append(page) }
+        }
+        return results
     }
 
     func makeCoordinator() -> Coordinator {
@@ -23,13 +43,16 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
 
-    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
-        private let onScan: @MainActor @Sendable ([UIImage]) -> Void
+    @MainActor
+    final class Coordinator: NSObject, @preconcurrency VNDocumentCameraViewControllerDelegate {
+        private let remainingSlots: Int
+        private let onScan: @MainActor @Sendable ([MessageAttachment]) -> Void
         private let onError: @MainActor @Sendable (String) -> Void
         private let dismissAction: @MainActor @Sendable () -> Void
 
         @MainActor
         init(parent: DocumentScannerView) {
+            remainingSlots = parent.remainingSlots
             let dismiss = parent.dismiss
             let onScan = parent.onScan
             let onError = parent.onError
@@ -38,29 +61,32 @@ struct DocumentScannerView: UIViewControllerRepresentable {
             self.onError = { onError($0) }
         }
 
-        nonisolated func documentCameraViewController(
+        func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFinishWith scan: VNDocumentCameraScan
         ) {
-            let pages = (0..<scan.pageCount).map { scan.imageOfPage(at: $0) }
+            let count = scan.pageCount
+            let limit = remainingSlots
             let dismiss = dismissAction
             let handleScan = onScan
+            let handleError = onError
             Task { @MainActor in
+                let pages = await DocumentScannerView.processPages(count: count, remainingSlots: limit) { scan.imageOfPage(at: $0) }
                 dismiss()
-                if !pages.isEmpty {
-                    handleScan(pages)
-                }
+                if !pages.isEmpty { handleScan(pages) }
+                if count > limit { handleError(AttachmentError.limit.localizedDescription) }
+                else if pages.count < count { handleError(AttachmentError.unreadableImage.localizedDescription) }
             }
         }
 
-        nonisolated func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
             let dismiss = dismissAction
             Task { @MainActor in
                 dismiss()
             }
         }
 
-        nonisolated func documentCameraViewController(
+        func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFailWithError error: Error
         ) {

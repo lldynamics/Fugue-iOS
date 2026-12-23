@@ -305,13 +305,15 @@ public final class Archive: Sequence {
         guard UInt64(ZIP64EndOfCentralDirectoryLocator.size) < eocdOffset else { return nil }
 
         let locatorOffset = eocdOffset - UInt64(ZIP64EndOfCentralDirectoryLocator.size)
-        guard UInt64(ZIP64EndOfCentralDirectoryRecord.size) < locatorOffset else { return nil }
-
-        let recordOffset = locatorOffset - UInt64(ZIP64EndOfCentralDirectoryRecord.size)
         guard let locator: ZIP64EndOfCentralDirectoryLocator = Data.readStruct(from: file, at: locatorOffset),
-              let record: ZIP64EndOfCentralDirectoryRecord = Data.readStruct(from: file, at: recordOffset) else {
-            return nil
-        }
+              locator.numberOfDiskWithZIP64EOCDRecordStart == 0, locator.totalNumberOfDisk == 1,
+              locator.relativeOffsetOfZIP64EOCDRecord <= locatorOffset,
+              locatorOffset - locator.relativeOffsetOfZIP64EOCDRecord >= UInt64(ZIP64EndOfCentralDirectoryRecord.size),
+              let record: ZIP64EndOfCentralDirectoryRecord = Data.readStruct(
+                from: file, at: locator.relativeOffsetOfZIP64EOCDRecord),
+              record.sizeOfZIP64EndOfCentralDirectoryRecord == locatorOffset - locator.relativeOffsetOfZIP64EOCDRecord - 12,
+              record.numberOfDisk == 0, record.numberOfDiskStart == 0,
+              record.totalNumberOfEntriesOnDisk == record.totalNumberOfEntriesInCentralDirectory else { return nil }
         return ZIP64EndOfCentralDirectory(record: record, locator: locator)
     }
 }

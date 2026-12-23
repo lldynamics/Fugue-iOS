@@ -70,7 +70,7 @@ final class SecretHeaderTests: XCTestCase {
         XCTAssertFalse(String(decoding: provider.headersData, as: UTF8.self).contains("secret-123"))
         XCTAssertEqual(provider.resolvedCustomHeaders.first?.value, "secret-123")
 
-        provider.removeCustomHeader(id: stored.id)
+        provider.removeCustomHeader(id: stored.id) {}
         XCTAssertTrue(provider.customHeaders.isEmpty)
         XCTAssertEqual(
             KeychainService.shared.loadSecret(account: KeychainService.headerAccount(providerID: provider.id, headerID: stored.id)),

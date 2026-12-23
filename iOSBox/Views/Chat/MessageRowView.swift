@@ -19,7 +19,6 @@ struct MessageRowView: View {
     @State var showReplyDetails = false
     @State var preferences = AppPreferences.shared
     @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
-    @Environment(\.colorScheme) var colorScheme
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.replyTextReserve) var replyTextReserve

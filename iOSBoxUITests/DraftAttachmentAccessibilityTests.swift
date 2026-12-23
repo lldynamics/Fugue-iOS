@@ -56,6 +56,11 @@ final class DraftAttachmentAccessibilityTests: XCTestCase {
             draft.tap()
         }
         XCTAssertTrue(open.waitForExistence(timeout: 8))
+        let delivery = ["zh-Hans": "自动匹配模型", "zh-Hant": "自動配對模型",
+                        "ja": "モデルに合わせて自動選択"][language] ?? "Model Default"
+        let spokenDetail = try XCTUnwrap(open.value as? String)
+        XCTAssertTrue(spokenDetail.hasPrefix(delivery + " · "), spokenDetail)
+        XCTAssertGreaterThan(spokenDetail.count, delivery.count + 3)
         let editor = app.descendants(matching: .any).matching(identifier: "chatComposer.input").firstMatch
         var expectedDraft = "帮我把这份走访笔记整理成三个要点。"
         XCTAssertEqual(editor.value as? String, expectedDraft)
@@ -86,7 +91,21 @@ final class DraftAttachmentAccessibilityTests: XCTestCase {
             XCTAssertTrue(navigation.exists)
             XCTAssertGreaterThanOrEqual(open.frame.minY, navigation.frame.maxY - 0.5)
             XCTAssertLessThanOrEqual(editor.frame.maxY, keyboard.frame.minY + 0.5)
-            XCTAssertTrue(editor.isHittable && app.buttons["chatComposer.model"].isHittable)
+            let connect = app.buttons["chatComposer.model"]
+            XCTAssertTrue(editor.isHittable && connect.isHittable)
+            XCTAssertGreaterThanOrEqual(connect.frame.height.rounded(), 44)
+            if language.hasPrefix("en") { XCTAssertEqual(connect.label, "Connect a Model") }
+            let button = connect.frame
+            var clipped: [String] = []
+            try app.performAccessibilityAudit(for: .textClipped) { issue in
+                guard let element = issue.element else { return true }
+                let frame = element.frame
+                if element.identifier == "chatComposer.model" || button.contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                    clipped.append("\(element.label) · \(issue.compactDescription)")
+                }
+                return true
+            }
+            XCTAssertTrue(clipped.isEmpty, clipped.joined(separator: "\n"))
         }
         XCTAssertTrue(open.isHittable && discard.isHittable)
         XCTAssertLessThanOrEqual(open.frame.maxX, discard.frame.minX + 0.5)

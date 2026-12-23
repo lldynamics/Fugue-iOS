@@ -192,47 +192,47 @@ final class FriendMemoryFlowTests: XCTestCase {
         let entryInput = app.descendants(matching: .any).matching(identifier: "friendMemory.newEntryInput").firstMatch
         XCTAssertTrue(entryInput.waitForExistence(timeout: 5), app.debugDescription)
         entryInput.tap()
-        entryInput.typeText("每周日清晨在东山步道观鸟")
+        app.typePinyinFixture(["每周日清晨在", "东山步道观鸟"], into: entryInput)
 
         let confirmAdd = app.buttons["friendMemory.confirmAddEntry"]
         waitForSettledKeyboard(in: app, nextTo: confirmAdd)
         XCTAssertTrue(confirmAdd.isEnabled)
-        confirmAdd.tap()
+        app.tapAfterTyping(confirmAdd)
         XCTAssertTrue(entryInput.waitForNonExistence(timeout: 6), app.debugDescription)
 
         XCTAssertTrue(app.staticTexts["每周日清晨在东山步道观鸟"].waitForExistence(timeout: 5), app.debugDescription)
 
         let editSummaryButton = app.buttons["friendMemory.editSummary"]
         XCTAssertTrue(editSummaryButton.waitForExistence(timeout: 5), app.debugDescription)
-        editSummaryButton.tap()
+        app.tapAfterTyping(editSummaryButton)
 
         let summaryField = app.descendants(matching: .any).matching(identifier: "friendMemory.summaryInput").firstMatch
         XCTAssertTrue(summaryField.waitForExistence(timeout: 5), app.debugDescription)
         let clearSummary = app.buttons["清空小结"]
         XCTAssertTrue(clearSummary.exists)
         XCTAssertFalse(clearSummary.isEnabled)
-        summaryField.tap()
-        summaryField.typeText("常交流田野观察手记")
+        app.tapAfterTyping(summaryField)
+        app.typePinyinFixture(["常交流田野", "观察手记"], into: summaryField)
         XCTAssertTrue(clearSummary.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         let save = app.navigationBars["编辑关系小结"].buttons["保存"]
         waitForSettledKeyboard(in: app, nextTo: save)
-        save.tap()
+        app.tapAfterTyping(save)
         XCTAssertTrue(summaryField.waitForNonExistence(timeout: 6), app.debugDescription)
 
         XCTAssertTrue(app.staticTexts["常交流田野观察手记"].waitForExistence(timeout: 5), app.debugDescription)
 
-        sheetNav.buttons["完成"].tap()
+        app.tapAfterTyping(sheetNav.buttons["完成"])
 
         let privateChatButton = app.buttons["与 林舟 私聊"]
         for _ in 0..<20 where sheetNav.exists || !privateChatButton.isHittable {
             RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         }
         XCTAssertTrue(privateChatButton.isHittable, app.debugDescription)
-        privateChatButton.tap()
+        app.tapAfterTyping(privateChatButton)
 
         let chatMemoryToolbarButton = app.buttons["chat.friendMemory"]
         XCTAssertTrue(chatMemoryToolbarButton.waitForExistence(timeout: 6), app.debugDescription)
-        chatMemoryToolbarButton.tap()
+        app.tapAfterTyping(chatMemoryToolbarButton)
 
         XCTAssertTrue(app.navigationBars["好友持续记忆"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["常交流田野观察手记"].waitForExistence(timeout: 5), app.debugDescription)
@@ -247,20 +247,20 @@ final class FriendMemoryFlowTests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(clearAll.waitForExistence(timeout: 5), app.debugDescription)
-        clearAll.tap()
+        app.tapAfterTyping(clearAll)
 
         let confirmClear = app.buttons["清空全部记忆"]
         XCTAssertTrue(confirmClear.waitForExistence(timeout: 5), app.debugDescription)
-        confirmClear.tap()
+        app.tapAfterTyping(confirmClear)
 
         XCTAssertTrue(syncedEntry.waitForNonExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(clearAll.waitForNonExistence(timeout: 5), app.debugDescription)
-        app.navigationBars["好友持续记忆"].buttons["完成"].tap()
-        chatMemoryToolbarButton.tap()
+        app.tapAfterTyping(app.navigationBars["好友持续记忆"].buttons["完成"])
+        app.tapAfterTyping(chatMemoryToolbarButton)
         XCTAssertTrue(sheetNav.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(syncedEntry.exists, app.debugDescription)
         XCTAssertFalse(app.staticTexts["常交流田野观察手记"].exists, app.debugDescription)
-        app.navigationBars["好友持续记忆"].buttons["完成"].tap()
+        app.tapAfterTyping(app.navigationBars["好友持续记忆"].buttons["完成"])
     }
 
     func testBookFriendMemorySheetDisplaysChapterScopeAndToggles() {

@@ -3,6 +3,7 @@ import Foundation
 /// Persists optional reference knowledge-volume bindings and per-preset memory scopes
 /// without altering frozen SwiftData SQLite schemas.
 final class PresetKnowledgeStore: @unchecked Sendable {
+    static let maximumBoundVolumes = 12
     static let shared = PresetKnowledgeStore()
     // SwiftData save observers may synchronously read bindings on the committing thread.
     private let lock = NSRecursiveLock()
@@ -69,17 +70,10 @@ final class PresetKnowledgeStore: @unchecked Sendable {
         }
     }
 
-    func invalidateCache() {
-        lock.withLock {
-            cachedBindings = nil
-            cachedStamp = nil
-        }
-    }
-
-    func stripLegacyEntries(withPrefix prefix: String) {
+    func stripLegacyEntries(_ entries: [String: [UUID]]) {
         lock.withLock {
             guard var bindings = try? load() else { return }
-            let legacyKeys = bindings.keys.filter { $0.hasPrefix(prefix) }
+            let legacyKeys = entries.keys.filter { bindings[$0] == entries[$0] }
             guard !legacyKeys.isEmpty else { return }
             for key in legacyKeys { bindings.removeValue(forKey: key) }
             try? persist(bindings)
@@ -112,7 +106,7 @@ final class PresetKnowledgeStore: @unchecked Sendable {
 
     private static func bounded(_ ids: [UUID]) -> [UUID] {
         var seen = Set<UUID>()
-        return Array(ids.filter { seen.insert($0).inserted }.prefix(12))
+        return Array(ids.filter { seen.insert($0).inserted }.prefix(maximumBoundVolumes))
     }
 
     private func updatePending(_ edit: (inout [String: [UUID]]) -> Void) {
@@ -217,8 +211,4 @@ final class PresetKnowledgeStore: @unchecked Sendable {
             }
         }
     }
-}
-
-extension AssistantPreset {
-    var knowledgeVolumeIDs: [UUID] { PresetKnowledgeStore.shared.volumeIDs(for: id) }
 }

@@ -325,12 +325,11 @@ struct iOSBoxApp: App {
                 let context = runtime.store.container.mainContext
                 BackgroundPDFOCRQueue.shared.suspend(in: context.container)
                 CoachRuntime.shared.flushVoiceCheckpoint()
-                let flushTaskID = UIApplication.shared.beginBackgroundTask(withName: "iOSBox.FlushSidecars")
+                let flush = BackgroundExecutionLease(taskName: "iOSBox.FlushSidecars")
+                let lease = flush.acquire {}
                 DispatchQueue.global(qos: .utility).async {
                     BackgroundFilePersistenceQueue.shared.flush()
-                    if flushTaskID != .invalid {
-                        DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(flushTaskID) }
-                    }
+                    DispatchQueue.main.async { flush.release(lease) }
                 }
                 guard PersistenceController.canCommitUserData(in: context) else { return }
                 do {

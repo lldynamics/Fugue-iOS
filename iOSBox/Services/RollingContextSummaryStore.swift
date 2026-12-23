@@ -252,10 +252,6 @@ final class RollingContextSummaryStore {
         })
     }
 
-    func flushPendingWrites() {
-        BackgroundFilePersistenceQueue.shared.flush()
-    }
-
     private func persist() {
         guard let fileURL else { return }
         let values = Array(summaries.values).sorted { $0.updatedAt > $1.updatedAt }

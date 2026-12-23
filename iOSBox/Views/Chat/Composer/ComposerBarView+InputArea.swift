@@ -31,10 +31,21 @@ extension ComposerBarView {
                     onOpenModelPicker()
                 } label: {
                     HStack(spacing: DS.Spacing.xxs) {
-                        Text(verbatim: modelTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(firstConnection ? theme.solidForeground : (target == nil ? theme.readableText : Color.primary))
-                            .lineLimit(1)
+                        Group {
+                            if target != nil {
+                                Text(verbatim: modelTitle)
+                            } else {
+                                // Keep the user's font size and the full spoken action.
+                                ViewThatFits(in: .horizontal) {
+                                    Text(verbatim: modelTitle).fixedSize()
+                                    Text(verbatim: canChooseModel ? String(localized: "选择") : String(localized: "连接"))
+                                        .minimumScaleFactor(0.75)
+                                }
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(firstConnection ? theme.solidForeground : (target == nil ? theme.readableText : Color.primary))
+                        .lineLimit(1)
                         Image(systemName: firstConnection ? "chevron.right" : "chevron.down")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(firstConnection ? theme.solidForeground : Color.secondary)
@@ -124,6 +135,7 @@ extension ComposerBarView {
                     .accessibilityIdentifier("chatComposer.input")
                 HStack {
                     attachmentButton
+                    expandButton
                     if compactWritingEditor { draftStatus }
                     Spacer()
                     microphoneButton
@@ -266,9 +278,33 @@ extension ComposerBarView {
             draft.text = newValue
         })
     }
+    var expandButton: some View {
+        Button {
+            speech.stopDictationIfActive()
+            isCapabilityDrawerOpen = false
+            inputFocus.wrappedValue = false
+            expandedDraft = draft
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.body.weight(.medium))
+                .foregroundStyle(DS.Surface.inkSecondary)
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("全屏编辑")
+        .accessibilityIdentifier("chatComposer.expand")
+        .disabled(!draft.isLoaded || draft.isDeleted)
+    }
+
     var inputRow: some View {
         HStack(alignment: .bottom, spacing: DS.Spacing.sm) {
-            attachmentButton
+            VStack(spacing: 0) {
+                if !isCapabilityDrawerOpen && (draft.text.utf8.count >= 120 || draft.text.contains(where: \.isNewline)) {
+                    expandButton
+                }
+                attachmentButton
+            }
             if usesPhoneChatColumns && inputFocus.wrappedValue {
                 Button { inputFocus.wrappedValue = false } label: {
                     Label("完成", systemImage: "keyboard.chevron.compact.down")

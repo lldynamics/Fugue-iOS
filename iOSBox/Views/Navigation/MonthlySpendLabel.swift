@@ -38,16 +38,8 @@ struct MonthlySpendLabel: View {
             .onReceive(NotificationCenter.default.publisher(for: .fugueLedgerPricesCommitted).receive(on: RunLoop.main)) { event in
                 if let container = event.object as? ModelContainer, container === context.container { reload() }
             }
-            .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
-                guard let saved = event.object as? ModelContext, saved.container === context.container else { return }
-                let info = event.userInfo ?? [:]
-                if info[ModelContext.NotificationKey.invalidatedAllIdentifiers.rawValue] as? Bool == true { reload(); return }
-                var ids: Set<PersistentIdentifier> = []
-                for key in [ModelContext.NotificationKey.insertedIdentifiers, .updatedIdentifiers, .deletedIdentifiers] {
-                    let payload = info[key.rawValue] ?? info[key]
-                    if let array = payload as? [PersistentIdentifier] { ids.formUnion(array) }
-                    else if let set = payload as? Set<PersistentIdentifier> { ids.formUnion(set) }
-                }
+            .onReceive(NotificationCenter.default.modelSaves(in: context.container)) { event in
+                let ids = event.identifiers
                 if ids.isEmpty || ids.contains(where: { $0.entityName == "PracticeMeterRecord" }) { reload(); return }
                 let records = ids.filter { $0.entityName == "RequestRecord" }
                 if !records.isEmpty {

@@ -57,7 +57,9 @@ enum MessageRowSheet: Identifiable {
     case textSelection(id: UUID, text: String, onQuote: (@MainActor (String) -> Void)?)
     case editMessage(id: UUID, initialText: String, hasAttachments: Bool, onResend: @MainActor (String) -> Void)
     case workDocument(WorkDocument, message: ChatMessage)
-    case workshop(id: UUID, text: String)
+    case workshop(id: UUID, text: String, action: ModelWorkshop.LocalAction)
+    case collect(id: UUID, text: String)
+    case shareImage(ChatMessage)
     case meetingReminders(ChatMessage)
     case practiceMaterial(LearningMaterial)
     case claimCheck(id: UUID, message: ChatMessage, text: String, version: ClaimCheckRecord.Version, sources: [ReadingCitation], onOpenCitation: (@MainActor (ReadingCitation) -> Void)?)
@@ -71,7 +73,9 @@ enum MessageRowSheet: Identifiable {
         case .textSelection(let id, _, _): return "sel-\(id.uuidString)"
         case .editMessage(let id, _, _, _): return "edit-\(id.uuidString)"
         case .workDocument(let doc, _): return "work-\(doc.id.uuidString)"
-        case .workshop(let id, _): return "shop-\(id.uuidString)"
+        case .collect(let id, _): return "collect-\(id.uuidString)"
+        case .shareImage(let message): return "image-\(message.id.uuidString)"
+        case .workshop(let id, _, _): return "shop-\(id.uuidString)"
         case .meetingReminders(let msg): return "meet-\(msg.id.uuidString)"
         case .practiceMaterial(let mat): return "prac-\(mat.id.uuidString)"
         case .claimCheck(let id, _, _, _, _, _): return "claim-\(id.uuidString)"

@@ -18,15 +18,25 @@ final class CoachSpeechRecognizer {
     @ObservationIgnored private var recognitionTask: SFSpeechRecognitionTask?
     @ObservationIgnored private let audioSession: VoiceAudioSession
 
+    @ObservationIgnored private var routeObserver: NotificationObserverToken?
+
     init(audioSession: VoiceAudioSession) {
         self.audioSession = audioSession
+        routeObserver = NotificationObserverToken(name: AVAudioSession.routeChangeNotification, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+            Task { @MainActor [weak self] in self?.stopRecording() }
+        }
     }
+
+    isolated deinit { stopRecording() }
 
     var isCaptureActive: Bool {
         isRecording || captureToken != nil
     }
 
     func startRecording(localeIdentifier: String, onLiveUpdate: @escaping LiveUpdateHandler) {
+        if isCaptureActive { stopRecording() }
         speechError = nil
         let resolvedLocale = CoachTTSPlayer.speechLocaleIdentifier(for: localeIdentifier)
         let token = UUID()
@@ -111,7 +121,7 @@ final class CoachSpeechRecognizer {
             return
         }
 
-        audioSession.activate(owner: token, category: .record, mode: .measurement, options: [.allowBluetoothHFP]) { [weak self] error in
+        audioSession.activate(owner: token, exclusive: true, category: .record, mode: .measurement, options: [.allowBluetoothHFP]) { [weak self] error in
             guard let self, self.captureToken == token else { return }
             if let error {
                 if !(error is CancellationError) { self.speechError = error.localizedDescription }

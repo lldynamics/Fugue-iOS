@@ -181,6 +181,36 @@ struct MultiWindowCoordinatorTests {
         #expect(CrossWindowDragPayload.decodeEnvelope(from: foreignJSON) == nil)
     }
 
+    @Test("Repeated lifts keep the original paragraph available and distinguish equal text at different offsets")
+    func readingParagraphDragKeepsOriginalCitation() async {
+        let book = UUID()
+        func paragraph(at offset: Int) -> ReadingCitation {
+            ReadingCitation(KnowledgePassage(
+                id: 1, volumeID: book, documentTitle: "山路手记", sectionTitle: "启程",
+                excerpt: "山路从村口开始。", chapterIndex: 0, utf16Offset: offset
+            ))
+        }
+        let source = ReadingParagraphDragSource()
+        let first = paragraph(at: 0)
+        let original = source.itemProvider(for: first)
+        for _ in 0..<200 {
+            #expect(source.itemProvider(for: first) === original)
+        }
+        #expect(await CrossWindowDragPayload.loadIfPresent(from: original) == .readingCitation(first))
+        #expect(original.canLoadObject(ofClass: NSString.self))
+
+        let next = paragraph(at: 40)
+        let other = source.itemProvider(for: next)
+        #expect(other !== original)
+        #expect(await CrossWindowDragPayload.loadIfPresent(from: other) == .readingCitation(next))
+        #expect(await CrossWindowDragPayload.loadIfPresent(from: original) == .readingCitation(first))
+
+        other.suggestedName = nil
+        let renewed = source.itemProvider(for: next)
+        #expect(renewed !== other)
+        #expect(await CrossWindowDragPayload.loadIfPresent(from: renewed) == .readingCitation(next))
+    }
+
     @Test("Structured cross-window drops never load foreign JSON")
     func crossWindowDragUsesOnlyLocalCapability() async {
         let reply = CrossWindowDragPayload.quotedReply(text: "A reviewed quote", speaker: "Assistant")

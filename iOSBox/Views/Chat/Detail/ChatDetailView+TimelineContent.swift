@@ -28,6 +28,8 @@ extension ChatDetailView {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, DS.Spacing.md)
                     .padding(.vertical, DS.Spacing.sm)
+                    .accessibilityLabel("圆桌沙龙")
+                    .accessibilityValue("历史圆桌只供查看。可从右上角菜单分享与导出。")
                     .accessibilityIdentifier("chat.archivedRoundtable")
             } else {
                 composer(writingFirst: false)

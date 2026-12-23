@@ -30,14 +30,6 @@ private final class LockedInt: @unchecked Sendable {
     func get() -> Int { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-private final class LockedBox<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T
-    init(_ value: T) { self.value = value }
-    func set(_ newValue: T) { lock.lock(); value = newValue; lock.unlock() }
-    func get() -> T { lock.lock(); defer { lock.unlock() }; return value }
-}
-
 @MainActor
 final class AuditFixesTests: XCTestCase {
     private func makeInMemoryContainer() throws -> ModelContainer {

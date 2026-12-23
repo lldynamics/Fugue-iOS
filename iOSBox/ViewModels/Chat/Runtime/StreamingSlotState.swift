@@ -268,15 +268,6 @@ final class StreamingSlotState {
         lastCheckpointAt = .now
     }
 
-    func updateContentDirectly(_ content: String) {
-        stagedContent = content
-        mathParagraphs = StreamingMathParagraphs(initialText: content)
-        liveContent = content
-        dirtyForCheckpoint = true
-        dirtyForUI = false
-        lastDeltaWasReasoning = false
-    }
-
     /// Publishes staged strings immediately to SwiftUI and writes a SwiftData checkpoint only when
     /// the 4-second checkpoint window or `force == true` is reached.
     func flushFrame(forceCheckpoint: Bool = false) {

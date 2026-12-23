@@ -49,7 +49,6 @@ final class CoachSpeechRuntime {
     }
 
     var isSpeaking: Bool { player.isSpeaking }
-    var isSynthesizingCloudSpeech: Bool { player.isSynthesizingCloudSpeech }
     var isRecording: Bool { recognizer.isRecording }
     var isCaptureActive: Bool { recognizer.isCaptureActive }
 

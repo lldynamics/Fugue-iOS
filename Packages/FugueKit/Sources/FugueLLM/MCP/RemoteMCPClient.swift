@@ -573,71 +573,84 @@ public enum RemoteMCPClient {
             sessionID: sessionID
         )
         let (bytes, response) = try await (session ?? Self.session).bytes(for: request, delegate: BoundedHTTPRedirectDelegate.disallow)
-        defer { bytes.task.cancel() }
-        guard let http = response as? HTTPURLResponse else { throw RemoteMCPError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            var data = Data()
-            let task = bytes.task
-            let deadline = Task {
-                try await Task.sleep(for: .seconds(2))
-                task.cancel()
-            }
-            defer { deadline.cancel() }
+        let task = bytes.task
+        let watchdog = StreamIdleWatchdog(timeoutSeconds: request.timeoutInterval) { task.cancel() }
+        defer { watchdog.stop(); task.cancel() }
+        return try await withTaskCancellationHandler {
             do {
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse else { throw RemoteMCPError.invalidResponse }
+                guard (200..<300).contains(http.statusCode) else {
+                    var data = Data()
+                    let deadline = Task {
+                        try await Task.sleep(for: .seconds(2))
+                        task.cancel()
+                    }
+                    defer { deadline.cancel() }
+                    do {
+                        for try await byte in bytes {
+                            try Task.checkCancellation()
+                            data.append(byte)
+                            if data.count == 4_096 { break }
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        // The HTTP status is authoritative even if the diagnostic body stalls.
+                    }
+                    let detail = EndpointRedactor.redactSecrets(
+                        in: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    throw RemoteMCPError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
+                }
+                let rawSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
+                let nextSessionID = rawSessionID.flatMap { Self.isValidSessionID($0) ? $0 : nil }
+                let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
+                let isSSE = contentType.lowercased().contains("text/event-stream")
+                guard isSSE || http.expectedContentLength <= Int64(maximumResponseBytes) else { throw RemoteMCPError.payloadTooLarge }
+
+                var data = Data()
+                var totalBytes = 0
+                var previousWasCR = false
+                var lineIsEmpty = true
                 for try await byte in bytes {
                     try Task.checkCancellation()
+                    if totalBytes % 4096 == 0 || byte == 10 { watchdog.touch() }
+                    totalBytes += 1
+                    // Bound the retained event separately from discarded progress and keepalives.
+                    guard totalBytes <= (isSSE ? maximumResponseBytes * 8 : maximumResponseBytes),
+                          data.count < maximumResponseBytes || (isSSE && lineIsEmpty && (byte == 10 || byte == 13))
+                    else { throw RemoteMCPError.payloadTooLarge }
+                    if isSSE {
+                        if previousWasCR && byte == 10 { previousWasCR = false; continue }
+                        previousWasCR = byte == 13
+                        if previousWasCR || byte == 10 {
+                            if lineIsEmpty {
+                                if !data.isEmpty {
+                                    do {
+                                        return (try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID), nextSessionID)
+                                    } catch RemoteMCPError.invalidResponse {
+                                        // Progress notifications and replies to other requests are not ours.
+                                        data.removeAll(keepingCapacity: true)
+                                    }
+                                }
+                            } else {
+                                data.append(10)
+                                lineIsEmpty = true
+                            }
+                            continue
+                        }
+                        lineIsEmpty = false
+                    }
                     data.append(byte)
-                    if data.count == 4_096 { break }
                 }
+                return (try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID), nextSessionID)
             } catch {
                 try Task.checkCancellation()
-                // The HTTP status is authoritative even if the diagnostic body stalls.
+                if watchdog.didExpire { throw URLError(.timedOut) }
+                throw error
             }
-            let detail = EndpointRedactor.redactSecrets(
-                in: String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-            throw RemoteMCPError.httpError(http.statusCode, detail.isEmpty ? nil : String(detail.prefix(200)))
+        } onCancel: {
+            task.cancel()
         }
-        let rawSessionID = http.value(forHTTPHeaderField: "Mcp-Session-Id")
-        let nextSessionID = rawSessionID.flatMap { Self.isValidSessionID($0) ? $0 : nil }
-        let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
-        let isSSE = contentType.lowercased().contains("text/event-stream")
-        guard isSSE || http.expectedContentLength <= Int64(maximumResponseBytes) else { throw RemoteMCPError.payloadTooLarge }
-
-        var data = Data()
-        var totalBytes = 0
-        var previousWasCR = false
-        var lineIsEmpty = true
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            totalBytes += 1
-            // Bound the retained event separately from discarded progress and keepalives.
-            guard totalBytes <= (isSSE ? maximumResponseBytes * 8 : maximumResponseBytes),
-                  data.count < maximumResponseBytes || (isSSE && lineIsEmpty && (byte == 10 || byte == 13))
-            else { throw RemoteMCPError.payloadTooLarge }
-            if isSSE {
-                if previousWasCR && byte == 10 { previousWasCR = false; continue }
-                previousWasCR = byte == 13
-                if previousWasCR || byte == 10 {
-                    if lineIsEmpty {
-                        if !data.isEmpty {
-                            do {
-                                return (try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID), nextSessionID)
-                            } catch RemoteMCPError.invalidResponse {
-                                // Progress notifications and replies to other requests are not ours.
-                                data.removeAll(keepingCapacity: true)
-                            }
-                        }
-                    } else {
-                        data.append(10)
-                        lineIsEmpty = true
-                    }
-                    continue
-                }
-                lineIsEmpty = false
-            }
-            data.append(byte)
-        }
-        return (try parseJSONRPCResponse(data: data, contentType: contentType, expectedID: expectedID), nextSessionID)
     }
 }

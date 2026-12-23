@@ -180,7 +180,7 @@ private struct ModelRoutingSettings: View {
                         }
                         Spacer()
                         Button {
-                            conversation.assistanceSettings.fallbackTargets.remove(at: index)
+                            conversation.assistanceSettings.fallbackTargets.removeAll { $0.id == target.id }
                             if !AssistancePolicy.fallbackAvailability(after: conversation.primaryTarget?.id,
                                 configured: conversation.assistanceSettings.fallbackTargets, available: alternatives).contains(where: { $0 != nil }) {
                                 conversation.assistanceSettings.fallbackEnabled = false

@@ -105,29 +105,6 @@ enum BatchArchiveExporter {
         )
     }
 
-    static func writeBookmarksPDFFileAsync(
-        entries: [BookmarkedMessageEntry],
-        title: String? = nil,
-        filterDescription: String? = nil,
-        groupByTag: Bool = true,
-        exportedAt: Date = Date()
-    ) async throws -> URL {
-        let resolvedTitle = nonEmptyTitle(title, fallback: String(localized: "夜奔 · 收藏知识库归档"))
-        let markdown = makeBookmarksMarkdown(
-            entries: entries,
-            title: resolvedTitle,
-            filterDescription: filterDescription,
-            groupByTag: groupByTag,
-            exportedAt: exportedAt
-        )
-        return try await writePDFFileAsync(
-            title: resolvedTitle,
-            speaker: String(localized: "共 \(entries.count) 条精选片段"),
-            date: exportedAt,
-            markdown: markdown
-        )
-    }
-
     static func makeConversationsMarkdown(
         conversations: [Conversation],
         title: String? = nil,

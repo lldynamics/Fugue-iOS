@@ -106,9 +106,8 @@ extension Data {
         var crc32 = CRC32(0)
         let destPointer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
         defer { destPointer.deallocate() }
-        let streamPointer = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
-        defer { streamPointer.deallocate() }
-        var stream = streamPointer.pointee
+        var stream = compression_stream(dst_ptr: destPointer, dst_size: bufferSize,
+                                        src_ptr: UnsafePointer(destPointer), src_size: 0, state: nil)
         var status = compression_stream_init(&stream, operation, COMPRESSION_ZLIB)
         guard status != COMPRESSION_STATUS_ERROR else { throw CompressionError.invalidStream }
         defer { compression_stream_destroy(&stream) }

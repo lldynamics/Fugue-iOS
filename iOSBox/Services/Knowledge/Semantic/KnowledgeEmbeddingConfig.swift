@@ -17,10 +17,6 @@ struct ResolvedEmbeddingTarget: Sendable, Equatable {
     var cacheModelKey: String {
         "byok.\(providerID.uuidString.lowercased()).\(CASBlobStore.sha256Hex(of: Data(baseURL.utf8))).\(modelID)"
     }
-
-    var isLocalOrPrivate: Bool {
-        NetworkLocation.isLocalOrPrivate(baseURL: baseURL)
-    }
 }
 
 /// Injectable embedding execution closure decoupling `BYOKSemanticRetriever` from `AppRuntime` and global state.

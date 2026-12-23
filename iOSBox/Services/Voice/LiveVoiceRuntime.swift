@@ -93,9 +93,6 @@ final class LiveVoiceRuntime {
         }
     }
 
-    var audioReady: Bool { audioPipeline?.isRunning == true }
-    var routeSwitchCount: Int { audioPipeline?.routeSwitchCount ?? 0 }
-
     var audibleReplyLatencyMs: Int? {
         guard let start = turns.learnerTurnEndedAt,
               let rendered = audioPipeline?.firstOutputTime,
@@ -105,13 +102,7 @@ final class LiveVoiceRuntime {
         return Int((rendered - start) / 1_000_000)
     }
 
-    var speakerGapCount: Int? { audioPipeline?.gapCount }
-    var longestSpeakerGapMilliseconds: Int? { audioPipeline?.longestGapFrames.map { $0 / 24 } }
-
     var outputAudioFrames: Int { playback.outputAudioFrames }
-    var renderedItemFrames: AVAudioFramePosition { playback.renderedItemFrames(pipeline: audioPipeline) }
-    var finishedPlayingItem: Bool { playback.finishedPlayingItem(pipeline: audioPipeline) }
-    var remainingItemFrames: AVAudioFramePosition { playback.remainingItemFrames(pipeline: audioPipeline) }
 
     func setMuted(_ muted: Bool) {
         state.muted = muted
@@ -334,6 +325,7 @@ final class LiveVoiceRuntime {
                 state.usesTapTurns = activeConfig.usesTapTurns
                 state.manualTurn = .idle
                 state.changingTurnMode = false
+                try await sendGreetingIfNeeded(socket: socket, generation: id)
                 state.status = state.usesTapTurns ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
             }
             if audioPipeline == nil {
@@ -534,17 +526,17 @@ final class LiveVoiceRuntime {
             meters.outputAudioLevel = 0
 
         case .geminiTurnActivityStarted:
-            usageRecorder.rotateClosedGeminiTurnIfNeeded(startsNewTurnActivity: true)
+            if practiceCall == nil { usageRecorder.rotateClosedGeminiTurnIfNeeded(startsNewTurnActivity: true) }
 
         case .geminiUsageUpdated(let meter):
-            usageRecorder.recordGeminiMeter(meter)
+            if practiceCall == nil { usageRecorder.recordGeminiMeter(meter) }
 
         case .geminiTurnCompleted(let status):
             activeResponse = nil
             turns.waitingForCommit = false
             meters.outputAudioLevel = 0
             if !state.isFinishing { turns.receivedReply(state: state) }
-            usageRecorder.finishGeminiTurn(status: status)
+            if practiceCall == nil { usageRecorder.finishGeminiTurn(status: status) }
 
         case .setupCompleted, .speechStarted, .toolCall:
             return false
@@ -645,6 +637,11 @@ final class LiveVoiceRuntime {
             guard state.isRunning, state.usesTapTurns, !state.isFinishing else { return }
         }
         state.status = state.usesTapTurns ? String(localized: "轮流发言已就绪") : String(localized: "正在通话 · 可以直接插话")
+        try await sendGreetingIfNeeded(socket: socket, generation: id)
+    }
+
+    private func sendGreetingIfNeeded(socket: any LiveVoiceSocket, generation id: UUID) async throws {
+        guard state.phase.generation == id, transport.isCurrentSocket(socket), !state.changingTurnMode else { return }
         if needsGreeting, let adapter = activeAdapter {
             needsGreeting = false
             activeConfig.needsInitialGreeting = false
@@ -663,7 +660,7 @@ final class LiveVoiceRuntime {
                     tools: activeConfig.tools
                 )),
                 to: socket,
-                shouldContinue: { state.phase.generation == id && state.isRunning }
+                shouldContinue: { state.phase.generation == id && state.isRunning && transport.isCurrentSocket(socket) }
             )
         }
     }
@@ -703,10 +700,26 @@ final class LiveVoiceRuntime {
         }
     }
 
+    private func resetConnectionTurnState() {
+        turns.receivedReply(state: state)
+        if turns.waitingForCommit || turns.hasBufferedAudio { transcript.markIncomplete() }
+        transcript.abandonPending()
+        turns.waitingForCommit = false
+        turns.automaticUtterance = nil
+        turns.discardRecordedAudio(state: state)
+        state.manualTurn = .idle
+        turns.learnerTurnEndedAt = nil
+        activeResponse = nil
+        cancelledResponses.removeAll()
+        multimodal.reset(state: state)
+        if practiceCall == nil { usageRecorder.finalizeActiveRecords() }
+    }
+
     private func rotateSocketForTurnMode(tapToTalk: Bool, generationID id: UUID) async throws {
         guard let provider = activeProviderRef else { throw LLMError.unavailableModel }
         _ = interruptPlayback()
         transport.close()
+        resetConnectionTurnState()
 
         let updatedConfig = continuationConfig(tapToTalk: tapToTalk)
         activeConfig = updatedConfig
@@ -775,22 +788,14 @@ final class LiveVoiceRuntime {
         modeSetupDeadline?.cancel()
         checkpointTimer?.cancel()
         turns.cancel()
-        if turns.waitingForCommit || turns.hasBufferedAudio { transcript.markIncomplete() }
-        transcript.abandonPending()
-        turns.waitingForCommit = false
-        turns.automaticUtterance = nil
-        turns.discardRecordedAudio(state: state)
-        state.manualTurn = .idle
+        resetConnectionTurnState()
         state.changingTurnMode = false
-        activeResponse = nil
         needsGreeting = false
         interruptPlayback(resumePlayer: false)
         audioPipeline?.stop()
         audioPipeline = nil
         transport.close()
-        multimodal.reset(state: state)
         meters.reset()
-        if practiceCall == nil { usageRecorder.finalizeActiveRecords() }
         state.status = String(localized: "通话被系统音频中断。")
         do {
             try checkpoint?(transcript.lines)

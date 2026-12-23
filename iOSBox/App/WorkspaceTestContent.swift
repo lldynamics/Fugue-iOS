@@ -145,7 +145,16 @@ enum WorkspaceTestContent {
             writingDraft.attachments = [.init(kind: .document, fileName: name, mimeType: "application/pdf",
                                                dataBase64: pdf.base64EncodedString(), byteSize: pdf.count)]
         }
-        try ChatDraftStore.shared.save(writingDraft, for: draft.id)
+        let recentProjectWithoutDraft = ProcessInfo.processInfo.arguments.contains("-ui-test-recent-project-no-draft")
+        if !recentProjectWithoutDraft { try ChatDraftStore.shared.save(writingDraft, for: draft.id) }
+        if ProcessInfo.processInfo.arguments.contains("-ui-test-review-day") {
+            var plan = StudyCheckpoint(goal: "整理读书笔记")
+            plan.record(.missed, for: "如何标注引文出处？", at: Date.now.addingTimeInterval(-2 * 86400))
+            plan.record(.independent, for: "什么是摘录？")
+            let study = Conversation(title: plan.goal)
+            context.insert(study)
+            study.assistanceSettings.studyCheckpoint = plan
+        }
         if ProcessInfo.processInfo.arguments.contains("-ui-test-unpriced-usage") {
             let spec = ModelSpec(id: "notes-model")
             let provider = ProviderConfig(name: "本地测试", protocolType: .openAICompatible,
@@ -249,6 +258,27 @@ enum WorkspaceTestContent {
             ]
         }
         for msg in [question, answer] { context.insert(msg); msg.conversation = reading }
+
+        if let projectID = UUID(uuidString: ProcessInfo.processInfo.environment["UI_TEST_PROJECT_ID"] ?? ""),
+           let taskID = UUID(uuidString: ProcessInfo.processInfo.environment["UI_TEST_PROJECT_TASK_ID"] ?? "") {
+            let todo = ProjectTask(id: taskID, title: "Review 39", due: Date(),
+                                   sourceConversationID: reading.id, sourceMessageID: answer.id)
+            let project = ChatProject(id: projectID, name: "Field Notes 39", instruction: "Check observations",
+                                      notes: "PAPERCLIP42", bookIDs: [book.id], tasks: [todo],
+                                      modifiedAt: Date.now.timeIntervalSince1970 + (recentProjectWithoutDraft ? 60 : 0))
+            reading.assistanceSettings.project = project
+            reading.assistanceSettings.stageSummaries = [.init(
+                sourceIDs: [answer.id],
+                notes: .init(conclusions: "Confirmed 39", openQuestions: "Question 39", nextSteps: "Next step 39")
+            )]
+            let another = Conversation(title: "Other Notes 39")
+            another.assistanceSettings.project = project
+            context.insert(another)
+            context.insert(WorkspaceRecord(id: projectID, kind: .project, data: try JSONEncoder().encode(project)))
+            let state = try ShelfReadingState.find(book.id, in: context) ?? ShelfReadingState(bookID: book.id)
+            if state.modelContext == nil { context.insert(state) }
+            state.setPosition(chapter: 1, paragraph: 1)
+        }
 
         if ProcessInfo.processInfo.arguments.contains("-ui-test-saved-library") {
             let saved = ChatMessage(role: .assistant, content: "BRIDGEQA17｜只引用这一条收藏。", sortIndex: 2)

@@ -94,6 +94,10 @@ final class AudioRecorderService: NSObject, AVAudioRecorderDelegate, AVAudioPlay
         }
     }
 
+    isolated deinit {
+        cancelAndDelete()
+    }
+
     func startRecording() {
         guard !AppLockController.shared.effectiveIsLocked(), !isRecording, startToken == nil else { return }
         errorMessage = nil

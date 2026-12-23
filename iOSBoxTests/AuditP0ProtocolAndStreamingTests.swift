@@ -367,6 +367,62 @@ struct AuditP0ProtocolAndStreamingTests {
         }
     }
 
+    @Test("Anthropic history signature errors do not disable thinking for later conversations")
+    func signatureRetryIsLocal() async throws {
+        let session = makeSession()
+        let host = "thinking-\(UUID().uuidString.lowercased()).invalid"
+        defer { session.invalidateAndCancel(); AuditP0MockRegistry.shared.unregister(host: host) }
+        let cache = GatewayCapabilityCache(defaults: nil)
+        AuditP0MockRegistry.shared.register(host: host) { req, attempt, _, proto, client in
+            let status = attempt == 1 ? 400 : 200
+            let response = HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil,
+                                           headerFields: ["Content-Type": "application/json"])!
+            client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let body = status == 400 ? #"{"error":{"message":"Invalid signature in thinking block"}}"#
+                : #"{"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"#
+            client.urlProtocol(proto, didLoad: Data(body.utf8))
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let req = LLMChatRequest(providerName: "Fixture", protocolType: .anthropic, baseURL: "https://\(host)/v1",
+                                 apiKey: "fixture", customHeaders: [], modelID: "claude-sonnet-4-5", supportsReasoning: true,
+                                 systemPrompt: "", messages: [.init(role: .user, content: "hi")], temperature: nil,
+                                 topP: 1, maxOutputTokens: 4096, enableThinking: true, thinkingBudgetTokens: 2048)
+        for try await _ in AnthropicAdapter.streamChat(req, capabilityCache: cache, session: session) {}
+        let bodies = AuditP0MockRegistry.shared.capturedBodies(for: host)
+        try #require(bodies.count == 2)
+        #expect(bodies[0]["thinking"] != nil)
+        #expect(bodies[1]["thinking"] == nil)
+        #expect(!cache.unsupportedFeatures(protocolType: .anthropic, baseURL: req.baseURL, modelID: req.modelID).contains(.thinkingConfig))
+    }
+
+    @Test("Cancelling MCP stops waiting for stalled event and diagnostic bodies")
+    func cancelMCPRead() async throws {
+        for status in [200, 500] {
+            let session = makeSession()
+            let host = "cancel-\(UUID().uuidString.lowercased()).invalid"
+            defer { session.invalidateAndCancel(); AuditP0MockRegistry.shared.unregister(host: host) }
+            AuditP0MockRegistry.shared.register(host: host) { req, _, _, proto, client in
+                let response = HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil,
+                                               headerFields: ["Content-Type": "text/event-stream"])!
+                client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data(": heartbeat\n".utf8))
+            }
+            let url = try #require(URL(string: "https://\(host)/mcp"))
+            let task = Task { try await RemoteMCPClient.initialize(endpoint: url, session: session) }
+            let limit = ContinuousClock.now + .seconds(3)
+            while AuditP0MockRegistry.shared.count(for: host) == 0, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(AuditP0MockRegistry.shared.count(for: host) == 1)
+            try await Task.sleep(for: .milliseconds(40))
+            let start = ContinuousClock.now
+            task.cancel()
+            do { _ = try await task.value; Issue.record("Cancelled operation returned normally") }
+            catch { #expect(error is CancellationError || (error as? URLError)?.code == .cancelled) }
+            #expect(start.duration(to: .now) < .seconds(1))
+        }
+    }
+
     @Test("Anthropic message_delta merges updated cumulative input and cache tokens from server-side tools")
     func anthropicMessageDeltaMergesCumulativeServerToolTokens() async throws {
         let session = makeSession()

@@ -50,6 +50,7 @@ struct ComposerBarView: View {
     @State var showCameraPicker = false
     @State var showDocumentScanner = false
     @State var showFileImporter = false
+    @State var expandedDraft: ChatDraftState?
     @State var attachmentReview: DraftAttachmentReview?
     @State var composerTool: ComposerTool?
     @State var searchQueryAutoSync = false
@@ -58,6 +59,8 @@ struct ComposerBarView: View {
     var speech: SpeechService { services.speech }
     var preferences: AppPreferences { services.preferences }
     @State var dictationBaseText = ""
+    @State var tokenEstimate: (chatID: UUID, estimate: TokenEstimator.Estimate)?
+    @State var estimateRevision = UUID()
     @State var debouncedEstimateText = ""
     @State var isDropTargeted = false
 
@@ -247,6 +250,7 @@ struct ComposerBarView: View {
             switch entry {
             case .writing: inputFocus.wrappedValue = true
             case .attachments: isCapabilityDrawerOpen = true
+            case .files: showFileImporter = true
             }
         }
         .onChange(of: isGenerating) { wasGen, isGen in
@@ -268,6 +272,13 @@ struct ComposerBarView: View {
                     ? "" : suggestion
             }
         }
+        .fullScreenCover(isPresented: Binding(get: { expandedDraft != nil },
+                                              set: { if !$0 { expandedDraft = nil } })) {
+            if let expandedDraft {
+                ExpandedComposer(draft: expandedDraft)
+            }
+        }
+        .onChange(of: conversation.id) { expandedDraft = nil }
         .onChange(of: requestOptions.useSearch) { _, enabled in
             if !enabled { searchQueryAutoSync = false }
         }
@@ -337,25 +348,9 @@ struct ComposerBarView: View {
         }
         .fullScreenCover(isPresented: $showDocumentScanner) {
             DocumentScannerView(
+                remainingSlots: max(0, AttachmentProcessor.maximumAttachmentCount - draft.attachments.count),
                 onScan: { pages in
-                    let remainingSlots = max(0, AttachmentProcessor.maximumAttachmentCount - draft.attachments.count)
-                    let limitedPages = Array(pages.prefix(remainingSlots))
-                    if limitedPages.count < pages.count {
-                        draft.attachmentError = AttachmentError.limit.localizedDescription
-                    }
-                    guard !limitedPages.isEmpty else { return }
-                    draft.processingAttachments += 1
-                    Task {
-                        defer { draft.processingAttachments -= 1 }
-                        let processed = await Task.detached(priority: .userInitiated) {
-                            limitedPages.enumerated().compactMap { index, image in
-                                AttachmentProcessor.processImage(image, fileName: "scan-\(index + 1).jpg")
-                            }
-                        }.value
-                        for item in processed {
-                            appendAttachment(item)
-                        }
-                    }
+                    for page in pages { appendAttachment(page) }
                 },
                 onError: { message in
                     draft.attachmentError = message

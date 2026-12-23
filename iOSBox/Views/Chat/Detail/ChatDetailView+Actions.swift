@@ -298,9 +298,14 @@ extension ChatDetailView {
                     voice: preferences.cloudTTSVoice
                 )
             },
+            isMessageCurrent: { [weak msg] in
+                guard let msg, ChatExecutionUtilities.isAlive(msg), msg.id == messageID,
+                      msg.content == messageContent, msg.assistanceMetadata.groupMemberID == personaID,
+                      let chat = msg.conversation, ChatExecutionUtilities.isAlive(chat) else { return false }
+                return chat.id == conversation.id
+            },
             gate: consent
-        ) { [weak msg] template in
-            guard msg?.isDeleted != true else { return }
+        ) { template in
             let cloudSynthesizer: (@Sendable (String) async throws -> Data)?
             if let tpl = template {
                 cloudSynthesizer = { [tpl] cleanedText in

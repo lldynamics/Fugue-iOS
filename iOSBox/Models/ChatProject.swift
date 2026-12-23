@@ -72,12 +72,26 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
     @MainActor
     static func profiles(in chats: [Conversation]) -> [Self] { groups(in: chats).map(\.project) }
 
+    @MainActor
+    static func current(id: UUID, in context: ModelContext) throws -> Self? {
+        let stored = try WorkspaceRecord.find(id, in: context)
+        let chats = try context.fetch(FetchDescriptor<Conversation>(
+            predicate: #Predicate { $0.assistanceSettingsData != nil }
+        ))
+        return groups(in: chats, stored: [stored].compactMap { $0 }).first { $0.id == id }?.project
+    }
+
+    var allowsNewChat: Bool { archived != true && paused != true }
+
     private func isNewer(than other: Self) -> Bool {
         modifiedAt == other.modifiedAt ? revision.uuidString > other.revision.uuidString : modifiedAt > other.modifiedAt
     }
 
     @MainActor
     func makeChat(providers: [ProviderConfig], books: [BookVolume]) throws -> Conversation {
+        guard allowsNewChat else {
+            throw ModelTaskError.invalid(String(localized: "项目已暂停或归档，请先在项目设置中恢复。"))
+        }
         guard isValid else {
             throw ModelTaskError.invalid(String(localized: "项目资料已变更，请检查所选书目。"))
         }
@@ -122,7 +136,7 @@ struct ChatProject: Identifiable, Codable, Equatable, Sendable {
         }
         let newChat = startChat ? try next.makeChat(providers: providers, books: books) : nil
         let members = group?.members ?? []
-        guard newChat != nil || !members.isEmpty || record != nil else { throw ChatMaterial.Failure.changed }
+        guard original == nil || newChat != nil || !members.isEmpty || record != nil else { throw ChatMaterial.Failure.changed }
         if context.hasChanges { try context.save() }
         let encoded = try JSONEncoder().encode(next)
         do {

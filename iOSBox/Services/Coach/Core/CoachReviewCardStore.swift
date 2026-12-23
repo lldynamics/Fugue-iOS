@@ -35,6 +35,10 @@ final class CoachReviewCardStore {
         guard !card.expression.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         removedReviewCards?.removeValue(forKey: key)
         if let idx = reviewCards.firstIndex(where: { $0.dedupeKey == key }) {
+            if (!card.note.isEmpty && card.note != reviewCards[idx].note)
+                || (!card.quote.isEmpty && card.quote != reviewCards[idx].quote) {
+                reviewCards[idx].updatedAt = max(reviewCards[idx].updatedAt, now)
+            }
             if !card.note.isEmpty { reviewCards[idx].note = card.note }
             if !card.quote.isEmpty { reviewCards[idx].quote = card.quote }
             if scheduleImmediately && reviewCards[idx].due == nil {

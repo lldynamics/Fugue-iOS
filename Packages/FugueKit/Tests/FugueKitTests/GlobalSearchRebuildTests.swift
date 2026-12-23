@@ -71,6 +71,8 @@ struct GlobalSearchRebuildTests {
         let blocker = SQLiteSearchDatabase(databaseURL: url)
         let lock = try blocker.ensureOpen()
         try blocker.exec(lock, "BEGIN IMMEDIATE;")
+        var locked = true
+        defer { if locked { try? blocker.exec(lock, "ROLLBACK;") } }
         let (staged, signal) = AsyncStream<Void>.makeStream()
         let writer = Task {
             defer { signal.finish() }
@@ -80,13 +82,14 @@ struct GlobalSearchRebuildTests {
             }
         }
         for await _ in staged { break }
-        // Give the writer the actor and the database its external writer lock.
-        try await Task.sleep(for: .milliseconds(30))
+        // The writer signals only after staging. The external transaction prevents publication.
+        try #require(index.hasPublishedSnapshotDuringRebuild)
         let result = try await index.historyHits(query: "legacy", folderTag: nil, bookmarkedChatsOnly: false,
                                                  includeReasoning: true, conversations: true, books: true)
         #expect(result.messages.map(\.docKey) == [old.docKey])
         #expect(index.hasPublishedSnapshotDuringRebuild)
         try blocker.exec(lock, "ROLLBACK;")
+        locked = false
         try await writer.value
         #expect(try await index.search(query: "replacement", entityTypes: [.message]).count == 1)
     }

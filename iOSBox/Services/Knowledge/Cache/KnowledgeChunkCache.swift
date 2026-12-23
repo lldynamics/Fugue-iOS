@@ -29,7 +29,7 @@ final class KnowledgeCachedVolumeSet: Sendable {
 ///
 /// Not thread-safe on its own; owned exclusively by `actor KnowledgeRuntime`.
 final class KnowledgeChunkCache {
-    static let maxCachedVolumes = 8
+    static let maxCachedVolumes = PresetKnowledgeStore.maximumBoundVolumes
     static let defaultMaxCachedTextBytes = 24 * 1024 * 1024
 
     struct EpochToken: Equatable, Sendable {
@@ -56,10 +56,6 @@ final class KnowledgeChunkCache {
     }
 
     var cachedVolumeCount: Int { chunkCache.count }
-
-    func isCached(_ volumeID: UUID) -> Bool {
-        cachedVolumeIDs.contains(volumeID)
-    }
 
     func captureEpoch(for volumeID: UUID) -> EpochToken {
         EpochToken(global: invalidationEpoch, volume: volumeEpochs[volumeID, default: 0])

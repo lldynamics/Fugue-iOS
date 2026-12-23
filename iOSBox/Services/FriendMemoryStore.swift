@@ -379,12 +379,13 @@ final class FriendMemoryStore {
 
     // MARK: - User Mutations
 
+    @discardableResult
     private func mutate(
         for subject: FriendMemorySubject,
         now: Date = Date(),
         _ block: (inout FriendMemoryRecord) -> Void
-    ) {
-        guard (try? requireReadable()) != nil else { return }
+    ) -> Bool {
+        guard (try? requireReadable()) != nil else { return false }
         var rec = record(for: subject)
         rec.displayName = subject.characterName
         if let bookTitle = subject.bookTitle, !bookTitle.isEmpty {
@@ -395,7 +396,8 @@ final class FriendMemoryStore {
         Self.pruneRecord(&rec, now: now)
         rec.updatedAt = now
         records[subject.friendKey] = rec
-        if !save() { records = previous }
+        guard save() else { records = previous; return false }
+        return true
     }
 
     func setEnabled(_ enabled: Bool, for subject: FriendMemorySubject) {
@@ -420,7 +422,7 @@ final class FriendMemoryStore {
         let cleaned = String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maximumEntryCharacters))
         guard !cleaned.isEmpty else { return nil }
         var createdEntry: FriendMemoryEntry?
-        mutate(for: subject, now: now) { rec in
+        let saved = mutate(for: subject, now: now) { rec in
             if let outcome = Self.upsertEntry(cleaned, into: &rec, subject: subject, now: now, enableExisting: true) {
                 if outcome.inserted {
                     Self.trimEntriesToCap(&rec)
@@ -428,7 +430,7 @@ final class FriendMemoryStore {
                 createdEntry = outcome.entry
             }
         }
-        return createdEntry
+        return saved ? createdEntry : nil
     }
 
     private static func upsertEntry(
@@ -674,7 +676,27 @@ final class FriendMemoryStore {
         var mutated = false
         let now = Date()
 
-        for (key, remote) in incoming.records {
+        for (key, original) in incoming.records {
+            var remote = original
+            if !enforcingTombstones {
+                // Only the restored content supersedes an earlier clear. Other deletions stay effective.
+                let existing = records[key]
+                let clear = max(existing?.deletedAllAt ?? .distantPast, remote.deletedAllAt ?? .distantPast)
+                for index in remote.entries.indices {
+                    let entry = remote.entries[index]
+                    let deletion = max(clear, existing?.deletedEntries[entry.id] ?? .distantPast,
+                                       remote.deletedEntries[entry.id] ?? .distantPast)
+                    if entry.updatedAt <= deletion, existing?.entries.contains(where: { $0.id == entry.id && $0.updatedAt > deletion }) != true {
+                        remote.entries[index].updatedAt = max(now, deletion.addingTimeInterval(1))
+                    }
+                }
+                if !remote.relationshipSummary.isEmpty, (remote.summaryUpdatedAt ?? remote.updatedAt) <= clear,
+                   existing?.relationshipSummary.isEmpty != false {
+                    remote.summaryUpdatedAt = max(now, clear.addingTimeInterval(1))
+                }
+                remote.updatedAt = max(remote.updatedAt, remote.summaryUpdatedAt ?? .distantPast,
+                                       remote.entries.map(\.updatedAt).max() ?? .distantPast)
+            }
             if enforcingTombstones {
                 if let pid = remote.profileID, deletedPersonaIDs.contains(pid) { continue }
                 if let bid = remote.bookID, deletedBookIDs.contains(bid) { continue }

@@ -370,6 +370,13 @@ enum PersistenceController {
             for file in files {
                 let target = indexPaths.first { $0.lastPathComponent == file.lastPathComponent }
                     ?? store.deletingLastPathComponent().appendingPathComponent(file.lastPathComponent)
+                if fm.fileExists(atPath: target.path) {
+                    // Keep the regenerated file beside its destination, outside the retry set.
+                    let conflict = target.deletingLastPathComponent()
+                        .appendingPathComponent("RecoveryConflict-" + UUID().uuidString, isDirectory: true)
+                    try fm.createDirectory(at: conflict, withIntermediateDirectories: false)
+                    try move(target, conflict.appendingPathComponent(target.lastPathComponent))
+                }
                 try move(file, target)
             }
             try fm.removeItem(at: marker)

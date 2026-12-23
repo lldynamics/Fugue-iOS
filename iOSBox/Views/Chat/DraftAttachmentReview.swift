@@ -2,6 +2,17 @@ import PDFKit
 import SwiftUI
 import FugueCore
 
+extension MessageAttachment {
+    var draftDeliveryLabel: String { deliveryLabel(compact: false) }
+
+    func deliveryLabel(compact: Bool) -> String {
+        if kind == .image { return String(localized: "图片") }
+        if !hasBinaryPayload { return compact ? String(localized: "文字") : String(localized: "仅文字") }
+        if sendOriginalPDF == true { return compact ? String(localized: "原件") : String(localized: "仅原件") }
+        return compact ? String(localized: "自动") : String(localized: "自动匹配模型")
+    }
+}
+
 enum AttachmentSendFormat: String, CaseIterable {
     case original, text, both
 
@@ -157,6 +168,7 @@ struct DraftAttachmentReviewSheet: View {
                 }
             }
             .task {
+                guard isReading else { return } // A return from the PDF viewer must preserve edits.
                 if let pdf = review.sources.first, pdf.mimeType == "application/pdf", pdf.extractedText == nil,
                    pdf.extractedTextDigest == nil, pdf.hasBinaryPayload {
                     let work = Task.detached(priority: .userInitiated) {

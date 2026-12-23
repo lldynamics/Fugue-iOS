@@ -85,12 +85,6 @@ actor SearchIndexer {
         }
     }
 
-    nonisolated func markBookRemoved(_ id: UUID) {
-        Task {
-            await self.coalescer.markBookRemoved(id)
-        }
-    }
-
     nonisolated func scheduleRebuild(in container: ModelContainer) {
         Task {
             await self.attach(container: container)

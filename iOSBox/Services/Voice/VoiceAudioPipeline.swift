@@ -144,7 +144,6 @@ final class VoiceAudioPipeline {
 
     private(set) var builtInSpeakerActive = false
     private(set) var echoCancelledInputEnabled = false
-    private(set) var routeSwitchCount = 0
 
     var frames: AsyncStream<Data> {
         pcmInput ?? masterStream.stream
@@ -153,17 +152,11 @@ final class VoiceAudioPipeline {
     /// Sample rate of PCM frames emitted on `frames` when capturing from hardware.
     private(set) var emittedCaptureSampleRate: Int = 24_000
 
-    var isRunning: Bool {
-        duplex?.isRunning == true || engine?.isRunning == true
-    }
-
     var capturesDeviceMicrophone: Bool { pcmInput == nil }
 
     var speakerRecentlyRendered: Bool { output?.speakerRecentlyRendered == true }
 
     var firstOutputTime: UInt64? { output?.firstOutputTime }
-    var gapCount: Int? { duplex?.gapCount }
-    var longestGapFrames: Int? { duplex?.longestGapFrames }
 
     init(pcmInput: AsyncStream<Data>?, captureMuted: VoiceCaptureMute) {
         self.pcmInput = pcmInput
@@ -523,7 +516,6 @@ final class VoiceAudioPipeline {
                 if !Task.isCancelled { self.routeDebounceTask = nil }
             }
             do {
-                self.routeSwitchCount += 1
                 try await self.activateSessionAndBuildGraph(
                     voiceProcessing: !self.fallbackDisabledVoiceProcessingForCurrentRoute,
                     onFirstAudioCaptured: onFirstAudioCaptured,

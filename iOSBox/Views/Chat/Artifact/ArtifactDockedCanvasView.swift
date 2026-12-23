@@ -3,7 +3,7 @@ import WebKit
 import UIKit
 import FugueLLM
 
-struct DockedArtifactPayload: Equatable, Identifiable {
+struct DockedArtifactPayload: Equatable, Identifiable, Sendable {
     let id: UUID
     let language: String
     let code: String
@@ -43,6 +43,7 @@ struct ArtifactDockedCanvasView: View {
     var onPopOutToWindow: (() -> Void)? = nil
     let onClose: () -> Void
 
+    @State private var preview: (source: DockedArtifactPayload, html: String)?
     @State private var showSource = false
     @State private var exporter = ArtifactExportController()
     @State private var showExpandedSheet = false
@@ -64,6 +65,16 @@ struct ArtifactDockedCanvasView: View {
         .background(DS.Surface.card)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.artifactPanel")
+        .task(id: artifact) {
+            let source = artifact
+            if preview?.source == source { return }
+            preview = nil
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            let html = await Task.detached(priority: .userInitiated) {
+                ArtifactDocumentBuilder.htmlDocument(language: source.language, code: source.code)
+            }.value
+            if !Task.isCancelled { preview = (source, html) }
+        }
         .onChange(of: artifact, initial: true) { oldValue, newValue in
             exporter.cleanup(resetWebView: oldValue != newValue)
             exporter.prepareSVGExport(language: newValue.language, code: newValue.code, artifactID: newValue.id)
@@ -208,13 +219,15 @@ struct ArtifactDockedCanvasView: View {
     private var contentStage: some View {
         ZStack {
             ZStack {
-                SandboxedArtifactWebView(
-                    html: ArtifactDocumentBuilder.htmlDocument(language: artifact.language, code: artifact.code),
-                    allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: artifact.language),
-                    exportHandle: exporter.webViewHandle
-                )
-                .id(artifact.id)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let preview, preview.source == artifact {
+                    SandboxedArtifactWebView(
+                        html: preview.html,
+                        allowsJavaScript: ArtifactDocumentBuilder.allowsJavaScript(for: artifact.language),
+                        exportHandle: exporter.webViewHandle
+                    )
+                    .id(artifact.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
 
                 if exporter.webViewHandle.loadFailed {
                     ArtifactSandboxFallbackView()

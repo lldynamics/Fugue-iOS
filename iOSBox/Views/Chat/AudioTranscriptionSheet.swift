@@ -11,7 +11,7 @@ private enum TranscriptionEngine: String, CaseIterable, Identifiable {
 
 struct AudioTranscriptionSheet: View {
     let providers: [ProviderConfig]
-    let onSubmit: (_ transcript: String, _ sourceLabel: String?, _ mode: TranscriptActionMode) -> Void
+    let onSubmit: (_ transcript: String, _ sourceLabel: String?, _ mode: TranscriptActionMode) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var preferences = AppPreferences.shared
@@ -22,11 +22,13 @@ struct AudioTranscriptionSheet: View {
     @State private var stagedFileName: String?
     @State private var stagedAudioData: Data?
     @State private var isTemporaryRecording = false
+    @State private var loadTask: Task<Void, Never>?
     @State private var stagedTempURL: URL?
 
     @State private var transcriptText = ""
     @State private var isTranscribing = false
     @State private var transcriptionTask: Task<Void, Never>?
+    @State private var submissionError: String?
     @State private var errorMessage: String?
     @State private var showAudioImporter = false
 
@@ -291,6 +293,12 @@ struct AudioTranscriptionSheet: View {
                     selectedEngine = .localSpeech
                 }
             }
+            .alert("无法保存草稿", isPresented: Binding(get: { submissionError != nil }, set: {
+                if !$0 { submissionError = nil }
+            })) {
+                Button("复制") { UIPasteboard.general.string = transcriptText }
+                Button("取消", role: .cancel) {}
+            } message: { Text(verbatim: submissionError ?? "") }
             .onDisappear { tearDownSession() }
         }
     }
@@ -303,8 +311,8 @@ struct AudioTranscriptionSheet: View {
         prominent: Bool = false
     ) -> some View {
         let button = Button {
-            dismiss()
-            onSubmit(transcriptText, stagedFileName, mode)
+            do { try onSubmit(transcriptText, stagedFileName, mode) }
+            catch { submissionError = error.localizedDescription }
         } label: {
             Label(title, systemImage: systemImage)
                 .fontWeight(prominent ? .semibold : .regular)
@@ -321,20 +329,21 @@ struct AudioTranscriptionSheet: View {
     private func tearDownSession() {
         transcriptionTask?.cancel()
         transcriptionTask = nil
-        if AppLockController.shared.effectiveIsLocked() || AppLockController.shared.isPrivacyShieldVisible {
-            recorder.pauseForPrivacyLock()
-            return
-        }
+        loadTask?.cancel()
+        loadTask = nil
+        consent.pending = nil
         recorder.cancelAndDelete()
         cleanupStagedTempFile()
     }
 
     private func loadAudioFile(from url: URL, isTemporaryRecording temp: Bool) {
-        Task {
+        loadTask?.cancel()
+        loadTask = Task {
             do {
                 let data = try await Task.detached(priority: .userInitiated) {
                     try AudioMultipartCodec.readBoundedAudioData(from: url)
                 }.value
+                try Task.checkCancellation()
                 cleanupStagedTempFile()
                 if temp {
                     stagedTempURL = url
@@ -347,7 +356,7 @@ struct AudioTranscriptionSheet: View {
                 errorMessage = nil
             } catch {
                 if temp { try? FileManager.default.removeItem(at: url) }
-                errorMessage = error.localizedDescription
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
             }
         }
     }

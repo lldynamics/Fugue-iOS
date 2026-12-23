@@ -214,6 +214,9 @@ struct AuditP1LocalizationShareAndDocsTests {
                 makeEl("p", {}, [makeText("Tiny sidebar card")])
             ]),
             makeEl("main", {}, [
+                makeEl("p", { computedStyle: { color: "color(display-p3 1 0 0 / 0%)" } }, [makeText("Transparent P3")]),
+                makeEl("p", { computedStyle: { position: "absolute", left: "-9999px" } }, [makeText("Offscreen label")]),
+                makeEl("p", { computedStyle: { clip: "rect(0px, 0px, 0px, 0px)" } }, [makeText("Clipped label")]),
                 makeEl("h1", {}, [makeText("Real Main Heading")]),
                 makeEl("p", {}, [makeText(\(String(reflecting: longParagraph)))])
             ]),
@@ -234,6 +237,9 @@ struct AuditP1LocalizationShareAndDocsTests {
         let extractedText = try #require(payload["text"] as? String)
         #expect(extractedText.contains("Real Main Heading"))
         #expect(extractedText.contains("Substantive engineering analysis"))
+        #expect(!extractedText.contains("Transparent P3"))
+        #expect(!extractedText.contains("Offscreen label"))
+        #expect(!extractedText.contains("Clipped label"))
         #expect(!extractedText.contains("Hidden modal promo"))
         #expect(!extractedText.contains("Aria-hidden carousel"))
         #expect(!extractedText.contains("Inline display-none"))

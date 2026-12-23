@@ -123,8 +123,8 @@ struct SourceRelationships: View {
             }
         }
         .navigationTitle("引用关系")
-        .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave).receive(on: RunLoop.main)) { event in
-            if event.affectsModels(["Conversation", "ChatMessage", "WorkspaceRecord", "BookVolume", "ReadingAnnotation"], in: context.container) {
+        .onReceive(NotificationCenter.default.modelSaves(in: context.container)) { event in
+            if event.affectsModels(["Conversation", "ChatMessage", "WorkspaceRecord", "BookVolume", "ReadingAnnotation"]) {
                 version &+= 1
             }
         }

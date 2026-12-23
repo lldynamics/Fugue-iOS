@@ -329,6 +329,7 @@ struct LegacyExportConversation: Codable {
 }
 
 enum BackupError: LocalizedError {
+    case credentialsUnavailable
     case snapshotChanged
     case storageUnavailable
     case conflictingIDs
@@ -340,6 +341,7 @@ enum BackupError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .credentialsUnavailable: return String(localized: "无法完整读取备份凭据，请解锁设备后重试。")
         case .snapshotChanged: return String(localized: "备份期间数据持续变化，请稍后重试。")
         case .storageUnavailable:
             return String(localized: "请等本地数据库恢复后再备份或导入。")

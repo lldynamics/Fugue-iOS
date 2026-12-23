@@ -6,13 +6,6 @@ struct ConversationVoiceContext: Equatable {
     struct Turn: Equatable {
         let role: MessageRole
         let text: String
-
-        var event: [String: Any] {
-            ["type": "conversation.item.create", "item": [
-                "type": "message", "role": role.rawValue,
-                "content": [["type": role == .assistant ? "output_text" : "input_text", "text": text]]
-            ]]
-        }
     }
 
     let instructions: String

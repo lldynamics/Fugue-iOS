@@ -159,6 +159,17 @@ extension XCUIApplication {
 
 @MainActor
 extension XCTestCase {
+    func terminatePadAppBeforeRestoringOrientation(_ app: XCUIApplication) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        // Register after the orientation reset. XCTest runs teardown blocks in reverse order.
+        // Otherwise rotating the device can wait on the previous app's keyboard animations,
+        // even before the next test has launched its own app.
+        addTeardownBlock { @MainActor in
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+        }
+    }
+
     func waitForSettledKeyboard(in app: XCUIApplication, nextTo element: XCUIElement) {
         let keyboard = app.keyboards.firstMatch
         if UIDevice.current.userInterfaceIdiom == .pad && !keyboard.waitForExistence(timeout: 2) {

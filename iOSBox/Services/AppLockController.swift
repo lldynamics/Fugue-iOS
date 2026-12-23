@@ -71,6 +71,8 @@ final class AppLockController {
     private(set) var isPrivacyShieldVisible = false
     var lastError: String?
 
+    @ObservationIgnored private var authenticationEpoch: UInt64 = 0
+    @ObservationIgnored private var isBackgrounded = false
     @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var lockDeadlineTask: Task<Void, Never>?
     @ObservationIgnored private var didCancelCurrentLock = false
@@ -201,6 +203,8 @@ final class AppLockController {
             }
 
         case .background:
+            isBackgrounded = true
+            authenticationEpoch &+= 1
             if preferences.appLockEnabled {
                 AudioRecorderService.pauseAllForPrivacyLock()
                 KeychainService.shared.clearCache()
@@ -230,6 +234,7 @@ final class AppLockController {
             }
 
         case .active:
+            isBackgrounded = false
             cachedBiometry = nil
             lockDeadlineTask?.cancel()
             lockDeadlineTask = nil
@@ -255,6 +260,7 @@ final class AppLockController {
     }
 
     func lockNow() {
+        authenticationEpoch &+= 1
         applyLockedState(didCancel: true)
     }
 
@@ -263,7 +269,12 @@ final class AppLockController {
         reason: String? = nil,
         authenticator: ((String) async throws -> Bool)? = nil
     ) async -> Bool {
-        guard !isAuthenticating else { return false }
+        guard !isAuthenticating, !isBackgrounded, !Task.isCancelled else { return false }
+        let epoch = authenticationEpoch
+        let generation = lockGeneration
+        func isCurrent() -> Bool {
+            !Task.isCancelled && !isBackgrounded && epoch == authenticationEpoch && generation == lockGeneration
+        }
         isAuthenticating = true
         suppressResetTask?.cancel()
         suppressNextInactiveShield = true
@@ -293,6 +304,7 @@ final class AppLockController {
                 success = try await Self.evaluateDeviceOwner(reason: resolvedReason)
             }
 
+            guard isCurrent() else { return false }
             if success {
                 resetUnlockedState(clearError: true)
                 return true
@@ -302,6 +314,7 @@ final class AppLockController {
                 return false
             }
         } catch let laError as LAError {
+            guard isCurrent() else { return false }
             if laError.code == .passcodeNotSet && !usesCustomAuthenticator {
                 if AppPreferences.shared.appLockEnabled {
                     isLocked = true
@@ -320,6 +333,7 @@ final class AppLockController {
             }
             return false
         } catch {
+            guard isCurrent() else { return false }
             didCancelCurrentLock = true
             lastError = error.localizedDescription
             return false
@@ -336,8 +350,11 @@ final class AppLockController {
         let reason = enabled
             ? String(localized: "验证身份以开启「夜奔」隐私锁")
             : String(localized: "验证身份以关闭「夜奔」隐私锁")
+        let epoch = authenticationEpoch
+        let generation = lockGeneration
         let ok = await authenticate(reason: reason, authenticator: authenticator)
-        guard ok && (!enabled || authenticator != nil || Self.canAuthenticateDeviceOwner()) else {
+        guard ok, epoch == authenticationEpoch, generation == lockGeneration, !isBackgrounded,
+              !Task.isCancelled, (!enabled || authenticator != nil || Self.canAuthenticateDeviceOwner()) else {
             return false
         }
         preferences.appLockEnabled = enabled

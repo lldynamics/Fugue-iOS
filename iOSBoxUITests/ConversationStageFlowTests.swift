@@ -15,7 +15,9 @@ final class ConversationStageFlowTests: XCTestCase {
         let more = app.buttons["reply.more"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 7))
         more.tap()
-        let mark = app.buttons["reply.stageConclusion"].firstMatch
+        app.buttons["reply.organize"].tap()
+        // An expanded UIKit submenu exposes its visible labels without the SwiftUI identifiers.
+        let mark = app.buttons["标记为阶段结论"].firstMatch
         XCTAssertTrue(mark.waitForExistence(timeout: 5))
         mark.tap()
         let save = app.buttons["stage.save"]

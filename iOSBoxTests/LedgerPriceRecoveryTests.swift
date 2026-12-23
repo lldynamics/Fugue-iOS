@@ -141,6 +141,27 @@ final class LedgerPriceRecoveryTests: XCTestCase {
         XCTAssertTrue(try pending(db).isEmpty)
     }
 
+    func testPriceMergeKeepsStagedRatesAndDoesNotInventUsageOrUSDCost() throws {
+        let db = try database()
+        let (_, row) = makeRow(in: db.mainContext, kind: .practiceVoice)
+        row.promptTokens = 7
+        row.currency = "CNY"
+        try db.mainContext.save()
+        var peer = row.snapshot
+        peer.reportedCostUSD = 99
+        peer.cacheWritePricePerMillion = 8
+        peer.practiceMeter = PracticeMeter(input: 400, seconds: 500, rates: .init(input: 2))
+        var pending = [row.id: CachePriceSnapshotStore.Pair(read: 5)]
+        XCTAssertTrue(try RequestLedger.mergeMissingPrices(from: peer, into: row, in: db.mainContext, supplemental: &pending))
+        XCTAssertEqual(pending[row.id]?.read, 5)
+        XCTAssertEqual(pending[row.id]?.write, 8)
+        XCTAssertNil(pending[row.id]?.reportedCostUSD)
+        XCTAssertNil(row.practiceMeter?.seconds)
+        XCTAssertNil(row.practiceMeter?.input)
+        XCTAssertEqual(row.practiceMeter?.rates?.input, 2)
+        XCTAssertEqual(row.promptTokens, 7)
+    }
+
     func testSameAudioRequestCanRestoreMissingMeterOnce() throws {
         let db = try database()
         let (_, row) = makeRow(in: db.mainContext, kind: .practiceTranscription)

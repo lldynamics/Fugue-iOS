@@ -28,16 +28,28 @@ public enum OpenAIResponsesAdapter {
         private var byteCount = 0
         private var hasReasoningItem = false
 
+        private var positions: [String: Int] = [:]
+
+        fileprivate mutating func resetReplay() {
+            toolOutput.removeAll(keepingCapacity: true)
+            positions.removeAll(keepingCapacity: true)
+            byteCount = 0
+            hasReasoningItem = false
+        }
+
         public mutating func retain(_ item: [String: Any], at index: Int?) throws {
             guard retainsToolOutput, let type = item["type"] as? String,
                   ["reasoning", "function_call", "web_search_call", "message"].contains(type),
                   type != "message" || item["role"] as? String == "assistant" else { return }
-            let position = index ?? ((toolOutput.keys.max() ?? -1) + 1)
+            let identifier = (item["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let position = identifier.flatMap { positions[$0] } ?? index ?? ((toolOutput.keys.max() ?? -1) + 1)
             guard (0..<128).contains(position) else { throw LLMError.interruptedStream }
             let data = try JSONSerialization.data(withJSONObject: item)
             byteCount += data.count - (toolOutput[position]?.data.count ?? 0)
             guard byteCount <= 4 * 1024 * 1024 else { throw LLMError.interruptedStream }
             if type == "reasoning" { hasReasoningItem = true }
+            if toolOutput[position] != nil { positions = positions.filter { $0.value != position } }
+            if let identifier { positions[identifier] = position }
             toolOutput[position] = (data, type == "function_call" ? item["call_id"] as? String : nil)
         }
 
@@ -635,6 +647,7 @@ public enum OpenAIResponsesAdapter {
             state.completed = true
             if let resp = obj["response"] as? [String: Any] {
                 let outputs = resp["output"] as? [[String: Any]] ?? []
+                if !outputs.isEmpty { state.resetReplay() }
                 let hadUntrackedVisible = state.emittedVisibleItemKeys.contains("default")
                 for (index, item) in outputs.enumerated() {
                     try state.retain(item, at: index)

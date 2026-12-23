@@ -1,6 +1,5 @@
 import Foundation
 import FugueCore
-import FugueLLM
 import FuguePersistence
 import Observation
 
@@ -22,16 +21,11 @@ final class AppEnvironment {
     @ObservationIgnored private let injectedKnowledge: KnowledgeRuntime?
     @ObservationIgnored private let injectedPresetKnowledge: PresetKnowledgeStore?
     @ObservationIgnored private let injectedMemoryCollections: MemoryCollectionStore?
-    @ObservationIgnored private let injectedEmbeddingConfig: KnowledgeEmbeddingConfig?
-    @ObservationIgnored private let injectedLLM: LLMTransportRuntime?
     @ObservationIgnored private let injectedSync: CloudSyncRuntime?
     @ObservationIgnored private let injectedCoach: CoachRuntime?
     @ObservationIgnored private let injectedCoachSpeech: CoachSpeechRuntime?
     @ObservationIgnored private let injectedFriendMemory: FriendMemoryStore?
     @ObservationIgnored private let injectedSpeech: SpeechService?
-    @ObservationIgnored private let injectedPDFOCRQueue: BackgroundPDFOCRQueue?
-    @ObservationIgnored private let injectedMCPServers: MCPServerStore?
-    @ObservationIgnored private let injectedBalanceStore: ProviderBalanceStore?
     @ObservationIgnored private let injectedRollingSummaries: RollingContextSummaryStore?
     @ObservationIgnored private var resolvedChat: ChatRuntime?
 
@@ -40,16 +34,11 @@ final class AppEnvironment {
     var knowledge: KnowledgeRuntime { injectedKnowledge ?? .shared }
     var presetKnowledge: PresetKnowledgeStore { injectedPresetKnowledge ?? .shared }
     var memoryCollections: MemoryCollectionStore { injectedMemoryCollections ?? .shared }
-    var embeddingConfig: KnowledgeEmbeddingConfig { injectedEmbeddingConfig ?? .shared }
-    var llm: LLMTransportRuntime { injectedLLM ?? .shared }
     var sync: CloudSyncRuntime { injectedSync ?? .shared }
     var coach: CoachRuntime { injectedCoach ?? .shared }
     var coachSpeech: CoachSpeechRuntime { injectedCoachSpeech ?? .shared }
     var friendMemory: FriendMemoryStore { injectedFriendMemory ?? .shared }
     var speech: SpeechService { injectedSpeech ?? .shared }
-    var pdfOCRQueue: BackgroundPDFOCRQueue { injectedPDFOCRQueue ?? .shared }
-    var mcpServers: MCPServerStore { injectedMCPServers ?? .shared }
-    var balanceStore: ProviderBalanceStore { injectedBalanceStore ?? .shared }
     var rollingSummaries: RollingContextSummaryStore { injectedRollingSummaries ?? .shared }
 
     var chat: ChatRuntime {
@@ -64,8 +53,6 @@ final class AppEnvironment {
         return created
     }
 
-    var searchIndexer: SearchIndexer { search.indexer }
-
     init(
         preferences: AppPreferences = .shared,
         casStore: CASBlobStore? = nil,
@@ -73,8 +60,6 @@ final class AppEnvironment {
         knowledge: KnowledgeRuntime? = nil,
         presetKnowledge: PresetKnowledgeStore? = nil,
         memoryCollections: MemoryCollectionStore? = nil,
-        embeddingConfig: KnowledgeEmbeddingConfig? = nil,
-        llm: LLMTransportRuntime? = nil,
         sync: CloudSyncRuntime? = nil,
         coach: CoachRuntime? = nil,
         coachSpeech: CoachSpeechRuntime? = nil,
@@ -84,9 +69,6 @@ final class AppEnvironment {
         lockController: AppLockController = .shared,
         friendMemory: FriendMemoryStore? = nil,
         speech: SpeechService? = nil,
-        pdfOCRQueue: BackgroundPDFOCRQueue? = nil,
-        mcpServers: MCPServerStore? = nil,
-        balanceStore: ProviderBalanceStore? = nil,
         rollingSummaries: RollingContextSummaryStore? = nil
     ) {
         self.preferences = preferences
@@ -95,8 +77,6 @@ final class AppEnvironment {
         self.injectedKnowledge = knowledge
         self.injectedPresetKnowledge = presetKnowledge
         self.injectedMemoryCollections = memoryCollections
-        self.injectedEmbeddingConfig = embeddingConfig
-        self.injectedLLM = llm
         self.injectedSync = sync
         self.injectedCoach = coach
         self.injectedCoachSpeech = coachSpeech
@@ -106,9 +86,6 @@ final class AppEnvironment {
         self.lockController = lockController
         self.injectedFriendMemory = friendMemory
         self.injectedSpeech = speech
-        self.injectedPDFOCRQueue = pdfOCRQueue
-        self.injectedMCPServers = mcpServers
-        self.injectedBalanceStore = balanceStore
         self.injectedRollingSummaries = rollingSummaries
     }
 }

@@ -290,7 +290,7 @@ public protocol RealtimeVoiceProtocolAdapter: Sendable {
 }
 
 public extension RealtimeVoiceProtocolAdapter {
-    func textInputFrames(_ text: String) -> [[String: Any]] {
+    func textInputFrames(_ text: String, manual: Bool = false) -> [[String: Any]] {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         switch backend {
         case .openAI:
@@ -301,6 +301,13 @@ public extension RealtimeVoiceProtocolAdapter {
                 ["type": "response.create"]
             ]
         case .gemini:
+            if manual {
+                return [
+                    ["realtimeInput": ["activityStart": [:] as [String: Any]]],
+                    ["realtimeInput": ["text": text]],
+                    ["realtimeInput": ["activityEnd": [:] as [String: Any]]]
+                ]
+            }
             return [["realtimeInput": ["text": text]]]
         }
     }

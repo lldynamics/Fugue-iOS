@@ -2,6 +2,10 @@ import SwiftUI
 import UIKit
 
 extension MessageRowView {
+    static func reasoningPrecedesBody(hasSpeaker: Bool, isStreaming: Bool, content: String) -> Bool {
+        !hasSpeaker || (isStreaming && content.isEmpty)
+    }
+
     // MARK: - Assistant Card
 
     var liveSlot: StreamingSlotState? {
@@ -35,6 +39,8 @@ extension MessageRowView {
         let speaker = message.assistanceMetadataData == nil ? nil : meta.speakerByline(
             privateProfile: message.conversation?.assistanceSettings.privatePersona, accentHex: message.accentHex
         )
+        let reasoningFirst = Self.reasoningPrecedesBody(
+            hasSpeaker: speaker != nil, isStreaming: message.isStreaming, content: currentContent)
         let references = actions.onOpenCitation != nil && (meta.knowledgeEvidence != nil || meta.bookReply != nil)
             ? ReadingReferences(knowledge: meta.knowledgeEvidence, book: meta.bookReply, friend: message.conversation?.activeBookFriend,
                                 limits: message.conversation?.readingChapterLimits ?? [:])
@@ -77,7 +83,7 @@ extension MessageRowView {
                 toolTimelineCard(displayedToolCalls)
             }
 
-            if speaker == nil || (message.isStreaming && currentContent.isEmpty) {
+            if reasoningFirst {
                 reasoningCard
             }
 
@@ -153,7 +159,7 @@ extension MessageRowView {
                 if !displayedToolCalls.isEmpty {
                     toolTimelineCard(displayedToolCalls)
                 }
-                if !(message.isStreaming && message.content.isEmpty) { reasoningCard }
+                if !reasoningFirst { reasoningCard }
             }
 
             if let samples = meta.personaExcerpts, !samples.isEmpty {

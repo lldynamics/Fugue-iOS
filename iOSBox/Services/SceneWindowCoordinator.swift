@@ -33,10 +33,6 @@ struct ReaderWindowPayload: Codable, Hashable, Sendable {
     var initialChapter: Int? = nil
     var sourceConversationID: UUID? = nil
     var throughChapter: Int? = nil
-
-    var targetContentIdentifier: String {
-        SceneContentTarget.book(volumeID)
-    }
 }
 
 struct ArtifactWindowPayload: Codable, Hashable, Sendable {
@@ -196,10 +192,6 @@ final class SceneWindowCoordinator {
         for key in records.keys {
             applySystemSceneMetadata(for: key)
         }
-    }
-
-    func hasOpenDetachedReader(for volumeID: UUID) -> Bool {
-        activeReaderSceneKey(for: volumeID) != nil
     }
 
     @discardableResult

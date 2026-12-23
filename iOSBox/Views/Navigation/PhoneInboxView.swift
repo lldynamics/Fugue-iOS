@@ -1,7 +1,8 @@
 import SwiftUI
+import SwiftData
 
 enum PhoneComposeEntry {
-    case writing, attachments
+    case writing, attachments, files
 }
 
 struct PhoneInboxLayoutMetrics: Equatable {
@@ -73,10 +74,15 @@ enum ConversationDateLabel {
 
 struct PhoneInboxView<Preview: View>: View {
     let conversations: [Conversation]
+    let books: [BookVolume]
     let theme: DS.AccentTheme
     let studyEntry: StudyHomeButton
     let preview: (Conversation) -> Preview
     let openConversation: (Conversation) -> Void
+    let openMessage: (ConversationMessageRoute) -> Void
+    let openBook: (BookVolume) -> Void
+    let openBookshelf: () -> Void
+    let openSettings: () -> Void
     let resumeDraft: (Conversation) -> Void
     let compose: (PhoneComposeEntry) -> Void
     let openArchive: () -> Void
@@ -86,7 +92,20 @@ struct PhoneInboxView<Preview: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.calendar) private var calendar
     @State private var layout = PhoneInboxLayoutMetrics.resolve(containerSize: .zero)
-    @AppStorage("home.showShortcuts") private var shortcuts = false
+    @Environment(\.modelContext) private var context
+    @Query(filter: #Predicate<WorkspaceRecord> { $0.kind == "project" }) private var stored: [WorkspaceRecord]
+    @Query(sort: \ShelfReadingState.updatedTimestamp, order: .reverse) private var reading: [ShelfReadingState]
+    @State private var projectLocation: ProjectLocation?
+    @State private var pendingChat: Conversation?
+    @State private var pendingMessage: ConversationMessageRoute?
+    @State private var recentProject: (project: ChatProject, date: Date)?
+    @State private var projectRevision = UUID()
+    @State private var recentDocument: RecentDocument?
+    @State private var editing: DocumentEditingSession?
+    @State private var error: String?
+    @State private var readingMode = false
+    @AppStorage("home.focus") private var focus = HomeFocus.conversations
+    @AppStorage("home.showShortcuts") private var shortcuts = true
     @AppStorage("home.hideLearning") private var hideLearning = false
     @State private var homeOptions = false
     @State private var showsDrafts = false
@@ -94,10 +113,25 @@ struct PhoneInboxView<Preview: View>: View {
     private let drafts = ChatDraftStore.shared
 
     var body: some View {
+        inbox
+            .onReceive(NotificationCenter.default.modelSaves(in: context.container)) { change in
+                if change.affectsModels(["Conversation", "WorkspaceRecord"]) { projectRevision = UUID() }
+            }
+            .onChange(of: drafts.draftDates) { projectRevision = UUID() }
+            .onChange(of: conversations.count) { projectRevision = UUID() }
+            .onChange(of: stored.count) { projectRevision = UUID() }
+            .task(id: projectRevision) {
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                refreshRecentProject()
+            }
+    }
+
+    private var inbox: some View {
         let studyID = studyEntry.conversation?.id
         let resume = ConversationHomeResume.resolve(
             from: conversations, excluding: studyID, draftDates: drafts.draftDates
         )
+        let feature = featured(resume)
         let featuredIDs = resume.featuredIDs
         let otherChats = conversations.lazy.filter { !featuredIDs.contains($0.id) && $0.modeRaw != "study" && !$0.isDeleted }
         // Fill the space above the compose bar instead of stopping at three rows.
@@ -107,20 +141,8 @@ struct PhoneInboxView<Preview: View>: View {
         let sectionSpacing = layout.isCompactHeight ? DS.Spacing.sm : DS.Spacing.md
         let rowPadding = layout.isCompactHeight ? DS.Spacing.sm : DS.Spacing.md
 
-        VStack(spacing: 0) {
-            if conversations.isEmpty {
-                VStack(spacing: 0) {
-                    searchButton.padding(.horizontal, DS.Spacing.xl)
-                    if shortcuts { HomeShortcutRow().padding(.horizontal, DS.Spacing.xl) }
-                    if !hideLearning { studyEntry.padding(.horizontal, DS.Spacing.xl).padding(.top, DS.Spacing.sm) }
-                    emptyState
-                }
-                .frame(maxWidth: 720)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                composeBar(horizontalPadding: DS.Spacing.xl)
-                    .frame(maxWidth: 720)
-                    .frame(maxWidth: .infinity)
-            } else if layout.usesTwoColumns,
+        return VStack(spacing: 0) {
+            if layout.usesTwoColumns,
                       let leadingWidth = layout.leadingColumnWidth,
                       let trailingWidth = layout.trailingColumnWidth {
                 HStack(alignment: .top, spacing: 0) {
@@ -128,7 +150,7 @@ struct PhoneInboxView<Preview: View>: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: sectionSpacing) {
                                 searchButton
-                                entryCards(resume)
+                                entryCards(resume, feature: feature)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, DS.Spacing.sm)
@@ -146,7 +168,7 @@ struct PhoneInboxView<Preview: View>: View {
                         .accessibilityHidden(true)
 
                     ScrollView {
-                        recentSection(resume, recent: recent, rowPadding: rowPadding)
+                        recentSection(resume, feature: feature, recent: recent, rowPadding: rowPadding)
                             .padding(.top, DS.Spacing.xs)
                             .padding(.bottom, DS.Spacing.xl)
                     }
@@ -159,8 +181,8 @@ struct PhoneInboxView<Preview: View>: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
                         searchButton
-                        entryCards(resume)
-                        recentSection(resume, recent: recent, rowPadding: rowPadding)
+                        entryCards(resume, feature: feature)
+                        recentSection(resume, feature: feature, recent: recent, rowPadding: rowPadding)
                     }
                     .frame(maxWidth: 720, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -204,10 +226,15 @@ struct PhoneInboxView<Preview: View>: View {
         .navigationTitle("对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: openSettings) { Label("设置", systemImage: "gearshape") }
+                    .accessibilityIdentifier("inbox.settings")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { homeOptions = true } label: { Label("自定义首页", systemImage: "slider.horizontal.3") }
+                    .accessibilityIdentifier("inbox.options")
             }
-            if resume.needsDraftPicker {
+            if resume.needsDraftPicker || (resume.draftCount > 0 && !feature.showsDraft) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showsDrafts = true
@@ -220,6 +247,26 @@ struct PhoneInboxView<Preview: View>: View {
                     }
                     .accessibilityIdentifier("inbox.allDrafts")
                 }
+            }
+        }
+        .recentDocument(result: $recentDocument)
+        .onChange(of: focus, initial: true) { _, mode in readingMode = mode == .reading }
+        .sheet(item: $editing) { session in WorkDocumentEditor(session: session) }
+        .alert("无法打开资料", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("好") { error = nil }
+        } message: { Text(verbatim: error ?? "") }
+        .sheet(item: $projectLocation, onDismiss: {
+            if let pendingMessage { openMessage(pendingMessage) }
+            else if let pendingChat { openConversation(pendingChat) }
+            pendingChat = nil
+            pendingMessage = nil
+        }) { location in
+            ProjectWorkspace(initialLocation: location, openMessage: { route in
+                pendingMessage = route
+                projectLocation = nil
+            }) { chat in
+                pendingChat = chat
+                projectLocation = nil
             }
         }
         .sheet(isPresented: $homeOptions) { HomeOptions() }
@@ -236,36 +283,72 @@ struct PhoneInboxView<Preview: View>: View {
         }
     }
 
-    private func recentSection(_ resume: ConversationHomeResume, recent: [Conversation], rowPadding: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                if resume.standaloneRecent != nil || !recent.isEmpty {
-                    Text("最近对话").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                }
-                Spacer()
-                Button(action: openArchive) {
-                    HStack(spacing: DS.Spacing.xxs) {
-                        Text("全部对话")
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+    @ViewBuilder private func recentSection(_ resume: ConversationHomeResume, feature: Feature, recent: [Conversation], rowPadding: CGFloat) -> some View {
+        if conversations.isEmpty && books.isEmpty {
+            emptyState
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Spacing.xs))
+                    : AnyLayout(HStackLayout(spacing: DS.Spacing.md))
+                layout {
+                    if !books.isEmpty && typeSize.isAccessibilitySize {
+                        Menu {
+                            Picker("最近使用", selection: $readingMode) {
+                                Text("最近对话").tag(false)
+                                Text("最近阅读").tag(true)
+                            }
+                        } label: {
+                            Label(readingMode ? "最近阅读" : "最近对话", systemImage: "chevron.up.chevron.down")
+                                .font(.headline).frame(minHeight: DS.TouchTarget.minimum)
+                        }.accessibilityIdentifier("inbox.recents")
+                    } else if books.isEmpty {
+                        Text("最近对话").font(.headline).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                    } else {
+                        Picker("最近使用", selection: $readingMode) {
+                            Text("最近对话").tag(false)
+                            Text("最近阅读").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("inbox.recents")
                     }
-                    .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
-                    .frame(minHeight: DS.TouchTarget.minimum)
-                    .contentShape(Rectangle())
+                    let showBooks = readingMode && !books.isEmpty
+                    Button(action: showBooks ? openBookshelf : openArchive) {
+                        HStack(spacing: DS.Spacing.xxs) {
+                            if showBooks { Text("书架") } else { Text("全部对话") }
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                        }
+                        .font(.subheadline).foregroundStyle(DS.Surface.inkSecondary)
+                        .frame(minHeight: DS.TouchTarget.minimum)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier(showBooks ? "inbox.bookshelf" : "inbox.archive")
                 }
-                .accessibilityIdentifier("inbox.archive")
-            }
-            if let chat = resume.standaloneRecent {
-                recentRow(chat, verticalPadding: rowPadding, isLatest: true) {
-                    if resume.recentHasDraft { resumeDraft(chat) }
-                    else { openConversation(chat) }
+                if readingMode && !books.isEmpty {
+                    HomeReadingRows(books: books.filter { $0.id != feature.bookID }, history: reading, open: openBook)
+                } else if conversations.isEmpty {
+                    emptyState
+                } else {
+                    if let draft = resume.latestDraft, !feature.showsDraft {
+                        recentRow(draft, verticalPadding: rowPadding) { resumeDraft(draft) }
+                            .accessibilityIdentifier("inbox.resume")
+                        Divider().accessibilityHidden(true)
+                    }
+                    if let chat = resume.standaloneRecent, !feature.showsChat {
+                        recentRow(chat, verticalPadding: rowPadding, isLatest: true) {
+                            if resume.recentHasDraft { resumeDraft(chat) }
+                            else { openConversation(chat) }
+                        }
+                        .accessibilityIdentifier("inbox.resumeRecent")
+                        Divider().accessibilityHidden(true)
+                    }
+                    ForEach(recent) { chat in
+                        recentRow(chat, verticalPadding: rowPadding) { openConversation(chat) }
+                            .accessibilityIdentifier("inbox.recent.\(chat.id.uuidString)")
+                        Divider().accessibilityHidden(true)
+                    }
                 }
-                .accessibilityIdentifier("inbox.resumeRecent")
-                Divider().accessibilityHidden(true)
-            }
-            ForEach(recent) { chat in
-                recentRow(chat, verticalPadding: rowPadding) { openConversation(chat) }
-                    .accessibilityIdentifier("inbox.recent.\(chat.id.uuidString)")
-                Divider().accessibilityHidden(true)
             }
         }
     }
@@ -313,12 +396,15 @@ struct PhoneInboxView<Preview: View>: View {
         .presentationDetents([.medium, .large])
     }
 
-    /// Opens the full history search.
+    /// Uses the same source picker and selection rules as the library.
     private var searchButton: some View {
         Button(action: search) {
             HStack(spacing: DS.Spacing.xs) {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                Text("搜索对话与书架").lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    Text("搜索书架、收藏、对话和文档").fixedSize()
+                    Text("跨资料搜索").lineLimit(2)
+                }
                 Spacer(minLength: 0)
             }
             .font(.body)
@@ -328,7 +414,7 @@ struct PhoneInboxView<Preview: View>: View {
             .background(DS.Surface.neutralChipFill, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             .contentShape(Rectangle())
         }
-        .accessibilityLabel("搜索对话与书架")
+        .accessibilityLabel("搜索书架、收藏、对话和文档")
         .accessibilityIdentifier("inbox.search")
     }
 
@@ -344,19 +430,100 @@ struct PhoneInboxView<Preview: View>: View {
         .frame(maxHeight: .infinity)
     }
 
-    private func entryCards(_ resume: ConversationHomeResume) -> some View {
+    private enum Feature {
+        case draft(Conversation), chat(Conversation), reading(BookVolume, ShelfReadingState?)
+        case work(ChatProject), document(RecentDocument), none
+        var bookID: UUID? { if case .reading(let book, _) = self { book.id } else { nil } }
+        var showsDraft: Bool { if case .draft = self { true } else { false } }
+        var showsChat: Bool { if case .chat = self { true } else { false } }
+    }
+
+    private func refreshRecentProject() {
+        let projects = ChatProject.groups(in: conversations, stored: stored)
+        var mostRecent: (project: ChatProject, date: Date)?
+        for group in projects where group.project.allowsNewChat {
+            var date = Date(timeIntervalSince1970: group.project.modifiedAt)
+            for chat in group.members { date = max(date, chat.updatedAt, drafts.draftDates[chat.id] ?? .distantPast) }
+            if date > (mostRecent?.date ?? .distantPast) { mostRecent = (group.project, date) }
+        }
+        recentProject = mostRecent
+    }
+
+    private func featured(_ resume: ConversationHomeResume) -> Feature {
+        if focus == .conversations {
+            if let draft = resume.latestDraft { return .draft(draft) }
+            if let chat = resume.recentConversation { return .chat(chat) }
+        }
+        let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let lastRead = reading.first { $0.updatedTimestamp != nil && byID[$0.bookID] != nil }
+        if focus == .reading {
+            if let lastRead, let book = byID[lastRead.bookID] { return .reading(book, lastRead) }
+            if let imported = books.max(by: { $0.importedAt < $1.importedAt }) { return .reading(imported, nil) }
+        }
+        let mostRecent = recentProject
+        let latest = mostRecent?.date ?? .distantPast
+        let workDate = max(latest, recentDocument?.updated ?? .distantPast)
+        let readDate = lastRead?.updatedTimestamp.map(Date.init(timeIntervalSince1970:)) ?? .distantPast
+        let chatDate = resume.recentConversation?.updatedAt ?? .distantPast
+        if focus == .work || workDate > max(readDate, chatDate) {
+            if let recentDocument, recentDocument.updated >= latest { return .document(recentDocument) }
+            if let mostRecent { return .work(mostRecent.project) }
+        }
+        if let draft = resume.latestDraft { return .draft(draft) }
+        if let lastRead, let book = byID[lastRead.bookID], readDate > chatDate { return .reading(book, lastRead) }
+        if let chat = resume.recentConversation { return .chat(chat) }
+        if let mostRecent { return .work(mostRecent.project) }
+        return .none
+    }
+
+    private func entryCards(_ resume: ConversationHomeResume, feature: Feature) -> some View {
         VStack(alignment: .leading, spacing: DS.Spacing.sm) {
-            if let draft = resume.latestDraft {
+            switch feature {
+            case .draft(let draft):
                 ConversationHomeResumeButton(
                     conversation: draft, kind: .draft, summary: drafts.previews[draft.id]?.summary, theme: theme
                 ) { resumeDraft(draft) }
                 .accessibilityIdentifier("inbox.resume")
+            case .chat(let chat):
+                ConversationHomeResumeButton(conversation: chat, kind: .recent(hasDraft: resume.recentHasDraft),
+                                             summary: nil, theme: theme) { openConversation(chat) }
+                    .accessibilityIdentifier("inbox.resumeRecent")
+            case .reading(let book, let state):
+                HomeReadingRow(book: book, state: state, featured: true) { openBook(book) }
+                    .homeEntryCard()
+                    .accessibilityIdentifier("inbox.resumeReading")
+            case .work(let project):
+                homeWorkButton(title: project.name, label: "继续项目", icon: "folder") {
+                    projectLocation = ProjectLocation(projectID: project.id)
+                }.accessibilityIdentifier("inbox.resumeProject")
+            case .document(let doc):
+                homeWorkButton(title: doc.title, label: doc.isDraft ? "继续编辑草稿" : "继续编辑文档", icon: "doc.text") {
+                    do { editing = try doc.open(in: context) }
+                    catch { self.error = error.localizedDescription }
+                }.accessibilityIdentifier("inbox.resumeDocument")
+            case .none:
+                EmptyView()
             }
-            // StudyHomeButton owns the learning sheet. Keep it mounted when completing
-            // a lesson changes the home card's priority while the journal is visible.
-            if shortcuts { HomeShortcutRow() }
-            if !hideLearning { studyEntry.homeEntryCard(emphasized: resume.latestDraft == nil && studyEntry.hasProgress) }
+            if shortcuts { HomeShortcutRow(compose: compose) }
+            // Keep this mounted during goal transitions; it owns the learning sheet.
+            if !hideLearning { studyEntry.homeEntryCard(emphasized: false) }
         }
+    }
+
+    private func homeWorkButton(title: String, label: LocalizedStringKey, icon: String,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: DS.Spacing.md) {
+                Image(systemName: icon).foregroundStyle(theme.readableText)
+                VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                    Text(label).font(.caption.weight(.semibold)).foregroundStyle(theme.readableText)
+                    Text(verbatim: title).font(.headline).lineLimit(2)
+                }
+                Spacer()
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(minHeight: DS.TouchTarget.minimum).contentShape(Rectangle())
+        }.homeEntryCard()
     }
 
     private func recentRow(_ chat: Conversation, verticalPadding: CGFloat, isLatest: Bool = false,

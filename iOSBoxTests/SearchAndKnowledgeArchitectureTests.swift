@@ -299,5 +299,8 @@ struct SearchAndKnowledgeArchitectureTests {
 
         let evidence = try await knowledgeRuntime.retrieve(from: [doc], query: "内存词法检索", semantic: false)
         #expect(evidence.passages.first?.excerpt.contains("内存词法检索") == true)
+        #expect(!knowledgeRuntime.isCached(bookID))
+        let retry = try await knowledgeRuntime.retrieve(from: [doc], query: "内存词法检索", semantic: false)
+        #expect(retry.passages.first?.excerpt.contains("内存词法检索") == true)
     }
 }

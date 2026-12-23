@@ -267,7 +267,7 @@ struct EnglishTodayLessonView: View {
 
     private func chunkCard(_ chunk: EnglishLessonChunk, usedIndependently: Bool) -> some View {
         let inSRS = store.reviewCards.contains {
-            $0.language == "en" && $0.expression.caseInsensitiveCompare(chunk.phrase) == .orderedSame && $0.due != nil
+            $0.isScheduledEnglishPhrase(chunk.phrase)
         }
 
         return VStack(alignment: .leading, spacing: DS.Spacing.sm) {
@@ -314,7 +314,7 @@ struct EnglishTodayLessonView: View {
                         label: inSRS ? String(localized: "移出间隔复习 \(chunk.phrase)") : String(localized: "加入间隔复习 \(chunk.phrase)")
                     ) {
                         preferences.triggerSelectionHaptic()
-                        if let existing = store.reviewCards.first(where: { $0.expression.caseInsensitiveCompare(chunk.phrase) == .orderedSame }) {
+                        if let existing = store.reviewCards.first(where: { $0.isScheduledEnglishPhrase(chunk.phrase) }) {
                             store.removeReviewCard(id: existing.id)
                             onToast(String(localized: "已从间隔复习池移除"))
                         } else {

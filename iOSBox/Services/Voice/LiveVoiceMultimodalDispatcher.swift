@@ -13,14 +13,14 @@ final class LiveVoiceMultimodalDispatcher {
     var isToolResultAuthorized: (@MainActor (_ name: String) -> Bool)?
 
     private var activeToolTasks: [String: Task<Void, Never>] = [:]
+    private var executions: [String: UUID] = [:]
     private var activeToolLabels: [String: String] = [:]
-
-    var hasActiveToolTasks: Bool { !activeToolTasks.isEmpty }
 
     func reset(state: LiveVoiceCallState) {
         for task in activeToolTasks.values {
             task.cancel()
         }
+        executions.removeAll()
         activeToolTasks.removeAll()
         activeToolLabels.removeAll()
         state.activeToolCallLabel = nil
@@ -106,19 +106,26 @@ final class LiveVoiceMultimodalDispatcher {
         activeToolLabels[callID] = fallbackLabel
         state.activeToolCallLabel = fallbackLabel
 
+        let execution = UUID()
+        executions[callID] = execution
         activeToolTasks[callID] = Task { @MainActor [weak self, weak state] in
             guard let self, let state else { return }
             defer {
-                self.activeToolTasks.removeValue(forKey: callID)
-                self.activeToolLabels.removeValue(forKey: callID)
-                state.activeToolCallLabel = self.activeToolLabels.values.first
+                if self.executions[callID] == execution {
+                    self.executions.removeValue(forKey: callID)
+                    self.activeToolTasks.removeValue(forKey: callID)
+                    self.activeToolLabels.removeValue(forKey: callID)
+                    if state.phase.generation == id { state.activeToolCallLabel = self.activeToolLabels.values.first }
+                }
             }
 
+            guard !Task.isCancelled, self.executions[callID] == execution, state.phase.generation == id else { return }
             let outputJSON: String
             if !permitted {
                 outputJSON = #"{"error":"Tool call limit reached for this voice session."}"#
             } else if let handler = self.toolHandler {
                 let result = await handler(callID, name, argumentsJSON)
+                guard !Task.isCancelled, self.executions[callID] == execution, state.phase.generation == id else { return }
                 if !result.label.isEmpty {
                     self.activeToolLabels[callID] = result.label
                     state.activeToolCallLabel = result.label
@@ -155,6 +162,7 @@ final class LiveVoiceMultimodalDispatcher {
 
     func cancelToolCalls(_ callIDs: [String], state: LiveVoiceCallState) {
         for callID in callIDs {
+            executions.removeValue(forKey: callID)
             activeToolTasks.removeValue(forKey: callID)?.cancel()
             activeToolLabels.removeValue(forKey: callID)
         }

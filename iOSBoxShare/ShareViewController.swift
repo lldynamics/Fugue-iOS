@@ -10,6 +10,7 @@ final class ShareViewController: UIViewController {
     private var expiryTask: Task<Void, Never>?
     private var authorizationObserver: Int32?
     private var observingContent = false
+    private var staging: ShareStaging?
     private var loadTask: Task<Void, Never>?
 
     override func viewDidLoad() {
@@ -21,6 +22,7 @@ final class ShareViewController: UIViewController {
             MainActor.assumeIsolated { self?.recheckAuthorization() }
         }
         if status == NOTIFY_STATUS_OK { authorizationObserver = token }
+        ShareStaging.removeExpired()
         startShareFlow()
     }
 
@@ -39,6 +41,7 @@ final class ShareViewController: UIViewController {
         authorization = nil
         expiryTask?.cancel()
         loadTask?.cancel()
+        staging?.close()
         presentLockedView()
     }
 
@@ -62,6 +65,9 @@ final class ShareViewController: UIViewController {
     private func startShareFlow() {
         loadTask?.cancel()
         expiryTask?.cancel()
+        staging?.close()
+        let staging = ShareStaging()
+        self.staging = staging
         observingContent = false
         presentContent(AnyView(NavigationStack {
             ProgressView(String(localized: "正在读取分享内容…"))
@@ -97,7 +103,7 @@ final class ShareViewController: UIViewController {
                     }
                 }
                 try Task.checkCancellation()
-                let input = try await ShareInputLoader.load(extensionContext?.inputItems as? [NSExtensionItem] ?? [])
+                let input = try await ShareInputLoader.load(extensionContext?.inputItems as? [NSExtensionItem] ?? [], staging: staging)
                 try Task.checkCancellation()
                 let store = try SystemEntryStore()
                 let models = (try? store.models()) ?? []
@@ -117,20 +123,23 @@ final class ShareViewController: UIViewController {
                     guard self?.authorizationIsCurrent() == true else { throw SystemEntryError.unavailable }
                     try store.saveDraft($0)
                 }, close: { [weak self] _ in
-                    self?.extensionContext?.completeRequest(returningItems: nil)
+                    self?.completeRequest()
                 })))
             } catch is CancellationError {
+                staging.close()
                 return
             } catch let laError as LAError where laError.code != .passcodeNotSet {
+                staging.close()
                 let message = (laError.code == .userCancel || laError.code == .systemCancel || laError.code == .appCancel)
                     ? nil
                     : laError.localizedDescription
                 presentLockedView(message: message)
             } catch {
+                staging.close()
                 presentContent(AnyView(NavigationStack {
                     ContentUnavailableView(String(localized: "无法处理分享"), systemImage: "exclamationmark.triangle",
                                            description: Text(error.localizedDescription))
-                        .toolbar { Button("完成") { [weak self] in self?.extensionContext?.completeRequest(returningItems: nil) } }
+                        .toolbar { Button("完成") { [weak self] in self?.completeRequest() } }
                 }))
             }
         }
@@ -158,8 +167,18 @@ final class ShareViewController: UIViewController {
         }))
     }
 
+    private func completeRequest() {
+        observingContent = false
+        expiryTask?.cancel()
+        staging?.close()
+        extensionContext?.completeRequest(returningItems: nil)
+    }
+
     private func cancelRequest() {
         loadTask?.cancel()
+        observingContent = false
+        expiryTask?.cancel()
+        staging?.close()
         loadTask = nil
         extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
@@ -186,6 +205,7 @@ final class ShareViewController: UIViewController {
     deinit {
         expiryTask?.cancel()
         loadTask?.cancel()
+        staging?.close()
         if let authorizationObserver { notify_cancel(authorizationObserver) }
     }
 }

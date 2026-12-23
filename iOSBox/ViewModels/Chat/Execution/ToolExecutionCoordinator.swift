@@ -142,7 +142,7 @@ final class ToolExecutionCoordinator {
                 return ToolCallRecord(
                     id: call.id,
                     name: "\(resolved.server.name) · \(resolved.tool.name)",
-                    argumentsSummary: String(call.argumentsJSON.prefix(120)),
+                    argumentsSummary: String(sanitizedArgs.text.prefix(120)),
                     resultSummary: "",
                     succeeded: false,
                     rawToolName: call.name,
@@ -157,7 +157,7 @@ final class ToolExecutionCoordinator {
             return ToolCallRecord(
                 id: call.id,
                 name: call.name,
-                argumentsSummary: String(call.argumentsJSON.prefix(120)),
+                argumentsSummary: String(sanitizedArgs.text.prefix(120)),
                 resultSummary: "",
                 succeeded: false,
                 rawToolName: call.name,
@@ -176,7 +176,7 @@ final class ToolExecutionCoordinator {
             case .proposeMemory:
                 return String((args["fact"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
             case .mcp, .other:
-                return String(call.argumentsJSON.prefix(120))
+                return String(sanitizedArgs.text.prefix(120))
             }
         }()
         return ToolCallRecord(
@@ -307,9 +307,9 @@ final class ToolExecutionCoordinator {
             }
         }
 
+        let authorizationEpoch = conversation.toolAuthorizationEpoch
+        let lockGeneration = AppLockController.shared.lockGeneration
         if MCPServerStore.isMCPToolName(call.name) {
-            let authorizationEpoch = conversation.toolAuthorizationEpoch
-            let lockGeneration = AppLockController.shared.lockGeneration
             let resolvedMCP = MCPServerStore.shared.resolveTool(named: call.name)
             var mcpRecord: RequestRecord?
             if let resolvedMCP {
@@ -462,7 +462,10 @@ final class ToolExecutionCoordinator {
         let scopedSearchHandler: @Sendable (String) async throws -> SearchEvidence = { @MainActor [weak self, weak message, weak conversation, weak activeSlot] query in
             @MainActor func canExecute() -> Bool {
                 guard let message, let conversation else { return false }
-                return ChatExecutionUtilities.isAlive(message) && ChatExecutionUtilities.isAlive(conversation) && conversation.assistanceSettings.enableAgentTools
+                return ChatExecutionUtilities.isAlive(message) && ChatExecutionUtilities.isAlive(conversation)
+                    && !conversation.isGroupMode && conversation.assistanceSettings.enableAgentTools
+                    && conversation.toolAuthorizationEpoch == authorizationEpoch
+                    && !AppLockController.shared.effectiveIsLocked() && AppLockController.shared.lockGeneration == lockGeneration
             }
             guard let self, canExecute(), let destination = WebSearchClient.destination() else {
                 throw LLMError.unavailableTool
@@ -476,6 +479,7 @@ final class ToolExecutionCoordinator {
             )
             let decision = await self.requestWebpageApproval(for: destination.endpoint, conversationID: conversationID, searchQuery: query, toolCallID: call.id)
             try Task.checkCancellation()
+            guard canExecute(), WebSearchClient.destination() == destination else { throw LLMError.unavailableTool }
             guard decision == .allow else {
                 throw ToolApprovalDeniedError()
             }
@@ -488,7 +492,10 @@ final class ToolExecutionCoordinator {
             )
             guard canExecute(), WebSearchClient.destination() == destination else { throw LLMError.unavailableTool }
             return try await WebSearchClient.$approvedDestination.withValue(destination) {
-                try await self.searchHandler(query)
+                let result = try await self.searchHandler(query)
+                try Task.checkCancellation()
+                guard canExecute(), WebSearchClient.destination() == destination else { throw LLMError.unavailableTool }
+                return result
             }
         }
 

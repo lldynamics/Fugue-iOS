@@ -78,11 +78,12 @@ public final class KeychainService: CredentialsStore, Sendable {
 
     public func loadExtraAPIKeys(for providerID: UUID) -> [String] {
         let raw = loadSecret(account: Self.extraKeysAccount(providerID: providerID))
-        guard !raw.isEmpty,
-              let data = raw.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode([String].self, from: data) else {
-            return []
-        }
+        return (try? Self.decodeExtraAPIKeys(raw)) ?? []
+    }
+
+    public static func decodeExtraAPIKeys(_ raw: String) throws -> [String] {
+        guard !raw.isEmpty else { return [] }
+        let decoded = try JSONDecoder().decode([String].self, from: Data(raw.utf8))
         var seen = Set<String>()
         return decoded.compactMap { item in
             let t = item.trimmingCharacters(in: .whitespacesAndNewlines)

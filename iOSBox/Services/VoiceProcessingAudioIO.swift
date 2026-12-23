@@ -87,14 +87,12 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
     private let playbackBuffer = PCMByteBuffer(capacity: maxQueuedBytes)
     private let lifecycleLock = NSLock()
     private let activeUnit = Atomic<UInt>(0)
-    private let running = Atomic<Bool>(false)
     private var captureDrain: DispatchSourceTimer?
     private let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(32))
     private var unit: AudioUnit?
     private let sampleCapacity = 8192
     private static let maxQueuedBytes = 24_000 * 2 * 60
     private let input: UnsafeMutablePointer<Int16>
-    var isRunning: Bool { running.load(ordering: .acquiring) }
     var microphone: AsyncStream<Data> { stream.stream }
     var capturedFrames: Int { captured.load(ordering: .relaxed) }
     var renderedFrames: Int64 { output.withLock { $0.rendered } }
@@ -167,7 +165,6 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
             drain.resume()
             activeUnit.store(UInt(bitPattern: unit), ordering: .releasing)
             try check(AudioOutputUnitStart(unit))
-            running.store(true, ordering: .releasing)
         } catch { stopLocked(); throw error }
     }
 
@@ -310,7 +307,6 @@ final class VoiceProcessingAudioIO: @unchecked Sendable {
         } else {
             activeUnit.store(0, ordering: .releasing)
         }
-        running.store(false, ordering: .releasing)
         captureDrain?.cancel()
         captureDrain = nil
         stream.continuation.finish()
