@@ -480,10 +480,21 @@ final class PadWorkspaceLayoutTests: XCTestCase {
         let query = app.textFields["commandPalette.search"]
         XCTAssertTrue(query.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["↑↓ 选择"].exists)
-        XCTAssertTrue(
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "切换边栏")).firstMatch.exists,
-            app.debugDescription
-        )
+        let sidebar = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "切换边栏")).firstMatch
+        // At accessibility text sizes the keyboard can leave room for only two actions.
+        if !sidebar.isHittable {
+            let results = app.collectionViews.containing(.staticText, identifier: "快捷操作").firstMatch
+            XCTAssertTrue(results.waitForExistence(timeout: 5), app.debugDescription)
+            let frame = results.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let lower = origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY + frame.height * 0.26))
+            let upper = origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY - frame.height * 0.26))
+            for _ in 0..<5 where !sidebar.isHittable {
+                lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+        }
+        XCTAssertTrue(sidebar.exists, app.debugDescription)
+        XCTAssertTrue(sidebar.isHittable, app.debugDescription)
 
         // Quick actions remain searchable when filtering
         query.tap()

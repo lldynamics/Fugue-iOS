@@ -17,6 +17,7 @@ struct MessageRowView: View {
     @State var copyToastToken = UUID()
     @State var inlineSelection = ReplyTextSelection()
     @State var showReplyDetails = false
+    @State var isUserPromptExpanded = false
     @State var preferences = AppPreferences.shared
     @Environment(AppEnvironment.self) var injectedAppEnvironment: AppEnvironment?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass

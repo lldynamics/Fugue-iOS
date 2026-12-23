@@ -32,11 +32,15 @@ struct ComposerBarView: View {
     let inputFocus: FocusState<Bool>.Binding
     @Binding var phoneEntry: PhoneComposeEntry?
     let onInsertContextDivider: () -> Void
+    var isQueuedForNextTurn: Bool = false
+    var onQueueFollowUp: (() -> Void)? = nil
+    var onCancelQueuedFollowUp: (() -> Void)? = nil
     let onSend: () -> Void
     let onReview: () -> Void
     let onStop: () -> Void
 
     @Environment(\.horizontalSizeClass) var widthClass
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) var typeSize
     @Environment(\.compactWritingEditor) var compactWritingEditor
     @Environment(\.usesPhoneWorkspace) var usesPhoneWorkspace
@@ -50,7 +54,13 @@ struct ComposerBarView: View {
     @State var showCameraPicker = false
     @State var showDocumentScanner = false
     @State var showFileImporter = false
+    @State var showSlashCommandsManager = false
     @State var expandedDraft: ChatDraftState?
+    @State var pendingSendAfterExpanded: PendingComposerSend?
+    @State var slashSelectionIndex = 0
+    @State var mentionSelectionIndex = 0
+    @State var dismissedSlashText: String?
+    @State var dismissedMentionText: String?
     @State var attachmentReview: DraftAttachmentReview?
     @State var composerTool: ComposerTool?
     @State var searchQueryAutoSync = false
@@ -91,13 +101,13 @@ struct ComposerBarView: View {
             if showSlashPopover {
                 SlashCommandPopover(
                     query: draft.text,
+                    selectedIndex: slashSelectionIndex,
+                    onManageCustomCommands: {
+                        inputFocus.wrappedValue = false
+                        showSlashCommandsManager = true
+                    },
                     onSelectCommand: { cmd in
-                        if cmd.id == "clear-context" {
-                            draft.text = ""
-                            onInsertContextDivider()
-                        } else {
-                            draft.text = cmd.templatePrefix
-                        }
+                        applySlashCommand(cmd)
                     }
                 )
             } else if showMentionPopover {
@@ -212,6 +222,10 @@ struct ComposerBarView: View {
                 draftRecoveryBanner
             }
 
+            if isGenerating && isQueuedForNextTurn {
+                queuedFollowUpBanner
+            }
+
             // Main single-row minimal input bar (Floating Glass Pill Island)
             if usesPhoneSingleComposer {
                 AnyView(phoneSingleComposer)
@@ -266,6 +280,10 @@ struct ComposerBarView: View {
             refreshMonthlyBudgetNotice()
         }
         .onChange(of: draft.text) { _, newText in
+            slashSelectionIndex = 0
+            mentionSelectionIndex = 0
+            if dismissedSlashText != newText { dismissedSlashText = nil }
+            if dismissedMentionText != newText { dismissedMentionText = nil }
             if requestOptions.useSearch && searchQueryAutoSync {
                 let suggestion = TavilySearchClient.suggestedManualQuery(newText)
                 requestOptions.searchQuery = requestOptions.readsProviderPage && TavilySearchClient.explicitPageURL(suggestion) == nil
@@ -273,9 +291,27 @@ struct ComposerBarView: View {
             }
         }
         .fullScreenCover(isPresented: Binding(get: { expandedDraft != nil },
-                                              set: { if !$0 { expandedDraft = nil } })) {
+                                              set: { if !$0 { expandedDraft = nil } }),
+                         onDismiss: {
+            if let submitted = pendingSendAfterExpanded {
+                pendingSendAfterExpanded = nil
+                guard scenePhase == .active, !(injectedEnvironment?.lockController ?? .shared).effectiveIsLocked(),
+                      canSend, !isGenerating, !writingFirst || !needsModel,
+                      submitted == PendingComposerSend(conversationID: conversation.id, draft: draft) else { return }
+                speech.stopDictationIfActive()
+                onSend()
+            }
+        }) {
             if let expandedDraft {
-                ExpandedComposer(draft: expandedDraft)
+                ExpandedComposer(
+                    draft: expandedDraft,
+                    target: effectiveTarget,
+                    canSendDirectly: !isGenerating && (!writingFirst || !needsModel),
+                    onInsertContextDivider: onInsertContextDivider,
+                    onSend: {
+                        pendingSendAfterExpanded = PendingComposerSend(conversationID: conversation.id, draft: expandedDraft)
+                    }
+                )
             }
         }
         .onChange(of: conversation.id) { expandedDraft = nil }
@@ -287,6 +323,11 @@ struct ComposerBarView: View {
                 DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
                     isCapabilityDrawerOpen = false
                 }
+            }
+        }
+        .onChange(of: canSend) { _, sendable in
+            if !sendable && isQueuedForNextTurn {
+                onCancelQueuedFollowUp?()
             }
         }
         .task(id: draft.text) {
@@ -386,6 +427,11 @@ struct ComposerBarView: View {
             }
         }
         .sheet(item: $composerTool, content: composerToolSheet)
+        .sheet(isPresented: $showSlashCommandsManager) {
+            NavigationStack {
+                CustomSlashCommandsView { showSlashCommandsManager = false }
+            }
+        }
         .sheet(item: $attachmentReview) { review in
             DraftAttachmentReviewSheet(review: review) { format, text, coverage in
                 guard draft.isLoaded, !draft.isDeleted else { throw DraftAttachmentReview.ReviewError.changed }

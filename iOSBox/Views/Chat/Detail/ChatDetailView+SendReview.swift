@@ -2,6 +2,41 @@ import SwiftData
 import SwiftUI
 import FugueCore
 
+enum SendReviewPolicy {
+    struct Input: Equatable, Sendable {
+        var force: Bool
+        var action: TurnReviewPrompt.Action
+        var hasTurnBudget: Bool
+        var hasProjectSpendingLimit: Bool
+        var hasMonthlyBudgetLimit: Bool
+        var hasTools: Bool
+        var usesSearch: Bool
+        var usesNativeGrounding: Bool
+        var hasIncludedMemories: Bool
+        var hasKnowledge: Bool
+        var attachmentCount: Int
+        var quoteCount: Int
+        var targetCount: Int
+        var hasRouteNotice: Bool
+        var hasCustomHistorySelection: Bool
+        var skipRoutineSendReview: Bool
+    }
+
+    static func requiresReview(_ input: Input, hasSpendingAlert: () -> Bool) -> Bool {
+        let highRisk = input.force || input.action != .send || input.hasTurnBudget ||
+            input.hasTools || input.usesSearch || input.usesNativeGrounding ||
+            input.targetCount > 1 || input.hasRouteNotice
+        if highRisk { return true }
+        let routineTriggers = input.hasProjectSpendingLimit || input.hasMonthlyBudgetLimit ||
+            input.hasIncludedMemories || input.hasKnowledge ||
+            input.attachmentCount > 0 || input.quoteCount > 0 ||
+            input.hasCustomHistorySelection
+        guard routineTriggers else { return false }
+        if !input.skipRoutineSendReview { return true }
+        return hasSpendingAlert()
+    }
+}
+
 extension ChatDetailView {
     /// Every entry point passes the same reviewed options through the recipient
     /// authorization step. A changed branch, tool list or budget invalidates it.
@@ -43,18 +78,12 @@ extension ChatDetailView {
                   (try? prompt.reviewedMemories(in: conversation, context: modelContext)) == memories else { return false }
             return isCurrent()
         }
-        let mustReview = force || prompt.action != .send || budget != nil ||
-            (conversation.assistanceSettings.project?.spendingLimit ?? 0) > 0 || preferences.monthlyBudgetLimit > 0 ||
-            !prompt.tools.isEmpty || usesSearch || native || memories.contains(where: \.included) ||
-            !prompt.knowledgeIDs.isEmpty || prompt.attachmentCount > 0 || prompt.quoteCount > 0 ||
-            targets.count > 1 || route != nil || prompt.options.historySelection != nil
         func costReview() -> TurnCostReview {
             TurnCostReview(targets: targets, providers: providers, conversation: conversation,
                            turnBudget: budget, context: modelContext,
                            monthly: .init(limit: preferences.monthlyBudgetLimit, currency: preferences.monthlyBudgetCurrency,
                                           alertRatio: preferences.monthlyBudgetAlertRatio, context: modelContext))
         }
-        let cost = mustReview ? costReview() : nil
         func estimates(_ ids: Set<UUID>) -> [TokenEstimator.Estimate] {
             targets.map { target in
                 TokenEstimator.estimateUpcomingInput(conversation: conversation, providers: providers,
@@ -63,6 +92,32 @@ extension ChatDetailView {
                     selectedMemoryIDs: ids, historySelection: prompt.options.historySelection, review: prompt)
             }
         }
+        let policyInput = SendReviewPolicy.Input(
+            force: force,
+            action: prompt.action,
+            hasTurnBudget: budget != nil,
+            hasProjectSpendingLimit: (conversation.assistanceSettings.project?.spendingLimit ?? 0) > 0,
+            hasMonthlyBudgetLimit: preferences.monthlyBudgetLimit > 0,
+            hasTools: !prompt.tools.isEmpty,
+            usesSearch: usesSearch,
+            usesNativeGrounding: native,
+            hasIncludedMemories: memories.contains(where: \.included),
+            hasKnowledge: !prompt.knowledgeIDs.isEmpty,
+            attachmentCount: prompt.attachmentCount,
+            quoteCount: prompt.quoteCount,
+            targetCount: targets.count,
+            hasRouteNotice: route != nil,
+            hasCustomHistorySelection: prompt.options.historySelection != nil,
+            skipRoutineSendReview: preferences.skipRoutineSendReview
+        )
+        var evaluatedCost: TurnCostReview?
+        let mustReview = SendReviewPolicy.requiresReview(policyInput) {
+            let review = costReview()
+            evaluatedCost = review
+            let includedMemoryIDs = Set(memories.filter(\.included).map(\.id))
+            return review.evaluate(estimates(includedMemoryIDs)).spendingNotice != nil
+        }
+        let cost = mustReview ? (evaluatedCost ?? costReview()) : nil
         let proceed: (Set<UUID>?) -> Void = { selected in
             var approved = prompt.options
             approved.selectedMemoryIDs = selected ?? approved.selectedMemoryIDs

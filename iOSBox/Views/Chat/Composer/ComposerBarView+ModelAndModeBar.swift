@@ -81,7 +81,8 @@ extension ComposerBarView {
 
     var showSlashPopover: Bool {
         let t = draft.text
-        return t.hasPrefix("/") && t.index(t.startIndex, offsetBy: 25, limitedBy: t.endIndex) == nil && !t.contains("\n")
+        guard dismissedSlashText != t else { return false }
+        return SlashPromptCommand.isCommandQuery(t)
     }
 
     static func estimatesImmediately(_ text: String) -> Bool {
@@ -105,9 +106,19 @@ extension ComposerBarView {
         return String(tail)
     }
 
+    var matchingMentionTargets: [ResolvedModelTarget] {
+        let query = (activeMentionQuery ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return availableTargets.filter { target in
+            guard !query.isEmpty else { return true }
+            return target.modelDisplayName.lowercased().contains(query)
+                || target.modelID.lowercased().contains(query)
+                || target.providerName.lowercased().contains(query)
+        }
+    }
+
     var showMentionPopover: Bool {
-        guard activeMentionQuery != nil else { return false }
-        return !availableTargets.isEmpty
+        guard activeMentionQuery != nil, dismissedMentionText != draft.text else { return false }
+        return !matchingMentionTargets.isEmpty
     }
 
     func refreshMonthlyBudgetNotice() {

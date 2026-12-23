@@ -60,6 +60,9 @@ struct ChatComposerHost: View {
     var inputFocus: FocusState<Bool>.Binding
     @Binding var phoneEntry: PhoneComposeEntry?
     let onInsertContextDivider: () -> Void
+    var isQueuedForNextTurn: Bool = false
+    var onQueueFollowUp: (() -> Void)? = nil
+    var onCancelQueuedFollowUp: (() -> Void)? = nil
     let onSend: () -> Void
     let onReview: () -> Void
     let onStop: () -> Void
@@ -98,6 +101,9 @@ struct ChatComposerHost: View {
             inputFocus: inputFocus,
             phoneEntry: $phoneEntry,
             onInsertContextDivider: onInsertContextDivider,
+            isQueuedForNextTurn: isQueuedForNextTurn,
+            onQueueFollowUp: onQueueFollowUp,
+            onCancelQueuedFollowUp: onCancelQueuedFollowUp,
             onSend: onSend,
             onReview: onReview,
             onStop: onStop

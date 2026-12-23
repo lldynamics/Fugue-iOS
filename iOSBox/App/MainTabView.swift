@@ -14,6 +14,9 @@ extension Notification.Name {
     static let fugueFocusGlobalSearch = Notification.Name("FugueFocusGlobalSearch")
     static let fugueFindInConversation = Notification.Name("FugueFindInConversation")
     static let fugueOpenChatSettings = Notification.Name("FugueOpenChatSettings")
+    static let fugueOpenModelPicker = Notification.Name("FugueOpenModelPicker")
+    static let fugueCopyLastReply = Notification.Name("FugueCopyLastReply")
+    static let fugueRegenerateLastReply = Notification.Name("FugueRegenerateLastReply")
     static let fugueStopGeneration = Notification.Name("FugueStopGeneration")
     static let fugueSelectAdjacentConversation = Notification.Name("FugueSelectAdjacentConversation")
 }

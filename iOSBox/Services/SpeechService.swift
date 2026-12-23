@@ -5,22 +5,78 @@ import NaturalLanguage
 import Observation
 import FugueCore
 
+enum SpeechPlaybackRate: Double, CaseIterable, Identifiable, Sendable {
+    case slow = 0.75
+    case normal = 1.0
+    case fast = 1.25
+    case faster = 1.5
+
+    var id: Double { rawValue }
+
+    var label: String {
+        switch self {
+        case .slow: return "0.75×"
+        case .normal: return "1.0×"
+        case .fast: return "1.25×"
+        case .faster: return "1.5×"
+        }
+    }
+
+    var audioPlayerRate: Float { Float(rawValue) }
+
+    func utteranceRate(base: Float) -> Float {
+        let factor: Float = switch self {
+        case .slow: 0.84
+        case .normal: 1.0
+        case .fast: 1.13
+        case .faster: 1.26
+        }
+        return min(
+            max(base * factor, AVSpeechUtteranceMinimumSpeechRate),
+            min(0.72, AVSpeechUtteranceMaximumSpeechRate)
+        )
+    }
+
+    var next: SpeechPlaybackRate {
+        switch self {
+        case .slow: return .normal
+        case .normal: return .fast
+        case .fast: return .faster
+        case .faster: return .slow
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let shared = SpeechService()
 
+    private static let playbackRateDefaultsKey = "iosbox.speech.playbackRate"
+
     private(set) var speakingMessageID: UUID?
+    private(set) var speakingConversationID: UUID?
+    private(set) var speakingPreviewText = ""
+    private(set) var isPaused = false
     private(set) var isRecording = false
     private(set) var isSynthesizingCloudSpeech = false
+    private(set) var playbackRate: SpeechPlaybackRate
     var speechError: String?
 
     var isDictationActive: Bool {
         isRecording || dictationToken != nil
     }
 
+    private struct LocalSpeechState {
+        let messageID: UUID
+        let text: String
+        let personaID: UUID?
+        var spokenUTF16Offset: Int = 0
+    }
+
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
+    @ObservationIgnored private var localSpeechState: LocalSpeechState?
     @ObservationIgnored private var audioPlayer: AVAudioPlayer?
     @ObservationIgnored private var activePlayerID: ObjectIdentifier?
     @ObservationIgnored private var cloudSpeechTask: Task<Void, Never>?
@@ -71,6 +127,8 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     @ObservationIgnored private var isPlaybackSessionActive = false
 
     private override init() {
+        let storedRate = UserDefaults.standard.double(forKey: Self.playbackRateDefaultsKey)
+        self.playbackRate = SpeechPlaybackRate(rawValue: storedRate) ?? .normal
         super.init()
         synthesizer.delegate = self
         interruptionObserver = NotificationObserverToken(
@@ -130,6 +188,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         messageID: UUID,
         text: String,
         personaID: UUID? = nil,
+        conversationID: UUID? = nil,
         cloudSynthesizer: (@Sendable (String) async throws -> Data)? = nil,
         onFinished: (@MainActor () -> Void)? = nil
     ) {
@@ -145,6 +204,9 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         let cleaned = Self.cleanForSpeech(text)
         guard !cleaned.isEmpty else { return }
         onSpeechFinished = onFinished
+        speakingConversationID = conversationID
+        speakingPreviewText = String(cleaned.prefix(90))
+        isPaused = false
 
         guard let cloudSynthesizer else {
             speakLocally(messageID: messageID, text: cleaned, personaID: personaID)
@@ -152,7 +214,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         }
 
         let chunks = CloudSpeechTextChunker.splitForStreaming(cleaned)
-        guard !chunks.isEmpty else { return }
+        guard !chunks.isEmpty else {
+            speakingConversationID = nil
+            speakingPreviewText = ""
+            return
+        }
         speakingMessageID = messageID
         let state = CloudChunkPlaybackState(
             messageID: messageID,
@@ -164,11 +230,75 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         _ = advanceCloudChunkIfNeeded(firstFallback: cleaned)
     }
 
+    func togglePauseSpeaking() {
+        guard speakingMessageID != nil else { return }
+        if isPaused {
+            isPaused = false
+            if let player = audioPlayer {
+                player.rate = playbackRate.audioPlayerRate
+                player.play()
+                cloudChunkState?.startPrefetchIfNeeded()
+            } else if synthesizer.isPaused {
+                synthesizer.continueSpeaking()
+            } else if let local = localSpeechState, activeUtteranceID == nil {
+                restartLocalSpeechFromOffset(local)
+            }
+        } else {
+            isPaused = true
+            if let player = audioPlayer, player.isPlaying {
+                player.pause()
+            } else if synthesizer.isSpeaking {
+                synthesizer.pauseSpeaking(at: .word)
+            }
+        }
+    }
+
+    func setPlaybackRate(_ rate: SpeechPlaybackRate) {
+        guard playbackRate != rate else { return }
+        playbackRate = rate
+        UserDefaults.standard.set(rate.rawValue, forKey: Self.playbackRateDefaultsKey)
+        if let player = audioPlayer {
+            player.enableRate = true
+            player.rate = rate.audioPlayerRate
+        } else if let local = localSpeechState, speakingMessageID == local.messageID {
+            restartLocalSpeechFromOffset(local)
+        }
+    }
+
+    private func restartLocalSpeechFromOffset(_ state: LocalSpeechState) {
+        let wasPaused = isPaused
+        let remaining: String
+        let nsText = state.text as NSString
+        if state.spokenUTF16Offset > 0 && state.spokenUTF16Offset < nsText.length {
+            remaining = nsText.substring(from: state.spokenUTF16Offset)
+        } else {
+            remaining = state.text
+        }
+        let trimmed = remaining.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        activeUtteranceID = nil
+        if synthesizer.isSpeaking || synthesizer.isPaused {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        if wasPaused {
+            localSpeechState = LocalSpeechState(
+                messageID: state.messageID,
+                text: trimmed,
+                personaID: state.personaID,
+                spokenUTF16Offset: 0
+            )
+            return
+        }
+        speakLocally(messageID: state.messageID, text: trimmed, personaID: state.personaID)
+    }
+
     private func playCloudChunkAudio(
         _ mp3Data: Data, state: CloudChunkPlaybackState, fallbackText: @escaping @MainActor () -> String
     ) throws {
         let player = try AVAudioPlayer(data: mp3Data)
         player.delegate = self
+        player.enableRate = true
+        player.rate = playbackRate.audioPlayerRate
         let playerID = ObjectIdentifier(player)
         audioPlayer = player
         activePlayerID = playerID
@@ -180,7 +310,17 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                   self.cloudChunkState === state else { return }
             if err is CancellationError {
                 self.stopSpeaking()
-            } else if err != nil || !player.play() {
+            } else if err != nil {
+                self.audioPlayer?.stop()
+                self.audioPlayer = nil
+                self.activePlayerID = nil
+                state.cancel()
+                self.cloudChunkState = nil
+                self.speakLocally(messageID: state.messageID, text: fallbackText(), personaID: state.personaID)
+            } else if self.isPaused {
+                // Keep the loaded player ready until the user resumes.
+                state.startPrefetchIfNeeded()
+            } else if !player.play() {
                 self.audioPlayer?.stop()
                 self.audioPlayer = nil
                 self.activePlayerID = nil
@@ -242,7 +382,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     private func speakLocally(messageID: UUID, text: String, personaID: UUID?) {
         let utterance = makeUtterance(text: text, personaID: personaID)
         activeUtteranceID = ObjectIdentifier(utterance)
+        localSpeechState = LocalSpeechState(messageID: messageID, text: text, personaID: personaID)
         speakingMessageID = messageID
+        if speakingPreviewText.isEmpty {
+            speakingPreviewText = String(text.prefix(90))
+        }
         activateAudioSession(forRecording: false) { [weak self] error in
             guard let self, self.activeUtteranceID == ObjectIdentifier(utterance) else { return }
             if let error {
@@ -250,22 +394,28 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                 if !(error is CancellationError) { self.speechError = error.localizedDescription }
                 return
             }
-            self.synthesizer.speak(utterance)
+            if !self.isPaused {
+                self.synthesizer.speak(utterance)
+            } else {
+                self.activeUtteranceID = nil
+            }
         }
     }
 
     private func makeUtterance(text: String, personaID: UUID?) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = preferredVoice(for: text, personaID: personaID)
+        let baseRate: Float
         if let personaID {
             let bucket = Self.personaVoiceBucket(for: personaID)
             let pitchOffsets: [Float] = [0.92, 1.0, 1.08, 0.96, 1.12, 1.04]
             let rateMultipliers: [Float] = [0.97, 1.02, 0.95, 1.05, 0.99, 1.03]
             utterance.pitchMultiplier = pitchOffsets[bucket % pitchOffsets.count]
-            utterance.rate = AVSpeechUtteranceDefaultSpeechRate * rateMultipliers[bucket % rateMultipliers.count]
+            baseRate = AVSpeechUtteranceDefaultSpeechRate * rateMultipliers[bucket % rateMultipliers.count]
         } else {
-            utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+            baseRate = AVSpeechUtteranceDefaultSpeechRate
         }
+        utterance.rate = playbackRate.utteranceRate(base: baseRate)
         return utterance
     }
 
@@ -275,6 +425,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             || cloudSpeechTask != nil
             || speakingMessageID != nil
             || synthesizer.isSpeaking
+            || synthesizer.isPaused
             || (audioPlayer?.isPlaying == true)
         onSpeechFinished = nil
         cloudSpeechTask?.cancel()
@@ -282,16 +433,20 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         cloudChunkState?.cancel()
         cloudChunkState = nil
         isSynthesizingCloudSpeech = false
+        isPaused = false
+        localSpeechState = nil
         activePlayerID = nil
         if let player = audioPlayer {
             player.stop()
             audioPlayer = nil
         }
         activeUtteranceID = nil
-        if synthesizer.isSpeaking {
+        if synthesizer.isSpeaking || synthesizer.isPaused {
             synthesizer.stopSpeaking(at: .immediate)
         }
         speakingMessageID = nil
+        speakingConversationID = nil
+        speakingPreviewText = ""
         if deactivateAudioSession {
             deactivateAudioSessionIfIdle()
             if hadActiveSpeech {
@@ -318,6 +473,9 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
             self.cloudChunkState?.cancel()
             self.cloudChunkState = nil
             self.speakingMessageID = nil
+            self.speakingConversationID = nil
+            self.speakingPreviewText = ""
+            self.isPaused = false
             let callback = flag ? self.onSpeechFinished : nil
             self.onSpeechFinished = nil
             self.deactivateAudioSessionIfIdle()
@@ -330,6 +488,19 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         Task { @MainActor [weak self] in
             guard let self, self.activePlayerID == erroredID else { return }
             self.stopSpeaking()
+        }
+    }
+
+    nonisolated func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        willSpeakRangeOfSpeechString characterRange: NSRange,
+        utterance: AVSpeechUtterance
+    ) {
+        let utteranceID = ObjectIdentifier(utterance)
+        let offset = characterRange.location
+        Task { @MainActor [weak self] in
+            guard let self, self.activeUtteranceID == utteranceID else { return }
+            self.localSpeechState?.spokenUTF16Offset = offset
         }
     }
 
@@ -350,7 +521,11 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     func handleUtteranceEnded(_ utteranceID: ObjectIdentifier, finishedNaturally: Bool = true) {
         if activeUtteranceID == utteranceID {
             activeUtteranceID = nil
+            localSpeechState = nil
             speakingMessageID = nil
+            speakingConversationID = nil
+            speakingPreviewText = ""
+            isPaused = false
             let callback = finishedNaturally ? onSpeechFinished : nil
             onSpeechFinished = nil
             deactivateAudioSessionIfIdle()

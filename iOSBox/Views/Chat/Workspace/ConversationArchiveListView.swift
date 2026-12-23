@@ -250,7 +250,14 @@ extension ConversationListView {
 
     func conversationPreview(_ conv: Conversation, font: Font = .caption, showsDraftSummary: Bool = true) -> some View {
         HStack(spacing: 6) {
-            if let summary = ChatDraftStore.shared.previews[conv.id]?.summary {
+            if chatRuntime.sessions.isGenerating(in: conv.id) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(theme.readableText)
+                Text("正在生成…")
+                    .fontWeight(.medium)
+                    .foregroundStyle(theme.readableText)
+            } else if let summary = ChatDraftStore.shared.previews[conv.id]?.summary {
                 Text("草稿").fontWeight(.semibold).foregroundStyle(theme.readableText).fixedSize()
                 if showsDraftSummary { Text(verbatim: summary).foregroundStyle(DS.Surface.inkSecondary) }
             } else if conv.messageCount > 0 {
@@ -258,7 +265,6 @@ extension ConversationListView {
                 let preview = MarkdownPreviewText.strip(conv.lastMessagePreview)
                 let fallbackText: String = {
                     if !preview.isEmpty { return preview }
-                    if chatRuntime.sessions.isGenerating(in: conv.id) { return String(localized: "正在生成…") }
                     return conv.attachmentCount > 0 ? String(localized: "[附件消息]") : ""
                 }()
                 if !fallbackText.isEmpty {

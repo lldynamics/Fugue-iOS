@@ -255,6 +255,38 @@ struct SavedLibraryView: View {
     }
 }
 
+enum SavedLibraryFilter: String, CaseIterable, Identifiable {
+    case all
+    case bookNotes
+    case chatBookmarks
+
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .all: "全部"
+        case .bookNotes: "书摘"
+        case .chatBookmarks: "对话收藏"
+        }
+    }
+
+    func matches(_ item: SavedLibraryItem) -> Bool {
+        switch self {
+        case .all: return true
+        case .bookNotes: return item.isBookNote
+        case .chatBookmarks: return !item.isBookNote
+        }
+    }
+}
+
+enum SavedLibraryPagination {
+    static let pageSize = 60
+
+    static func nextLimit(current: Int, total: Int) -> Int {
+        min(total, max(pageSize, current) + pageSize)
+    }
+}
+
 struct SavedLibraryContents: View {
     let snapshot: SavedLibrarySnapshot
     let bookIDs: Set<UUID>
@@ -279,6 +311,8 @@ struct SavedLibraryContents: View {
     @State private var searchHit: BookSearchHit?
     @FocusState private var searchFocused: Bool
     @State private var query = ""
+    @State private var sourceFilter: SavedLibraryFilter = .all
+    @State private var visibleLimit = SavedLibraryPagination.pageSize
     @State private var selection: [SavedLibraryItem] = []
     @State private var collected: WorkDocument?
     @State private var showCollect = false
@@ -348,7 +382,8 @@ struct SavedLibraryContents: View {
     var body: some View {
         let key = SearchKey(snapshotID: snapshot.id, query: showingSaved ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "")
         let searching = !key.query.isEmpty && result?.key != key
-        let items = key.query.isEmpty ? snapshot.items : (searching ? [] : result?.items ?? [])
+        let baseItems = key.query.isEmpty ? snapshot.items : (searching ? [] : result?.items ?? [])
+        let items = showingSaved ? baseItems.filter { sourceFilter.matches($0) } : baseItems
         Group {
             if isPreview {
                 recentPreview
@@ -356,6 +391,8 @@ struct SavedLibraryContents: View {
                 resultsList(items, searching: searching)
             }
         }
+        .onChange(of: query) { visibleLimit = SavedLibraryPagination.pageSize }
+        .onChange(of: sourceFilter) { visibleLimit = SavedLibraryPagination.pageSize }
         .onChange(of: showingSaved, initial: true) { _, value in savedUsage?(value) }
         .onChange(of: snapshot.id) {
             guard !loadingSaved, retryLoading == nil, !selection.isEmpty else { return }
@@ -444,7 +481,8 @@ struct SavedLibraryContents: View {
             }
             .listRowBackground(Color.clear)
         } else {
-            ForEach(items) { item in
+            let displayed = Array(items.prefix(visibleLimit))
+            ForEach(displayed) { item in
                 if choosing && item.canQuote {
                     Button {
                         if let index = selection.firstIndex(of: item) { selection.remove(at: index) }
@@ -472,6 +510,25 @@ struct SavedLibraryContents: View {
                     itemRow(item).listRowBackground(DS.Surface.card)
                 }
             }
+            if items.count > visibleLimit {
+                let remaining = items.count - visibleLimit
+                Button {
+                    visibleLimit = SavedLibraryPagination.nextLimit(current: visibleLimit, total: items.count)
+                } label: {
+                    HStack {
+                        Spacer()
+                        Text("加载更多（剩余 \(remaining) 条）")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppPreferences.shared.accentTheme.readableText)
+                        Spacer()
+                    }
+                    .frame(minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(DS.Surface.card)
+                .accessibilityIdentifier("library.saved.loadMore")
+            }
         }
     }
 
@@ -484,6 +541,23 @@ struct SavedLibraryContents: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            if showingSaved && !snapshot.items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("资料类型", selection: $sourceFilter) {
+                            ForEach(SavedLibraryFilter.allCases) { kind in
+                                Text(kind.title).tag(kind)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: sourceFilter == .all
+                              ? "line.3.horizontal.decrease.circle"
+                              : "line.3.horizontal.decrease.circle.fill")
+                    }
+                    .accessibilityLabel("资料类型")
+                    .accessibilityIdentifier("library.saved.filter")
+                }
+            }
             if showingSaved {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(choosing ? "取消" : "多选") { choosing.toggle(); selection = [] }

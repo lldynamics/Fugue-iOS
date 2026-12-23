@@ -71,6 +71,7 @@ final class AppPreferences {
         static let hapticFeedbackEnabled = "iosbox.pref.hapticFeedbackEnabled"
         static let autoCollapseReasoning = "iosbox.pref.autoCollapseReasoning"
         static let hardwareKeyboardReturnToSend = "iosbox.pref.hardwareKeyboardReturnToSend"
+        static let skipRoutineSendReview = "iosbox.pref.skipRoutineSendReview"
         static let defaultTarget = "iosbox.pref.defaultTarget"
         static let defaultFallbackTarget = "iosbox.pref.defaultFallbackTarget"
         static let defaultUtilityTarget = "iosbox.pref.defaultUtilityTarget"
@@ -186,6 +187,7 @@ final class AppPreferences {
 
     var simpleDailyMode: Bool { didSet { defaults.set(simpleDailyMode, forKey: Keys.simpleDailyMode) } }
     var hardwareKeyboardReturnToSend: Bool { didSet { defaults.set(hardwareKeyboardReturnToSend, forKey: Keys.hardwareKeyboardReturnToSend) } }
+    var skipRoutineSendReview: Bool { didSet { defaults.set(skipRoutineSendReview, forKey: Keys.skipRoutineSendReview) } }
 
     var monthlyBudgetLimit: Double {
         didSet { defaults.set((monthlyBudgetLimit.isFinite && monthlyBudgetLimit > 0) ? monthlyBudgetLimit : 0, forKey: Keys.monthlyBudgetLimit) }
@@ -368,6 +370,7 @@ final class AppPreferences {
         self.recentModelIDs = defaults.stringArray(forKey: Keys.recentModelIDs) ?? []
         self.simpleDailyMode = bool(Keys.simpleDailyMode)
         self.hardwareKeyboardReturnToSend = bool(Keys.hardwareKeyboardReturnToSend)
+        self.skipRoutineSendReview = bool(Keys.skipRoutineSendReview)
         let storedBudget = defaults.double(forKey: Keys.monthlyBudgetLimit)
         self.monthlyBudgetLimit = (storedBudget.isFinite && storedBudget > 0) ? storedBudget : 0
         self.monthlyBudgetCurrency = trimmed(Keys.monthlyBudgetCurrency, default: "USD")

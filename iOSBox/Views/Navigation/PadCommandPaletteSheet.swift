@@ -16,6 +16,9 @@ struct PadCommandPaletteSheet: View {
     let onCreateNewChat: () -> Void
     let onToggleInspector: () -> Void
     var onToggleSidebar: (() -> Void)? = nil
+    var onSwitchModel: (() -> Void)? = nil
+    var onCopyLastReply: (() -> Void)? = nil
+    var onRegenerateLastReply: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -29,45 +32,69 @@ struct PadCommandPaletteSheet: View {
 
     private enum QuickAction: String, Identifiable, Equatable {
         case newChat
+        case switchModel
         case toggleInspector
         case toggleSidebar
         case newWindow
+        case copyLastReply
+        case regenerateLastReply
+        case toggleSimpleMode
 
         var id: String { rawValue }
 
-        var title: String {
+        @MainActor
+        func title(simpleDailyMode: Bool) -> String {
             switch self {
             case .newChat: return String(localized: "新对话")
+            case .switchModel: return String(localized: "切换对话模型")
             case .toggleInspector: return String(localized: "会话检视器")
             case .toggleSidebar: return String(localized: "切换边栏")
             case .newWindow: return String(localized: "新窗口")
+            case .copyLastReply: return String(localized: "复制最新回复")
+            case .regenerateLastReply: return String(localized: "重答最新回复")
+            case .toggleSimpleMode:
+                return simpleDailyMode
+                    ? String(localized: "退出极简日常模式")
+                    : String(localized: "开启极简日常模式")
             }
         }
 
         var keywords: String {
             switch self {
             case .newChat: return "new chat 新建 对话"
+            case .switchModel: return "model 模型 切换 换模型 switch"
             case .toggleInspector: return "inspector sidebar 检视器 右栏 上下文"
             case .toggleSidebar: return "sidebar 边栏 侧栏 折叠 展开"
             case .newWindow: return "window scene 多窗口 新窗 分屏"
+            case .copyLastReply: return "copy 复制 最新 回复 reply markdown"
+            case .regenerateLastReply: return "retry regenerate 重答 重新生成 最新 回复"
+            case .toggleSimpleMode: return "simple 极简 模式 减法 界面"
             }
         }
 
         var symbol: String {
             switch self {
             case .newChat: return "square.and.pencil"
+            case .switchModel: return "cpu"
             case .toggleInspector: return "sidebar.right"
             case .toggleSidebar: return "sidebar.left"
             case .newWindow: return "uiwindow.split.2x1"
+            case .copyLastReply: return "doc.on.doc"
+            case .regenerateLastReply: return "arrow.clockwise"
+            case .toggleSimpleMode: return "sparkles.rectangle.stack"
             }
         }
 
         var shortcut: String? {
             switch self {
             case .newChat: return "⌘N"
+            case .switchModel: return "⌘M"
             case .toggleInspector: return "⌘⌥I"
             case .toggleSidebar: return "⌘\\"
             case .newWindow: return "⌘⇧N"
+            case .copyLastReply: return "⌘⇧C"
+            case .regenerateLastReply: return "⌘R"
+            case .toggleSimpleMode: return nil
             }
         }
     }
@@ -108,12 +135,17 @@ struct PadCommandPaletteSheet: View {
 
     private var filteredQuickActions: [QuickAction] {
         var actions: [QuickAction] = [.newChat]
+        if onSwitchModel != nil { actions.append(.switchModel) }
         actions.append(.toggleInspector)
         if onToggleSidebar != nil { actions.append(.toggleSidebar) }
         if UIApplication.shared.supportsMultipleScenes { actions.append(.newWindow) }
         guard !trimmedQuery.isEmpty else { return actions }
+        if onCopyLastReply != nil { actions.append(.copyLastReply) }
+        if onRegenerateLastReply != nil { actions.append(.regenerateLastReply) }
+        actions.append(.toggleSimpleMode)
+        let simpleMode = preferences.simpleDailyMode
         return actions.filter {
-            $0.title.localizedStandardContains(trimmedQuery)
+            $0.title(simpleDailyMode: simpleMode).localizedStandardContains(trimmedQuery)
                 || $0.keywords.localizedStandardContains(trimmedQuery)
         }
     }
@@ -158,24 +190,28 @@ struct PadCommandPaletteSheet: View {
         }.prefix(5))
     }
 
+    static func matchingSettingsItems(for query: String) -> [SettingsDirectory.Item] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let directory = SettingsDirectory(providers: [], searchText: trimmed)
+        return Array((
+            directory.chatAndDisplayItems
+            + directory.usageAndBudgetItems
+            + directory.advancedItems
+            + directory.securityItems
+        ).prefix(8))
+    }
+
     private var filteredSettingsShortcuts: [SettingsShortcut] {
-        guard onSelectSettingsDestination != nil, !trimmedQuery.isEmpty else { return [] }
-        let catalog: [SettingsShortcut] = [
-            SettingsShortcut(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 default", symbol: "bubble.left.and.text.bubble.right"),
-            SettingsShortcut(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 appearance theme font", symbol: "eyeglasses"),
-            SettingsShortcut(destination: .voice, title: String(localized: "语音转写与自然朗读"), keywords: "语音 朗读 TTS voice", symbol: "waveform"),
-            SettingsShortcut(destination: .tokenSavings, title: String(localized: "Token 用量与节省"), keywords: "token 节省 缓存 cache", symbol: "slider.horizontal.3"),
-            SettingsShortcut(destination: .webSearch, title: String(localized: "联网搜索"), keywords: "联网 搜索 tavily search", symbol: "globe"),
-            SettingsShortcut(destination: .personalMemory, title: String(localized: "个人长期记忆"), keywords: "记忆 memory", symbol: "brain.head.profile"),
-            SettingsShortcut(destination: .knowledgeSearch, title: String(localized: "全文检索与知识库索引"), keywords: "检索 索引 FTS index", symbol: "magnifyingglass.circle"),
-            SettingsShortcut(destination: .backupAndPrivacy, title: String(localized: "导出与恢复备份"), keywords: "备份 导出 恢复 backup", symbol: "externaldrive.badge.timemachine"),
-            SettingsShortcut(destination: .webDAV, title: String(localized: "WebDAV 加密云同步"), keywords: "webdav 云同步 sync", symbol: "icloud.and.arrow.up"),
-            SettingsShortcut(destination: .privacyLock, title: String(localized: "隐私锁与防窥遮罩"), keywords: "隐私 锁 指纹 面容 touchid faceid lock", symbol: AppLockController.shared.biometryKind.systemImage)
-        ]
-        return Array(catalog.filter {
-            $0.title.localizedStandardContains(trimmedQuery)
-                || $0.keywords.localizedStandardContains(trimmedQuery)
-        }.prefix(5))
+        guard onSelectSettingsDestination != nil else { return [] }
+        return Self.matchingSettingsItems(for: trimmedQuery).map { item in
+            SettingsShortcut(
+                destination: item.destination,
+                title: item.title,
+                keywords: item.keywords,
+                symbol: item.symbol
+            )
+        }
     }
 
     private var selectableItems: [PaletteItem] {
@@ -245,7 +281,7 @@ struct PadCommandPaletteSheet: View {
                                 ForEach(filteredQuickActions) { action in
                                     let item = PaletteItem.quickAction(action)
                                     commandRow(
-                                        title: action.title,
+                                        title: action.title(simpleDailyMode: preferences.simpleDailyMode),
                                         symbol: action.symbol,
                                         shortcut: action.shortcut,
                                         isHighlighted: activeItem == item
@@ -505,6 +541,10 @@ struct PadCommandPaletteSheet: View {
             hasExecuted = true
             dismiss()
             onCreateNewChat()
+        case .quickAction(.switchModel):
+            hasExecuted = true
+            dismiss()
+            onSwitchModel?()
         case .quickAction(.toggleInspector):
             hasExecuted = true
             dismiss()
@@ -517,6 +557,19 @@ struct PadCommandPaletteSheet: View {
             hasExecuted = true
             dismiss()
             WorkspaceNavigation.requestNewWindow(padSpace: .chat)
+        case .quickAction(.copyLastReply):
+            hasExecuted = true
+            dismiss()
+            onCopyLastReply?()
+        case .quickAction(.regenerateLastReply):
+            hasExecuted = true
+            dismiss()
+            onRegenerateLastReply?()
+        case .quickAction(.toggleSimpleMode):
+            hasExecuted = true
+            preferences.simpleDailyMode.toggle()
+            preferences.triggerSelectionHaptic()
+            dismiss()
         case .space(let space):
             hasExecuted = true
             dismiss()

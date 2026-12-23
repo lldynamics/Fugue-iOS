@@ -120,6 +120,7 @@ struct ConversationListView: View {
     @State var localPadSpace: WorkspaceNavigation.PadSpace = .chat
     @State var localCommandPalettePresented = false
     @State var paletteConversation: Conversation?
+    @State var pendingPaletteAction: (() -> Void)?
     @State var preferences = AppPreferences.shared
 
     var theme: DS.AccentTheme { preferences.accentTheme }
@@ -464,6 +465,10 @@ struct ConversationListView: View {
                 paletteConversation = nil
                 openSearchConversation(chat)
             }
+            if let action = pendingPaletteAction {
+                pendingPaletteAction = nil
+                action()
+            }
         }) {
             PadCommandPaletteSheet(
                 conversations: conversations,
@@ -496,6 +501,24 @@ struct ConversationListView: View {
                 },
                 onToggleSidebar: {
                     NotificationCenter.default.post(name: .fugueToggleSidebar, object: nil)
+                },
+                onSwitchModel: {
+                    activePadSpace = .chat
+                    pendingPaletteAction = {
+                        NotificationCenter.default.post(name: .fugueOpenModelPicker, object: nil)
+                    }
+                },
+                onCopyLastReply: {
+                    activePadSpace = .chat
+                    pendingPaletteAction = {
+                        NotificationCenter.default.post(name: .fugueCopyLastReply, object: nil)
+                    }
+                },
+                onRegenerateLastReply: {
+                    activePadSpace = .chat
+                    pendingPaletteAction = {
+                        NotificationCenter.default.post(name: .fugueRegenerateLastReply, object: nil)
+                    }
                 }
             )
             .tint(theme.tintColor)

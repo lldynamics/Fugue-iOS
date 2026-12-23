@@ -129,6 +129,9 @@ extension ComposerBarView {
                     .onKeyPress(keys: [.return], phases: .down) { press in
                         handleHardwareReturnKey(press)
                     }
+                    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .escape], phases: .down) { press in
+                        handleHardwarePopoverKey(press)
+                    }
                     .onKeyPress(keys: [KeyEquivalent("v")], phases: .down) { press in
                         handleHardwareImagePaste(press)
                     }
@@ -216,26 +219,87 @@ extension ComposerBarView {
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
     }
+    func applySlashCommand(_ cmd: SlashPromptCommand) {
+        if cmd.id == "clear-context" {
+            draft.text = ""
+            onInsertContextDivider()
+        } else {
+            draft.text = PromptTemplateEngine.render(cmd.templatePrefix, target: effectiveTarget)
+        }
+        slashSelectionIndex = 0
+        dismissedSlashText = nil
+        preferences.triggerSelectionHaptic()
+    }
+
+    func handleHardwarePopoverKey(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isEmpty else { return .ignored }
+        if showSlashPopover {
+            let matches = SlashCommandPopover.matches(for: draft.text)
+            guard !matches.isEmpty else { return .ignored }
+            switch press.key {
+            case .downArrow:
+                slashSelectionIndex = ComposerPopoverNavigation.step(current: slashSelectionIndex, delta: 1, count: matches.count)
+                return .handled
+            case .upArrow:
+                slashSelectionIndex = ComposerPopoverNavigation.step(current: slashSelectionIndex, delta: -1, count: matches.count)
+                return .handled
+            case .escape:
+                dismissedSlashText = draft.text
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        if showMentionPopover {
+            let targets = matchingMentionTargets
+            guard !targets.isEmpty else { return .ignored }
+            switch press.key {
+            case .rightArrow, .downArrow:
+                mentionSelectionIndex = ComposerPopoverNavigation.step(current: mentionSelectionIndex, delta: 1, count: targets.count)
+                return .handled
+            case .leftArrow, .upArrow:
+                mentionSelectionIndex = ComposerPopoverNavigation.step(current: mentionSelectionIndex, delta: -1, count: targets.count)
+                return .handled
+            case .escape:
+                dismissedMentionText = draft.text
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        return .ignored
+    }
+
     func handleHardwareReturnKey(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.isEmpty else {
             return .ignored
         }
         if showSlashPopover {
-            if let cmd = SlashCommandPopover.matches(for: draft.text).first {
-                if cmd.id == "clear-context" {
-                    draft.text = ""
-                    onInsertContextDivider()
-                } else {
-                    draft.text = cmd.templatePrefix
-                }
+            let matches = SlashCommandPopover.matches(for: draft.text)
+            if !matches.isEmpty {
+                let idx = ComposerPopoverNavigation.clamped(slashSelectionIndex, count: matches.count)
+                applySlashCommand(matches[idx])
+                return .handled
+            }
+        }
+        if showMentionPopover {
+            let targets = matchingMentionTargets
+            if !targets.isEmpty {
+                let idx = ComposerPopoverNavigation.clamped(mentionSelectionIndex, count: targets.count)
+                selectMentionTarget(targets[idx])
                 return .handled
             }
         }
         guard preferences.hardwareKeyboardReturnToSend,
               canSend,
-              !isGenerating,
               !writingFirst || !needsModel else {
             return .ignored
+        }
+        if isGenerating {
+            guard !isQueuedForNextTurn, let onQueueFollowUp else { return .ignored }
+            speech.stopDictationIfActive()
+            onQueueFollowUp()
+            return .handled
         }
         submitComposerMessage()
         return .handled
@@ -324,6 +388,9 @@ extension ComposerBarView {
                     .onKeyPress(keys: [.return], phases: .down) { press in
                         handleHardwareReturnKey(press)
                     }
+                    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .escape], phases: .down) { press in
+                        handleHardwarePopoverKey(press)
+                    }
                     .onKeyPress(keys: [KeyEquivalent("v")], phases: .down) { press in
                         handleHardwareImagePaste(press)
                     }
@@ -347,6 +414,19 @@ extension ComposerBarView {
             .dsAnimation(.easeOut(duration: 0.16), value: inputFocus.wrappedValue)
 
             if isGenerating {
+                if canSend && !isQueuedForNextTurn && (!writingFirst || !needsModel), let onQueueFollowUp {
+                    composerCircleIconButton(
+                        systemName: "arrow.up.circle",
+                        foreground: theme.readableText,
+                        accessibilityLabel: "排队发送",
+                        action: {
+                            speech.stopDictationIfActive()
+                            onQueueFollowUp()
+                        }
+                    )
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityIdentifier("chatComposer.queueSend")
+                }
                 composerCircleIconButton(systemName: "stop.circle.fill", foreground: DS.StatusText.error, accessibilityLabel: "停止生成", action: onStop)
             } else if !writingFirst || !needsModel {
                 composerCircleIconButton(
@@ -448,6 +528,34 @@ extension ComposerBarView {
         .padding(.bottom, readingPage ? DS.Spacing.xs : 0)
         .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .padding(.horizontal, DS.Spacing.md)
+    }
+
+    var queuedFollowUpBanner: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(theme.readableText)
+                .accessibilityHidden(true)
+            Text("已排入下一轮，当前回复结束后自动发送")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button("取消") {
+                onCancelQueuedFollowUp?()
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(theme.readableText)
+            .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chatComposer.cancelQueue")
+        }
+        .padding(.leading, DS.Spacing.md)
+        .padding(.trailing, DS.Spacing.xs)
+        .background(theme.softFill, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+        .padding(.horizontal, DS.Spacing.md)
+        .accessibilityIdentifier("chatComposer.queuedBanner")
     }
 
     var draftRecoveryBanner: some View {

@@ -2,6 +2,23 @@ import SwiftUI
 import UIKit
 import FugueCore
 
+enum UserPromptCollapsePolicy {
+    static let maxCharacters = 480
+    static let maxLines = 10
+    static let collapsedLineLimit = 8
+
+    static func shouldCollapse(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        if text.count > maxCharacters { return true }
+        var lines = 1
+        for ch in text where ch.isNewline {
+            lines += 1
+            if lines > maxLines { return true }
+        }
+        return false
+    }
+}
+
 extension MessageRowView {
     // MARK: - User Prompt (Editorial Section Heading or Soft Micro-Bubble)
 
@@ -44,24 +61,33 @@ extension MessageRowView {
                             }
 
                             if !message.content.isEmpty {
-                                Group {
-                                    if message.content.contains("```") {
-                                        MarkdownContentView(text: message.content, isStreaming: false)
-                                            .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
-                                    } else {
-                                        Text(message.content)
-                                            .font(DS.Typography.prose(
-                                                size: baseBodySize * preferences.fontScale * 1.03,
-                                                serif: preferences.literarySerifBody,
-                                                weight: .semibold
-                                            ))
-                                            .foregroundStyle(.primary)
-                                            .lineSpacing(4)
-                                            .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
+                                let collapsible = !message.content.contains("```")
+                                    && UserPromptCollapsePolicy.shouldCollapse(message.content)
+                                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                                    Group {
+                                        if message.content.contains("```") {
+                                            MarkdownContentView(text: message.content, isStreaming: false)
+                                                .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
+                                        } else {
+                                            Text(message.content)
+                                                .font(DS.Typography.prose(
+                                                    size: baseBodySize * preferences.fontScale * 1.03,
+                                                    serif: preferences.literarySerifBody,
+                                                    weight: .semibold
+                                                ))
+                                                .foregroundStyle(.primary)
+                                                .lineSpacing(4)
+                                                .lineLimit(collapsible && !isUserPromptExpanded ? UserPromptCollapsePolicy.collapsedLineLimit : nil)
+                                                .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contextMenu { userMessageContextMenu(meta: meta) }
+
+                                    if collapsible {
+                                        userPromptExpandButton(characterCount: message.content.count, theme: theme)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contextMenu { userMessageContextMenu(meta: meta) }
                             }
                         }
                     }
@@ -90,50 +116,59 @@ extension MessageRowView {
                         }
 
                         if !message.content.isEmpty {
-                            Group {
-                                if message.content.contains("```") {
-                                    MarkdownContentView(text: message.content, isStreaming: false)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            DS.Surface.subtle,
-                                            in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                                                .strokeBorder(theme.tintColor.opacity(meta.isExcludedFromContext ? 0.16 : 0.30), lineWidth: 1)
-                                        )
-                                        .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
-                                } else {
-                                    Text(message.content)
-                                        .font(.system(size: baseBodySize * preferences.fontScale))
-                                        .foregroundStyle(.primary)
-                                        .lineSpacing(3.5)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            theme.softFill.opacity(meta.isExcludedFromContext ? 0.55 : 1.0),
-                                            in: UnevenRoundedRectangle(
-                                                topLeadingRadius: DS.Radius.lg,
-                                                bottomLeadingRadius: DS.Radius.lg,
-                                                bottomTrailingRadius: DS.Radius.lg,
-                                                topTrailingRadius: 6,
-                                                style: .continuous
+                            let collapsible = !message.content.contains("```")
+                                && UserPromptCollapsePolicy.shouldCollapse(message.content)
+                            VStack(alignment: .trailing, spacing: DS.Spacing.xxs) {
+                                Group {
+                                    if message.content.contains("```") {
+                                        MarkdownContentView(text: message.content, isStreaming: false)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 10)
+                                            .background(
+                                                DS.Surface.subtle,
+                                                in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                                             )
-                                        )
-                                        .overlay(
-                                            UnevenRoundedRectangle(
-                                                topLeadingRadius: DS.Radius.lg,
-                                                bottomLeadingRadius: DS.Radius.lg,
-                                                bottomTrailingRadius: DS.Radius.lg,
-                                                topTrailingRadius: 6,
-                                                style: .continuous
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                                                    .strokeBorder(theme.tintColor.opacity(meta.isExcludedFromContext ? 0.16 : 0.30), lineWidth: 1)
                                             )
-                                            .strokeBorder(theme.tintColor.opacity(meta.isExcludedFromContext ? 0.18 : 0.34), lineWidth: 1)
-                                        )
+                                            .opacity(meta.isExcludedFromContext ? 0.65 : 1.0)
+                                    } else {
+                                        Text(message.content)
+                                            .font(.system(size: baseBodySize * preferences.fontScale))
+                                            .foregroundStyle(.primary)
+                                            .lineSpacing(3.5)
+                                            .lineLimit(collapsible && !isUserPromptExpanded ? UserPromptCollapsePolicy.collapsedLineLimit : nil)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 10)
+                                            .background(
+                                                theme.softFill.opacity(meta.isExcludedFromContext ? 0.55 : 1.0),
+                                                in: UnevenRoundedRectangle(
+                                                    topLeadingRadius: DS.Radius.lg,
+                                                    bottomLeadingRadius: DS.Radius.lg,
+                                                    bottomTrailingRadius: DS.Radius.lg,
+                                                    topTrailingRadius: 6,
+                                                    style: .continuous
+                                                )
+                                            )
+                                            .overlay(
+                                                UnevenRoundedRectangle(
+                                                    topLeadingRadius: DS.Radius.lg,
+                                                    bottomLeadingRadius: DS.Radius.lg,
+                                                    bottomTrailingRadius: DS.Radius.lg,
+                                                    topTrailingRadius: 6,
+                                                    style: .continuous
+                                                )
+                                                .strokeBorder(theme.tintColor.opacity(meta.isExcludedFromContext ? 0.18 : 0.34), lineWidth: 1)
+                                            )
+                                    }
+                                }
+                                .contextMenu { userMessageContextMenu(meta: meta) }
+
+                                if collapsible {
+                                    userPromptExpandButton(characterCount: message.content.count, theme: theme)
                                 }
                             }
-                            .contextMenu { userMessageContextMenu(meta: meta) }
                         }
 
                         if !meta.groupReactions.isEmpty {
@@ -152,6 +187,30 @@ extension MessageRowView {
                 }
             }
         }
+    }
+
+    private func userPromptExpandButton(characterCount: Int, theme: DS.AccentTheme) -> some View {
+        Button {
+            DS.Motion.withAccessibleAnimation(.snappy(duration: 0.2)) {
+                isUserPromptExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: DS.Spacing.xxs) {
+                Text(isUserPromptExpanded
+                     ? String(localized: "收起")
+                     : String(localized: "展开全文（\(characterCount) 字）"))
+                Image(systemName: isUserPromptExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(theme.readableText)
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier("prompt.toggleExpand")
     }
 
     func quotedExcerptBox(_ quote: String, theme: DS.AccentTheme) -> some View {

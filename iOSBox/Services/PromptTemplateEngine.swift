@@ -97,13 +97,32 @@ enum PromptTemplateEngine {
     }
 }
 
-struct SlashPromptCommand: Identifiable {
+struct SlashPromptCommand: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let command: String
     let title: String
     let subtitle: String
     let symbol: String
     let templatePrefix: String
+    var isCustom: Bool = false
+
+    static let maximumTriggerLength = 24
+
+    static func isCommandQuery(_ text: String) -> Bool {
+        text.hasPrefix("/") && text.prefix(maximumTriggerLength + 2).count <= maximumTriggerLength + 1
+            && !text.contains(where: \.isNewline)
+    }
+
+    static func normalizedCommand(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let bare = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+        let clean = bare.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.count <= maximumTriggerLength, !clean.contains(where: \.isWhitespace), !clean.contains("/") else {
+            return nil
+        }
+        return "/" + clean.lowercased()
+    }
 
     static var builtIns: [SlashPromptCommand] {
         [
@@ -219,5 +238,92 @@ struct SlashPromptCommand: Identifiable {
                 templatePrefix: String(localized: "请帮我制定一份清晰可落地的计划（含分天/分阶段时间线、预算估测、物品清单与避坑贴士）：\n\n")
             )
         ]
+    }
+}
+
+@MainActor
+@Observable
+final class CustomSlashCommandStore {
+    static let shared = CustomSlashCommandStore()
+    static let defaultsKey = "iosbox.pref.customSlashCommands"
+    static let maximumCount = 40
+
+    private(set) var commands: [SlashPromptCommand] = []
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        reload()
+    }
+
+    func reload() {
+        guard let data = defaults.data(forKey: Self.defaultsKey),
+              let decoded = try? JSONDecoder().decode([SlashPromptCommand].self, from: data) else {
+            commands = []
+            return
+        }
+        commands = decoded.map { item in
+            var copy = item
+            copy.isCustom = true
+            return copy
+        }
+    }
+
+    var allCommands: [SlashPromptCommand] {
+        let customSlugs = Set(commands.map { $0.command.lowercased() })
+        return commands + SlashPromptCommand.builtIns.filter { !customSlugs.contains($0.command.lowercased()) }
+    }
+
+    func hasConflict(_ normalized: String, excluding id: String?) -> Bool {
+        commands.contains { $0.id != id && $0.command.lowercased() == normalized }
+    }
+
+    @discardableResult
+    func upsert(
+        id: String? = nil,
+        command rawCommand: String,
+        title rawTitle: String,
+        subtitle rawSubtitle: String = "",
+        template rawTemplate: String
+    ) -> SlashPromptCommand? {
+        guard let normalized = SlashPromptCommand.normalizedCommand(rawCommand),
+              normalized != "/clear", !hasConflict(normalized, excluding: id) else { return nil }
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let template = rawTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !template.isEmpty else { return nil }
+        let subtitle = rawSubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetID = id ?? ("custom-" + UUID().uuidString)
+        let entry = SlashPromptCommand(
+            id: targetID,
+            command: normalized,
+            title: String(title.prefix(40)),
+            subtitle: String(subtitle.prefix(80)),
+            symbol: "sparkles",
+            templatePrefix: String(template.prefix(4_000)),
+            isCustom: true
+        )
+        if let id {
+            guard let existingIndex = commands.firstIndex(where: { $0.id == id }) else { return nil }
+            commands[existingIndex] = entry
+        } else {
+            guard commands.count < Self.maximumCount else { return nil }
+            commands.insert(entry, at: 0)
+        }
+        persist()
+        return entry
+    }
+
+    func delete(id: String) {
+        let before = commands.count
+        commands.removeAll { $0.id == id }
+        if commands.count != before {
+            persist()
+        }
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(commands) {
+            defaults.set(data, forKey: Self.defaultsKey)
+        }
     }
 }

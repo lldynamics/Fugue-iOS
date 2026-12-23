@@ -23,13 +23,14 @@ struct QuickKeySetupSheet: View {
     @State private var showAdvancedSettings = false
     @State private var showAllDiscoveredModels = false
 
-    @State private var isBusy = false
     @State private var statusBanner: (ok: Bool, message: String)?
     @State private var verified: VerifiedProviderConnection?
     @State private var updateAccountID: UUID?
     @State private var verificationTask: Task<Void, Never>?
     @State private var setDefault = AppPreferences.shared.defaultTargetID?.isEmpty ?? true
     @State private var choosingProvider = false
+
+    private var isBusy: Bool { verificationTask != nil }
 
     init(isFirstConnection: Bool = false,
          draft: ProviderSetupDraft = ProviderSetupDraft(),
@@ -43,8 +44,10 @@ struct QuickKeySetupSheet: View {
         NavigationStack {
             Form {
                 ProviderSetupPicker(draft: $draft)
+                    .disabled(isBusy)
                 if draft.serviceID == ProviderTemplate.openAIResponses.id, ChatGPTPlan.isEnabled {
                     ChatGPTConnectionSection(onConnected: finishConnection)
+                        .disabled(isBusy)
                 }
                 if draft.showsEndpointFirst {
                     Section {
@@ -54,8 +57,10 @@ struct QuickKeySetupSheet: View {
                     } footer: {
                         Text("先填写接口地址，再填入对应 API Key；更改地址域名时会自动清空密钥以防误发。")
                     }
+                    .disabled(isBusy)
                 }
                 ProviderSetupKeySection(draft: $draft)
+                    .disabled(isBusy)
                 if !matchingAccounts.isEmpty {
                     Section {
                         Picker("保存位置", selection: $updateAccountID) {
@@ -68,6 +73,7 @@ struct QuickKeySetupSheet: View {
                             TextField("账号名称", text: $draft.name)
                         }
                     }
+                    .disabled(isBusy)
                 }
                 verificationSection
 
@@ -116,10 +122,10 @@ struct QuickKeySetupSheet: View {
                         .accessibilityIdentifier("quickSetup.savedProviders")
                     }
                 }
+                .disabled(isBusy)
             }
             .accessibilityIdentifier("quickSetup.form")
             .scrollDismissesKeyboard(.interactively)
-            .disabled(isBusy)
             .onChange(of: draft) { invalidateVerifiedConnection() }
             .onChange(of: updateAccountID) { invalidateVerifiedConnection() }
             .onChange(of: matchingAccounts.map(\.id)) {
@@ -132,7 +138,10 @@ struct QuickKeySetupSheet: View {
                 parseNote = nil
                 if draft.showsEndpointFirst { showAdvancedSettings = true }
             }
-            .onDisappear { verificationTask?.cancel() }
+            .onDisappear {
+                verificationTask?.cancel()
+                verificationTask = nil
+            }
             .navigationTitle("连接模型")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -140,7 +149,7 @@ struct QuickKeySetupSheet: View {
                     Button(isFirstConnection ? String(localized: "取消") : String(localized: "关闭")) { dismiss() }
                 }
                 if showsImportInToolbar {
-                    ToolbarItem(placement: .confirmationAction) { recognizeImportButton }
+                    ToolbarItem(placement: .confirmationAction) { recognizeImportButton.disabled(isBusy) }
                 }
             }
             .navigationDestination(isPresented: $choosingProvider) {
@@ -205,6 +214,7 @@ struct QuickKeySetupSheet: View {
     private var verificationSection: some View {
         Section {
             Toggle("设为新对话的默认模型", isOn: $setDefault)
+                .disabled(isBusy)
             if let statusBanner {
                 Label {
                     Text(statusBanner.message).font(.footnote).textSelection(.enabled)
@@ -231,16 +241,32 @@ struct QuickKeySetupSheet: View {
                 .buttonStyle(.borderedProminent)
 
                 companionModelPicker(for: currentVerified)
+            } else if isBusy {
+                HStack(spacing: DS.Spacing.sm) {
+                    ProgressView()
+                    Text("正在拉取并测通…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("取消验证", role: .cancel) {
+                        cancelVerification()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("quickSetup.cancelVerify")
+                }
+                .frame(minHeight: DS.TouchTarget.minimum)
             } else {
                 Button {
                     verificationTask?.cancel()
-                    verificationTask = Task { await verify() }
-                } label: {
-                    HStack {
-                        if isBusy { ProgressView() }
-                        Text(isBusy ? "正在拉取并测通…" : "验证连接")
+                    verificationTask = Task {
+                        await verify()
+                        // A cancelled request may finish after the user has started another.
+                        if !Task.isCancelled { verificationTask = nil }
                     }
-                    .frame(maxWidth: .infinity)
+                } label: {
+                    Text("验证连接")
+                        .frame(maxWidth: .infinity)
                 }
                 .accessibilityIdentifier("quickSetup.verify")
                 .buttonStyle(.borderedProminent)
@@ -249,6 +275,12 @@ struct QuickKeySetupSheet: View {
         } footer: {
             Text("验证会发送一条测试消息，可能产生少量 API 费用。")
         }
+    }
+
+    private func cancelVerification() {
+        verificationTask?.cancel()
+        verificationTask = nil
+        statusBanner = (false, String(localized: "已取消验证，已填写的配置已保留。"))
     }
 
     @ViewBuilder
@@ -451,9 +483,7 @@ struct QuickKeySetupSheet: View {
             return
         }
 
-        isBusy = true
         statusBanner = nil
-        defer { isBusy = false }
 
         do {
             // Verify the new primary on its own, but also check backups this account will retain.

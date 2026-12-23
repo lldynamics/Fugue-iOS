@@ -321,7 +321,8 @@ extension ChatDetailView {
                 cloudSynthesizer = nil
             }
             appEnvironment.speech.toggleSpeaking(
-                messageID: messageID, text: messageContent, personaID: personaID, cloudSynthesizer: cloudSynthesizer
+                messageID: messageID, text: messageContent, personaID: personaID,
+                conversationID: conversation.id, cloudSynthesizer: cloudSynthesizer
             )
         }
     }

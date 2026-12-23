@@ -53,6 +53,16 @@ struct NewChatDefaultsView: View {
             } footer: {
                 Text("用于自动生成标题、长对话滚动摘要与好友记忆提取。开启本机 Apple 智能后优先零费用离线处理，不可用时自动回退所选轻量辅助模型。")
             }
+            Section {
+                NavigationLink {
+                    CustomSlashCommandsView()
+                } label: {
+                    Label("自定义斜杠指令", systemImage: "command")
+                }
+                .accessibilityIdentifier("newChat.customSlashCommands")
+            } footer: {
+                Text("保存常用提问模板，在输入栏键入 / 快速调用。")
+            }
         }
         .scrollContentBackground(.hidden)
         .background(DS.Surface.grouped)

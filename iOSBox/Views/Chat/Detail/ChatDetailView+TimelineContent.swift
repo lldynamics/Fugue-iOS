@@ -20,6 +20,11 @@ extension ChatDetailView {
 
     var timelineFooter: some View {
         VStack(spacing: 0) {
+            ChatSpeechMiniPlayer(conversationID: conversation.id) { messageID in
+                timelineReadingPosition.messageID = messageID
+                isPinnedToBottom = false
+                pendingScrollMessageID = messageID
+            }
             if let clearedHistory { undoClearBar(clearedHistory) }
             if let pending = session.pendingApproval { webpageApprovalBar(pending) }
             if conversation.isGroupMode {

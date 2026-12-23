@@ -13,6 +13,7 @@ struct BookReaderHeaderBar: View {
     let widthClass: UserInterfaceSizeClass?
     let typeSize: DynamicTypeSize
     @Binding var showOriginalPDFMode: Bool
+    @Binding var showBookSearch: Bool
     @Binding var showTypographyPopover: Bool
     @Binding var showChaptersPopover: Bool
     @Binding var showNotes: Bool
@@ -78,6 +79,7 @@ struct BookReaderHeaderBar: View {
             if let readingLayoutControl { readingLayoutControl }
             if readingLayoutControl != nil && navigation?.readingFocus.wrappedValue == true {
                 Menu {
+                    Button { showBookSearch = true } label: { Label("本书内查找", systemImage: "magnifyingglass") }
                     Button { showTypographyPopover = true } label: { Label("排版设置", systemImage: "paragraphsign") }
                     Button { showNotes = true } label: { Label("阅读笔记", systemImage: "note.text") }
                     if let onPopOutToWindow, UIApplication.shared.supportsMultipleScenes {
@@ -116,6 +118,17 @@ struct BookReaderHeaderBar: View {
     }
 
     @ViewBuilder private var standardReaderTools: some View {
+        Button {
+            showBookSearch = true
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .frame(minWidth: DS.TouchTarget.minimum, minHeight: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("本书内查找")
+        .accessibilityIdentifier("reading.search")
         if let onPopOutToWindow, widthClass == .regular, UIApplication.shared.supportsMultipleScenes {
             Button(action: onPopOutToWindow) {
                 Image(systemName: "uiwindow.split.2x1")
@@ -454,5 +467,261 @@ struct ReadingCitationButton: View {
         .buttonStyle(.plain)
         .accessibilityHint("查看出处")
         .accessibilityIdentifier("reading.citation.\(citation.number)")
+    }
+}
+
+struct BookReaderSearchSheet: View {
+    let volumeID: UUID
+    let bookTitle: String
+    let chapters: [BookChapterMeta]
+    let throughChapter: Int?
+    let onSelectMatch: (BookInTextSearch.Match) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var result = BookInTextSearch.SearchResult.empty
+    @State private var isSearching = false
+    @FocusState private var queryFocused: Bool
+
+    private var theme: DS.AccentTheme { AppPreferences.shared.accentTheme }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: DS.Spacing.xs) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.footnote)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .accessibilityHidden(true)
+                    TextField("搜索本书正文", text: $query,
+                              prompt: Text("搜索本书正文").foregroundColor(DS.Surface.inputHint))
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .focused($queryFocused)
+                        .accessibilityIdentifier("reading.search.field")
+                    if isSearching {
+                        ProgressView().controlSize(.small)
+                    } else if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(DS.Surface.inkSecondary)
+                                .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清除搜索")
+                    }
+                }
+                .padding(.horizontal, DS.Spacing.md)
+                .frame(minHeight: DS.TouchTarget.minimum)
+                .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                .padding(.horizontal, DS.Spacing.lg)
+                .padding(.vertical, DS.Spacing.sm)
+
+                if let throughChapter {
+                    Text("当前搜索范围受阅读进度限制，仅检索前 \(throughChapter + 1) 节。")
+                        .font(.caption)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, DS.Spacing.lg)
+                        .padding(.bottom, DS.Spacing.xs)
+                }
+
+                Divider()
+
+                if trimmedQuery.isEmpty {
+                    ContentUnavailableView {
+                        Label("本书内查找", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("输入关键词在当前书籍正文中查找，点按结果直接定位原文。")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !isSearching && result.matches.isEmpty {
+                    ContentUnavailableView {
+                        Label("没有匹配的正文内容", systemImage: "doc.text.magnifyingglass")
+                    } description: {
+                        Text("请尝试更换其他关键词。")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        if !result.matches.isEmpty {
+                            Section {
+                                ForEach(result.matches) { match in
+                                    Button {
+                                        AppPreferences.shared.triggerSelectionHaptic()
+                                        onSelectMatch(match)
+                                        dismiss()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: DS.Spacing.xxs) {
+                                            Text(verbatim: "\(match.chapterIndex + 1). \(match.chapterTitle)")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(DS.Surface.inkSecondary)
+                                                .lineLimit(1)
+                                            highlightedSnippet(for: match)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(3)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .listRowBackground(DS.Surface.card)
+                                    .accessibilityIdentifier("reading.search.match.\(match.id)")
+                                }
+                            } header: {
+                                Text(result.truncated
+                                     ? String(localized: "已显示前 \(result.matches.count) 处匹配")
+                                     : String(localized: "找到 \(result.matches.count) 处匹配"))
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                            }
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                    .background(DS.Surface.grouped)
+                }
+            }
+            .background(DS.Surface.canvas)
+            .navigationTitle("本书内查找")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear { queryFocused = true }
+            .task(id: trimmedQuery) {
+                let activeQuery = trimmedQuery
+                guard !activeQuery.isEmpty else {
+                    result = .empty
+                    isSearching = false
+                    return
+                }
+                result = .empty
+                isSearching = true
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                guard !Task.isCancelled else { return }
+                let chaptersSnapshot = chapters
+                let targetVolumeID = volumeID
+                let title = bookTitle
+                let limit = throughChapter
+                let worker = Task.detached(priority: .userInitiated) {
+                    try BookInTextSearch.search(
+                        query: activeQuery,
+                        volumeID: targetVolumeID,
+                        bookTitle: title,
+                        manifest: chaptersSnapshot,
+                        throughChapter: limit
+                    )
+                }
+                do {
+                    let found = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                    guard !Task.isCancelled else { return }
+                    result = found
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if !Task.isCancelled { result = .empty }
+                }
+                if !Task.isCancelled { isSearching = false }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func highlightedSnippet(for match: BookInTextSearch.Match) -> Text {
+        var attributed = AttributedString()
+        if !match.before.isEmpty {
+            attributed += AttributedString(match.before)
+        }
+        var hit = AttributedString(match.matched)
+        hit.foregroundColor = theme.readableText
+        hit.inlinePresentationIntent = .stronglyEmphasized
+        attributed += hit
+        if !match.after.isEmpty {
+            attributed += AttributedString(match.after)
+        }
+        return Text(attributed)
+    }
+}
+
+struct ReadingParagraphNotesBundle: Identifiable {
+    let id = UUID()
+    let notes: [ReadingAnnotation.Snapshot]
+}
+
+struct ReadingParagraphNotesSheet: View {
+    let bundle: ReadingParagraphNotesBundle
+    let onEdit: (ReadingAnnotation.Snapshot) -> Void
+    let onQuote: (ReadingCitation) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(bundle.notes) { entry in
+                    Section {
+                        VStack(alignment: .leading, spacing: DS.Spacing.sm) {
+                            Text(verbatim: entry.excerpt)
+                                .font(.callout)
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                            if !entry.note.isEmpty {
+                                Text(verbatim: entry.note)
+                                    .font(.subheadline)
+                                    .foregroundStyle(DS.Surface.inkSecondary)
+                                    .padding(DS.Spacing.sm)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                                    .textSelection(.enabled)
+                            }
+                            HStack(spacing: DS.Spacing.md) {
+                                Button {
+                                    onEdit(entry)
+                                } label: {
+                                    Label("编辑批注", systemImage: "pencil")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(minHeight: DS.TouchTarget.minimum)
+                                }
+                                Spacer()
+                                Button {
+                                    onQuote(entry.citation)
+                                } label: {
+                                    Label("引用追问", systemImage: "quote.opening")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(minHeight: DS.TouchTarget.minimum)
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    } header: {
+                        Text(verbatim: entry.chapterTitle)
+                    }
+                    .listRowBackground(DS.Surface.card)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(DS.Surface.grouped)
+            .navigationTitle("段落批注")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

@@ -303,6 +303,32 @@ struct ConversationVoiceView<Timeline: View>: View {
                                 .foregroundStyle(DS.Surface.inkSecondary)
                         }
                     }
+                    if let provider = selectedAccount {
+                        let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
+                        let memCount = review?.personalMemoryCount ?? 0
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: DS.Spacing.xs) {
+                                DSBadge(
+                                    text: chosenModel.isEmpty ? provider.name : "\(provider.name) · \(chosenModel)",
+                                    icon: "waveform",
+                                    style: .accent(theme)
+                                )
+                                DSBadge(
+                                    text: preferTapToTalk ? String(localized: "点按发言") : String(localized: "自动插话"),
+                                    icon: preferTapToTalk ? "hand.tap" : "mic",
+                                    style: .neutral
+                                )
+                                if memCount > 0 {
+                                    DSBadge(
+                                        text: String(localized: "记忆 \(memCount) 条"),
+                                        icon: "brain.head.profile",
+                                        style: .neutral
+                                    )
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("chatLive.quickSummary")
+                    }
                 }
                 .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.md)
 
@@ -408,20 +434,6 @@ struct ConversationVoiceView<Timeline: View>: View {
                             }
                             .tint(theme.solidFill)
                         }
-
-                        if let provider = selectedAccount {
-                            let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
-                            primaryActionButton("开始实时通话", systemImage: "waveform.and.mic", minHeight: 48) {
-                                start(provider, modelID: chosenModel)
-                            }
-                            .hoverEffect(.highlight)
-                            .disabled(chosenModel.isEmpty)
-                            .accessibilityIdentifier("chatLive.start")
-
-                            Text("仅在前台传送麦克风声音与当前分支近期文字至 \(provider.name)（切后台自动落盘暂停；仅在你主动点击「发画面」时上传单帧图片）。")
-                                .font(.caption2)
-                                .foregroundStyle(DS.Surface.inkSecondary)
-                        }
                     }
                     .dsCard(cornerRadius: DS.Radius.lg, fill: DS.Surface.card, padding: DS.Spacing.lg)
                 }
@@ -429,6 +441,31 @@ struct ConversationVoiceView<Timeline: View>: View {
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
             .padding(DS.Spacing.lg)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let provider = selectedAccount {
+                let chosenModel = RealtimeModelDiscoveryPicker.resolvedModelID(for: provider)
+                VStack(alignment: .leading, spacing: DS.Spacing.xs) {
+                    primaryActionButton("开始实时通话", systemImage: "waveform.and.mic", minHeight: 48) {
+                        start(provider, modelID: chosenModel)
+                    }
+                    .hoverEffect(.highlight)
+                    .disabled(chosenModel.isEmpty)
+                    .accessibilityIdentifier("chatLive.start")
+
+                    Text("仅在前台传送麦克风声音与当前分支近期文字至 \(provider.name)（切后台自动落盘暂停；仅在你主动点击「发画面」时上传单帧图片）。")
+                        .font(.caption2)
+                        .foregroundStyle(DS.Surface.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, DS.Spacing.lg)
+                .padding(.top, DS.Spacing.sm)
+                .padding(.bottom, DS.Spacing.sm)
+                .background(DS.Surface.card.ignoresSafeArea(edges: .bottom))
+                .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
+            }
         }
     }
 

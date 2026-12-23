@@ -4,6 +4,35 @@ import UIKit
 import FugueCore
 import FuguePersistence
 
+/// A deferred send is valid only for the conversation and draft the user submitted.
+struct PendingComposerSend: Equatable {
+    private let conversationID: UUID
+    private let content: ChatDraft
+    private let options: ComposerRequestOptions
+
+    @MainActor
+    init(conversationID: UUID, draft: ChatDraftState) {
+        self.conversationID = conversationID
+        content = ChatDraft(text: draft.text, attachments: draft.attachments, quotedText: draft.quotedText,
+                            quoteOrigin: draft.quoteOrigin, quotedMaterials: draft.quotedMaterials,
+                            pickedMentions: draft.pickedMentions, quotePreviewRange: draft.quotePreviewRange)
+        options = draft.requestOptions
+    }
+}
+
+enum QueuedFollowUpGuard {
+    static func shouldAutoSend(
+        wasQueued: Bool,
+        wasManuallyStopped: Bool,
+        latestReplyHasError: Bool,
+        canSend: Bool,
+        isAppActive: Bool,
+        isLocked: Bool
+    ) -> Bool {
+        wasQueued && !wasManuallyStopped && !latestReplyHasError && canSend && isAppActive && !isLocked
+    }
+}
+
 struct ChatDetailView: View {
     @Bindable var conversation: Conversation
     let expandedReadingWidth: CGFloat?
@@ -77,6 +106,9 @@ struct ChatDetailView: View {
     @State var modelDirectory = ChatModelDirectory()
     @State var showRenameAlert = false
     @State var showLinkFriendAlert = false
+    @State var queuedFollowUp: PendingComposerSend?
+    @State var quickToastText: String?
+    @State var quickToastToken = UUID()
     @State var friendNameDraft = ""
     @State var renameDraft = ""
     @State var sendBlockedReason: SendOutcome?
@@ -322,58 +354,121 @@ struct ChatDetailView: View {
         if usesDockedInspector { togglePadInspector(tab: tab) } else { presentSheet(fallback) }
     }
 
-    var body: some View {
-        chatWithDraftControls
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if let pending = session.unsavedTurn {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label {
-                        Text("本轮回复还没保存到本机", tableName: "TurnSaveStatus")
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle")
-                    }
-                    .bold()
-                    if pending.retryFailed {
-                        Text("仍未保存。请检查可用空间，或先复制回复再退出。", tableName: "TurnSaveStatus")
-                    } else {
-                        Text("退出应用可能会丢失回复。重试只保存，不会重新生成。", tableName: "TurnSaveStatus")
-                    }
-                    HStack {
-                        Button("重试保存") { session.retrySavingTurn() }
-                        if !pending.answerText.isEmpty {
-                            Button { UIPasteboard.general.string = pending.answerText } label: {
-                                Text("复制回复", tableName: "TurnSaveStatus")
-                            }
-                        }
-                    }
-                    .buttonStyle(.bordered)
+    private func copyLatestAssistantReply() {
+        guard let latest = activeMessages.last(where: {
+            $0.role == .assistant && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return }
+        UIPasteboard.general.string = latest.content
+        preferences.triggerLightHaptic()
+        let token = UUID()
+        quickToastToken = token
+        quickToastText = String(localized: "已复制最新回复")
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            await MainActor.run {
+                if quickToastToken == token {
+                    quickToastText = nil
                 }
-                .font(.footnote)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.bar)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fugueToggleInspector)) { _ in
-            guard isActiveCommandScene else { return }
-            togglePadInspector()
+    }
+
+    private func regenerateLatestAssistantReply() {
+        guard let latest = activeMessages.last(where: {
+            $0.role == .assistant && $0.comparisonGroupID == nil && !$0.isStreaming
+        }) else { return }
+        retry(latest)
+    }
+
+    private var chatWithCommandHandlers: some View {
+        chatWithDraftControls
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let pending = session.unsavedTurn {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label {
+                            Text("本轮回复还没保存到本机", tableName: "TurnSaveStatus")
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle")
+                        }
+                        .bold()
+                        if pending.retryFailed {
+                            Text("仍未保存。请检查可用空间，或先复制回复再退出。", tableName: "TurnSaveStatus")
+                        } else {
+                            Text("退出应用可能会丢失回复。重试只保存，不会重新生成。", tableName: "TurnSaveStatus")
+                        }
+                        HStack {
+                            Button("重试保存") { session.retrySavingTurn() }
+                            if !pending.answerText.isEmpty {
+                                Button { UIPasteboard.general.string = pending.answerText } label: {
+                                    Text("复制回复", tableName: "TurnSaveStatus")
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.footnote)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.bar)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueToggleInspector)) { _ in
+                guard isActiveCommandScene else { return }
+                togglePadInspector()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueFocusComposer)) { _ in
+                guard isActiveCommandScene else { return }
+                focusReadingComposer()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueFindInConversation)) { _ in
+                guard isActiveCommandScene else { return }
+                presentInspectorOrSheet(tab: .outline, fallback: .search)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueOpenChatSettings)) { _ in
+                guard isActiveCommandScene else { return }
+                presentInspectorOrSheet(tab: .settings, fallback: .settings)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueOpenModelPicker)) { _ in
+                guard isActiveCommandScene, !conversation.isGroupMode, !session.isGenerating else { return }
+                beginModelSetup()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueCopyLastReply)) { _ in
+                guard isActiveCommandScene else { return }
+                copyLatestAssistantReply()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueRegenerateLastReply)) { _ in
+                guard isActiveCommandScene, !conversation.isGroupMode, !session.isGenerating else { return }
+                regenerateLatestAssistantReply()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fugueStopGeneration)) { _ in
+                guard isActiveCommandScene, session.isGenerating else { return }
+                queuedFollowUp = nil
+                chat.stop(for: conversation.id)
+            }
+            .overlay(alignment: .top) { quickToastOverlay }
+            .dsAnimation(.snappy(duration: 0.2), value: quickToastText)
+    }
+
+    @ViewBuilder
+    private var quickToastOverlay: some View {
+        if let quickToastText {
+            Text(verbatim: quickToastText)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, DS.Spacing.md)
+                .padding(.vertical, DS.Spacing.xs)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Surface.hairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                .padding(.top, DS.Spacing.sm)
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .accessibilityIdentifier("chat.quickToast")
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fugueFocusComposer)) { _ in
-            guard isActiveCommandScene else { return }
-            focusReadingComposer()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .fugueFindInConversation)) { _ in
-            guard isActiveCommandScene else { return }
-            presentInspectorOrSheet(tab: .outline, fallback: .search)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .fugueOpenChatSettings)) { _ in
-            guard isActiveCommandScene else { return }
-            presentInspectorOrSheet(tab: .settings, fallback: .settings)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .fugueStopGeneration)) { _ in
-            guard isActiveCommandScene, session.isGenerating else { return }
-            chat.stop(for: conversation.id)
-        }
+    }
+
+    var body: some View {
+        chatWithCommandHandlers
         .onChange(of: conversation.readingVolumeID) { _, _ in
             readingRequest = nil
             citationVolumeID = nil

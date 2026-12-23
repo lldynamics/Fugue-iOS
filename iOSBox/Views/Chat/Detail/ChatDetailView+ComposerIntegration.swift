@@ -95,9 +95,21 @@ extension ChatDetailView {
                     presentHistoryError(String(localized: "更改未保存，请重试。"))
                 }
             },
+            isQueuedForNextTurn: queuedFollowUp != nil,
+            onQueueFollowUp: {
+                guard draft.canSend, case .running = session.phase else { return }
+                queuedFollowUp = PendingComposerSend(conversationID: conversation.id, draft: draft)
+                preferences.triggerSelectionHaptic()
+            },
+            onCancelQueuedFollowUp: {
+                queuedFollowUp = nil
+            },
             onSend: { handleSend() },
             onReview: { handleSend(forceReview: true) },
-            onStop: { chat.stop(for: conversation.id) }
+            onStop: {
+                queuedFollowUp = nil
+                chat.stop(for: conversation.id)
+            }
         )
         .task(id: workspaceNavigation?.draftToFocus) {
             guard workspaceNavigation?.draftToFocus == conversation.id else { return }
@@ -448,6 +460,7 @@ extension ChatDetailView {
         }
         .onChange(of: conversation.id) { oldID, newID in
             guard oldID != newID else { return }
+            queuedFollowUp = nil
             chat.sessions.existingSession(for: oldID)?.invalidateTimelineSnapshot()
             appEnvironment.speech.stopDictationIfActive()
             activeDockedArtifact = nil
@@ -459,6 +472,7 @@ extension ChatDetailView {
         .onChange(of: draftProviderFingerprint) { prepareDraftModels(chooseInitial: false) }
         .onReceive(NotificationCenter.default.publisher(for: .iosBoxCredentialsChanged)) { _ in prepareDraftModels(chooseInitial: false) }
         .onDisappear {
+            queuedFollowUp = nil
             chat.sessions.existingSession(for: conversation.id)?.invalidateTimelineSnapshot()
             modelDirectory.cancelInFlight()
             if sheetHandoff.active == nil && sheetHandoff.isPresentingOrDismissing {
@@ -479,7 +493,12 @@ extension ChatDetailView {
             Button("好", role: .cancel) { infoAlert = nil }
         } message: { Text(verbatim: infoAlert?.message ?? "") }
         .aiConsentSheet(consent)
-        .onChange(of: scenePhase) { _, phase in if phase != .active { saveDraft() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                queuedFollowUp = nil
+                saveDraft()
+            }
+        }
         .onChange(of: inputFocused) { _, focused in if focused && !usesPhoneWorkspace { activateLandingDraft() } }
         .onChange(of: sheetHandoff.active) { _, sheet in if sheet != nil { activateLandingDraft() } }
         .background(

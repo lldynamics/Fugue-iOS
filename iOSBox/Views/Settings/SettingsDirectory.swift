@@ -100,8 +100,8 @@ struct SettingsDirectory {
 
     private var chatAndDisplayCatalog: [Item] {
         [
-            Item(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 new chat default", symbol: "bubble.left.and.text.bubble.right"),
-            Item(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 模块 appearance theme font", symbol: "eyeglasses"),
+            Item(destination: .newChatDefaults, title: String(localized: "新对话默认设置"), keywords: "默认 模型 斜杠 指令 模板 new chat default slash prompt", symbol: "bubble.left.and.text.bubble.right"),
+            Item(destination: .appearance, title: String(localized: "阅读与交互偏好"), keywords: "外观 主题 字体 衬线 极简 模块 预设 场景 确认 appearance theme font preset review", symbol: "eyeglasses"),
             Item(destination: .voice, title: String(localized: "语音转写与自然朗读"), keywords: "语音 朗读 听写 TTS voice speech", symbol: "waveform")
         ]
     }

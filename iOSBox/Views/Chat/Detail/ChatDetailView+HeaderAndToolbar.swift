@@ -167,10 +167,28 @@ extension ChatDetailView {
                 legacyChatTrailingToolbar(hasFriendMemory: hasFriendMemory)
             }
         }
-        .onChange(of: session.isGenerating) { wasGenerating, isNowGenerating in
-            if wasGenerating && !isNowGenerating {
-                preferences.triggerLightHaptic()
+        .onChange(of: queuedDraftMatches) { _, matches in
+            if !matches { queuedFollowUp = nil }
+        }
+        .onChange(of: session.phase) { previous, phase in
+            guard previous.isActive, phase == .idle else {
+                queuedFollowUp = nil
+                return
             }
+            preferences.triggerLightHaptic()
+            guard queuedFollowUp != nil else { return }
+            let reply = activeMessages.last(where: { $0.role == .assistant })
+            let wasStopped = if case .stopping = previous { true } else { false }
+            let shouldSend = QueuedFollowUpGuard.shouldAutoSend(
+                wasQueued: queuedDraftMatches,
+                wasManuallyStopped: wasStopped,
+                latestReplyHasError: reply == nil || reply?.errorMessage?.isEmpty == false || session.unsavedTurn != nil,
+                canSend: draft.canSend,
+                isAppActive: scenePhase == .active,
+                isLocked: appEnvironment.lockController.effectiveIsLocked()
+            )
+            queuedFollowUp = nil
+            if shouldSend { handleSend() }
         }
         .onChange(of: workspaceNavigation?.focusComposerForChatID, initial: true) { _, targetID in
             guard targetID == conversation.id else { return }
@@ -178,6 +196,12 @@ extension ChatDetailView {
             focusReadingComposer()
         }
     }
+
+    private var queuedDraftMatches: Bool {
+        guard let queuedFollowUp else { return false }
+        return queuedFollowUp == PendingComposerSend(conversationID: conversation.id, draft: draft)
+    }
+
     /// On compact phones the title needs the room; live calls stay reachable from the
     /// "more" menu and the composer's microphone menu.
     var showsLiveCallInToolbar: Bool {

@@ -65,6 +65,41 @@ extension MessageRowView {
 
         return VStack(alignment: .leading, spacing: speaker != nil ? DS.Spacing.sm : 10) {
             assistantHeader(meta: meta, speaker: speaker)
+                .contextMenu {
+                    if !message.isStreaming {
+                        if let onRegenerate = actions.onRegenerate {
+                            Button(action: onRegenerate) {
+                                Label(
+                                    String(localized: "使用原模型重答 (\(message.modelDisplayName))"),
+                                    systemImage: "arrow.clockwise"
+                                )
+                            }
+                        }
+                        if let onRegenerateWithCurrentModel = actions.onRegenerateWithCurrentModel {
+                            Button(action: onRegenerateWithCurrentModel) {
+                                Label("使用当前所选模型重答", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                        }
+                        if !message.content.isEmpty {
+                            Button {
+                                UIPasteboard.general.string = message.content
+                                triggerCopiedToast(String(localized: "已复制 Markdown"))
+                            } label: {
+                                Label("复制 Markdown 原文", systemImage: "doc.plaintext")
+                            }
+                        }
+                        Button {
+                            showReplyDetails = true
+                        } label: {
+                            Label("回复详情", systemImage: "info.circle")
+                        }
+                        if let onForkConversation = actions.onForkConversation {
+                            Button(action: onForkConversation) {
+                                Label("从此处分叉新对话", systemImage: "arrow.triangle.branch")
+                            }
+                        }
+                    }
+                }
                 .onDrag {
                     guard !currentContent.isEmpty else { return NSItemProvider() }
                     let speakerLabel = speaker?.label ?? (message.modelDisplayName.isEmpty ? nil : message.modelDisplayName)

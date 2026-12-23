@@ -91,15 +91,20 @@ struct BookOriginalView: View {
     @AppStorage("iosbox.reader.fontDelta") private var readerFontDelta: Double = 0
     @AppStorage("iosbox.reader.lineSpacing") private var readerLineSpacing: Double = 8
     @AppStorage("iosbox.reader.narrowColumn") private var readerNarrowColumn = true
+    @AppStorage("iosbox.reader.dismissedGestureHint") private var dismissedGestureHint = false
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var paragraphDragSource = ReadingParagraphDragSource()
     @State private var showNotes = false
+    @State private var showBookSearch = false
     @State private var showTypographyPopover = false
     @State private var showChaptersPopover = false
     @State private var chapterSearchQuery = ""
     @State private var noteDraft: ReadingNoteDraft?
+    @State private var inspectedNotes: ReadingParagraphNotesBundle?
+    @State private var pendingNoteEdit: ReadingNoteDraft?
+    @State private var pendingNoteQuote: ReadingCitation?
     @State private var selectionDraft: ReadingNoteDraft?
     @State private var readingFocus: DeepReadingFocus?
     @State private var practiceMaterial: LearningMaterial?
@@ -160,6 +165,7 @@ struct BookOriginalView: View {
                     widthClass: widthClass,
                     typeSize: typeSize,
                     showOriginalPDFMode: $showOriginalPDFMode,
+                    showBookSearch: $showBookSearch,
                     showTypographyPopover: $showTypographyPopover,
                     showChaptersPopover: $showChaptersPopover,
                     showNotes: $showNotes,
@@ -207,6 +213,9 @@ struct BookOriginalView: View {
                         LazyVStack(alignment: .leading, spacing: 16) {
                             chapterHeading(at: page.chapterIndex, compact: metrics.usesCompactChapterTitle)
                                 .id("reading.chapterStart")
+                            if !dismissedGestureHint && annotations.isEmpty && request?.citation == nil {
+                                readingGestureHintBar
+                            }
                             if request?.citation != nil, !page.located {
                                 Text("无法在当前阅读范围内定位这段引文。").font(.footnote).foregroundStyle(.secondary)
                                 if let savedExcerpt { Text(verbatim: savedExcerpt).font(.callout).textSelection(.enabled) }
@@ -218,8 +227,12 @@ struct BookOriginalView: View {
                                 BookReaderOCRProgressCard(job: job)
                             }
                             ForEach(page.paragraphs) { paragraph in
+                                let matchedNotes = Self.matchingNotes(for: paragraph, in: chapterNotes)
                                 VStack(alignment: .leading, spacing: 4) {
                                     paragraphText(paragraph, chapter: page.chapterIndex, chapterNotes: chapterNotes)
+                                    if !matchedNotes.isEmpty {
+                                        paragraphNotesChip(matchedNotes, paragraphID: paragraph.id)
+                                    }
                                     if paragraph.id == followUpParagraph, let citation = request?.citation {
                                         Button { quote(citation) } label: {
                                             Label("引用并追问", systemImage: "text.quote")
@@ -289,6 +302,8 @@ struct BookOriginalView: View {
                         .keyboardShortcut("[", modifiers: .command)
                     Button("下一章") { stepChapter(1) }
                         .keyboardShortcut("]", modifiers: .command)
+                    Button("本书内查找") { showBookSearch = true }
+                        .keyboardShortcut("f", modifiers: [.command, .option])
                 }
                 .opacity(0.001)
                 .frame(width: 0, height: 0)
@@ -312,6 +327,40 @@ struct BookOriginalView: View {
                     showNotes = false
                 }
             }
+        }
+        .sheet(isPresented: $showBookSearch) {
+            if let book = books.first {
+                BookReaderSearchSheet(
+                    volumeID: book.id,
+                    bookTitle: book.title,
+                    chapters: chapters.isEmpty ? book.chapterManifest : chapters,
+                    throughChapter: throughChapter
+                ) { match in
+                    showOriginalPDFMode = false
+                    request = ReadingRequest(chapter: match.chapterIndex, citation: match.citation)
+                }
+            }
+        }
+        .sheet(item: $inspectedNotes, onDismiss: {
+            if let draft = pendingNoteEdit {
+                pendingNoteEdit = nil
+                noteDraft = draft
+            } else if let citation = pendingNoteQuote {
+                pendingNoteQuote = nil
+                quote(citation)
+            }
+        }) { bundle in
+            ReadingParagraphNotesSheet(
+                bundle: bundle,
+                onEdit: { snapshot in
+                    pendingNoteEdit = ReadingNoteDraft(citation: snapshot.citation, original: snapshot)
+                    inspectedNotes = nil
+                },
+                onQuote: { citation in
+                    pendingNoteQuote = citation
+                    inspectedNotes = nil
+                }
+            )
         }
         .onChange(of: place.paragraph) { _, _ in recordPosition() }
         .onChange(of: place.chapter) { _, _ in recordPosition() }
@@ -515,6 +564,91 @@ struct BookOriginalView: View {
             self.error = error.localizedDescription
             page = nil
         }
+    }
+
+    private var readingGestureHintBar: some View {
+        HStack(spacing: DS.Spacing.sm) {
+            Image(systemName: "hand.tap")
+                .font(.caption)
+                .foregroundStyle(DS.Surface.inkSecondary)
+                .accessibilityHidden(true)
+            Text("长按任意段落可引用提问、摘录批注或深度阅读")
+                .font(.caption)
+                .foregroundStyle(DS.Surface.inkSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                dismissedGestureHint = true
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .frame(minWidth: DS.TouchTarget.minimum, minHeight: DS.TouchTarget.minimum)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.leading, DS.Spacing.md)
+        .padding(.trailing, DS.Spacing.xxs)
+        .background(DS.Surface.subtle, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+        .accessibilityIdentifier("reading.gestureHint")
+    }
+
+    static func matchingNotes(
+        for paragraph: BookReadingPage.Paragraph,
+        in chapterNotes: [ReadingAnnotation]
+    ) -> [ReadingAnnotation.Snapshot] {
+        let start = paragraph.utf16Offset
+        let end = start + paragraph.text.utf16.count
+        return chapterNotes.compactMap { note in
+            guard !note.excerpt.isEmpty else { return nil }
+            let offsetMatch = note.utf16Offset >= start && note.utf16Offset < end
+            guard offsetMatch || paragraph.text.contains(note.excerpt) else { return nil }
+            return note.snapshot
+        }
+    }
+
+    private func paragraphNotesChip(
+        _ notes: [ReadingAnnotation.Snapshot],
+        paragraphID: Int
+    ) -> some View {
+        let primaryNoteText = notes.first(where: { !$0.note.isEmpty })?.note
+        let labelText: String = {
+            if let primaryNoteText {
+                if notes.count > 1 {
+                    return "\(primaryNoteText) · \(String(localized: "\(notes.count) 条批注"))"
+                }
+                return primaryNoteText
+            }
+            return notes.count > 1
+                ? String(localized: "\(notes.count) 条批注")
+                : String(localized: "已摘录")
+        }()
+        return Button {
+            AppPreferences.shared.triggerSelectionHaptic()
+            inspectedNotes = ReadingParagraphNotesBundle(notes: notes)
+        } label: {
+            HStack(spacing: DS.Spacing.xs) {
+                Image(systemName: "note.text")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text(verbatim: labelText)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(DS.AccentTheme.teal.readableText)
+            .padding(.horizontal, DS.Spacing.sm)
+            .padding(.vertical, 6)
+            .frame(minHeight: DS.TouchTarget.minimum)
+            .background(DS.AccentTheme.teal.softFill, in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityIdentifier("reading.paragraphNotes.\(paragraphID)")
     }
 
     private func formatted(_ paragraph: BookReadingPage.Paragraph, chapterNotes: [ReadingAnnotation]) -> AttributedString {

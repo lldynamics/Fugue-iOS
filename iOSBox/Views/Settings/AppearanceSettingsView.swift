@@ -196,6 +196,8 @@ struct AppearanceSettingsView: View {
                 Text("前往系统设置可为本应用单独指定界面语言，分享扩展、小组件与快捷指令会自动同步。")
             }
 
+            WorkspacePresetPickerSection()
+
             Section {
                 Toggle("极简日常模式（界面减法）", isOn: $preferences.simpleDailyMode)
             } header: {
@@ -220,10 +222,12 @@ struct AppearanceSettingsView: View {
                 Toggle("思考完成后自动折叠思考链", isOn: $preferences.autoCollapseReasoning)
                 Toggle("操作与生成完成触感反馈", isOn: $preferences.hapticFeedbackEnabled)
                 Toggle("外接键盘按回车直接发送（Shift+回车换行）", isOn: $preferences.hardwareKeyboardReturnToSend)
+                Toggle("常规单聊跳过发送前确认", isOn: $preferences.skipRoutineSendReview)
+                    .accessibilityIdentifier("appearance.skipRoutineSendReview")
             } header: {
                 Text("消息与交互")
             } footer: {
-                Text("思考流式输出期间会显示限高实时预览窗；开启自动折叠后，正文开始输出时会自动收起思考过程。")
+                Text("思考流式输出期间会显示限高实时预览窗；开启自动折叠后，正文开始输出时会自动收起思考过程。开启「常规单聊跳过发送前确认」后，无外部联网、工具或预算告警的普通提问将直接发送，长按发送键仍可手动确认。")
             }
 
             Section {

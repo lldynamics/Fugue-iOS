@@ -169,6 +169,27 @@ extension MessageRowView {
                     .accessibilityLabel("复制纯文本")
                     .accessibilityValue(Text(verbatim: copiedToastText ?? ""))
                     .accessibilityIdentifier("reply.copy")
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = message.content
+                            triggerCopiedToast(String(localized: "已复制 Markdown"))
+                        } label: {
+                            Label("复制 Markdown 原文", systemImage: "doc.plaintext")
+                        }
+                        Button {
+                            UIPasteboard.general.string = PlainTextFormatter.format(message.content)
+                            triggerCopiedToast(String(localized: "已复制纯文本"))
+                        } label: {
+                            Label("复制纯文本", systemImage: "doc.on.doc")
+                        }
+                        Divider()
+                        MessageSpeakMenuButton(
+                            messageID: message.id,
+                            text: message.content,
+                            personaID: meta.groupMemberID,
+                            onToggleSpeak: actions.onToggleSpeak
+                        )
+                    }
                 }
 
                 if let quote = actions.onQuote, !message.content.isEmpty {
