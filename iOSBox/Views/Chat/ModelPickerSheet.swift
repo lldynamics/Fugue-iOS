@@ -35,6 +35,51 @@ enum ModelPricingDisplay {
     }
 }
 
+enum ModelPickerCapabilityFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case reasoning
+    case vision
+    case longContext
+    case starred
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return String(localized: "全部能力")
+        case .reasoning: return String(localized: "支持思考")
+        case .vision: return String(localized: "支持识图")
+        case .longContext: return String(localized: "长文本 200K+")
+        case .starred: return String(localized: "常用置顶")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "square.grid.2x2"
+        case .reasoning: return "brain"
+        case .vision: return "eye"
+        case .longContext: return "doc.text.magnifyingglass"
+        case .starred: return "star.fill"
+        }
+    }
+
+    func matches(spec: ModelSpec, providerBaseURL: String) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .reasoning:
+            return spec.supportsReasoning
+        case .vision:
+            return spec.supportsVision || spec.mediaCapabilities(baseURL: providerBaseURL)[.imageInput] == true
+        case .longContext:
+            return ContextWindowCatalog.contextLimit(for: spec.id) >= 200_000
+        case .starred:
+            return spec.isStarred
+        }
+    }
+}
+
 struct ModelPickerSheet: View {
     private typealias ModelEntry = (provider: ProviderConfig, spec: ModelSpec, target: ResolvedModelTarget)
 
@@ -60,6 +105,7 @@ struct ModelPickerSheet: View {
     @State private var verified: ResolvedModelTarget?
     @State private var selectionError: String?
     @State private var searchText: String = ""
+    @State private var capabilityFilter: ModelPickerCapabilityFilter = .all
     @State private var preferences = AppPreferences.shared
     @State private var configuredProviders: [ProviderConfig] = []
     @State private var pricingEntry: InspectedEntry?
@@ -82,12 +128,13 @@ struct ModelPickerSheet: View {
     var body: some View {
         let normalizedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isSearching = !normalizedQuery.isEmpty
-        let allEntries = isSearching ? [] : enabledEntries()
-        let favorites = isSearching ? [] : allEntries.filter { $0.spec.isStarred }
-        let recents = isSearching ? [] : recentEntries(from: allEntries, excluding: Set(favorites.map(\.target.id)))
+        let isFiltering = isSearching || capabilityFilter != .all
+        let allEntries = isFiltering ? [] : enabledEntries()
+        let favorites = isFiltering ? [] : allEntries.filter { $0.spec.isStarred }
+        let recents = isFiltering ? [] : recentEntries(from: allEntries, excluding: Set(favorites.map(\.target.id)))
         // Count each provider/model pair once, even if it also appears in a quick list.
         let unpricedCount = configuredProviders.reduce(0) { count, provider in
-            count + filterModels(provider.enabledModels, query: normalizedQuery)
+            count + filterModels(provider.enabledModels, query: normalizedQuery, providerBaseURL: provider.baseURL)
                 .filter { !ModelPricingDisplay.hasPriceLabel($0) }.count
         }
 
@@ -104,32 +151,54 @@ struct ModelPickerSheet: View {
                     .background(usesPhoneWorkspace ? DS.Surface.canvas : DS.Surface.grouped)
                 } else {
                     List {
-                        if !isSearching { recommendations }
-                        if isSearching && configuredProviders.allSatisfy({ filterModels($0.models.filter { $0.catalogStatus != .unlisted }, query: normalizedQuery).isEmpty }) {
+                        if capabilityFilter != .all {
+                            Section {
+                                HStack(spacing: DS.Spacing.sm) {
+                                    Label(capabilityFilter.title, systemImage: capabilityFilter.systemImage)
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(preferences.accentTheme.readableText)
+                                    Spacer()
+                                    Button("清除筛选") {
+                                        capabilityFilter = .all
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("modelPicker.clearFilter")
+                                }
+                            }
+                            .listRowBackground(preferences.accentTheme.softFill)
+                        }
+                        if !isFiltering { recommendations }
+                        if isFiltering && configuredProviders.allSatisfy({ filterModels($0.models.filter { $0.catalogStatus != .unlisted }, query: normalizedQuery, providerBaseURL: $0.baseURL).isEmpty }) {
                             Section {
                                 ContentUnavailableView {
                                     Label("没有匹配的模型", systemImage: "magnifyingglass")
                                 } description: {
-                                    Text("请尝试其他模型名称或 ID。")
+                                    Text(capabilityFilter == .all
+                                         ? String(localized: "请尝试其他模型名称或 ID。")
+                                         : String(localized: "当前筛选条件下没有可用模型，可切换或清除能力筛选。"))
                                 } actions: {
-                                    Button("清除搜索") { searchText = "" }
-                                        .buttonStyle(.bordered)
+                                    Button("清除搜索") {
+                                        searchText = ""
+                                        capabilityFilter = .all
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
                                 .accessibilityIdentifier("modelPicker.noMatches")
                             }
                         }
 
-                        if !isSearching && !favorites.isEmpty {
+                        if !isFiltering && !favorites.isEmpty {
                             quickAccessSection("常用置顶", systemImage: "star.fill", entries: favorites)
                         }
-                        if !isSearching && !recents.isEmpty {
+                        if !isFiltering && !recents.isEmpty {
                             quickAccessSection("最近使用", systemImage: "clock.arrow.circlepath", entries: recents)
                         }
 
                         ForEach(configuredProviders) { provider in
-                            let filteredModels = filterModels(provider.enabledModels, query: normalizedQuery)
-                            let discoverable = filterModels(provider.models.filter { !$0.isEnabled && $0.catalogStatus != .unlisted }, query: normalizedQuery)
-                            if !filteredModels.isEmpty || !discoverable.isEmpty || !isSearching {
+                            let filteredModels = filterModels(provider.enabledModels, query: normalizedQuery, providerBaseURL: provider.baseURL)
+                            let discoverable = filterModels(provider.models.filter { !$0.isEnabled && $0.catalogStatus != .unlisted }, query: normalizedQuery, providerBaseURL: provider.baseURL)
+                            if !filteredModels.isEmpty || !discoverable.isEmpty || !isFiltering {
                                 Section {
                                     if filteredModels.isEmpty && discoverable.isEmpty {
                                         Text("暂无可选模型，请刷新列表。").foregroundStyle(DS.Surface.inkSecondary)
@@ -139,7 +208,7 @@ struct ModelPickerSheet: View {
                                         modelRow(target: target, spec: spec, provider: provider, showProviderSubtitle: false)
                                     }
                                     if !discoverable.isEmpty {
-                                        if isSearching || filteredModels.isEmpty {
+                                        if isFiltering || filteredModels.isEmpty {
                                             discoveredRows(discoverable, provider: provider)
                                         } else {
                                             DisclosureGroup("更多可启用模型（\(discoverable.count)）") {
@@ -189,7 +258,7 @@ struct ModelPickerSheet: View {
                                 .listRowBackground(Color.clear)
                                 .accessibilityIdentifier("modelPicker.missingPrices")
                         }
-                        if !isSearching {
+                        if !isFiltering {
                             pricingHelp.listRowBackground(DS.Surface.card)
                         }
                     }
@@ -205,7 +274,30 @@ struct ModelPickerSheet: View {
                     Button("关闭") { dismiss() }
                 }
                 if !configuredProviders.isEmpty {
-                    ToolbarItem(placement: .primaryAction) {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Menu {
+                            ForEach(ModelPickerCapabilityFilter.allCases) { filter in
+                                Button {
+                                    capabilityFilter = filter
+                                    preferences.triggerSelectionHaptic()
+                                } label: {
+                                    if capabilityFilter == filter {
+                                        Label(filter.title, systemImage: "checkmark")
+                                    } else {
+                                        Label(filter.title, systemImage: filter.systemImage)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(
+                                capabilityFilter == .all ? String(localized: "按能力筛选") : capabilityFilter.title,
+                                systemImage: capabilityFilter == .all
+                                    ? "line.3.horizontal.decrease.circle"
+                                    : "line.3.horizontal.decrease.circle.fill"
+                            )
+                        }
+                        .accessibilityIdentifier("modelPicker.capabilityFilter")
+
                         configureButton
                     }
                 }
@@ -468,8 +560,11 @@ struct ModelPickerSheet: View {
         preferences.triggerSelectionHaptic()
     }
 
-    private func filterModels(_ models: [ModelSpec], query: String) -> [ModelSpec] {
-        guard !query.isEmpty else { return models }
-        return models.filter { $0.id.lowercased().contains(query) || $0.displayName.lowercased().contains(query) }
+    private func filterModels(_ models: [ModelSpec], query: String, providerBaseURL: String) -> [ModelSpec] {
+        models.filter { spec in
+            guard capabilityFilter.matches(spec: spec, providerBaseURL: providerBaseURL) else { return false }
+            guard !query.isEmpty else { return true }
+            return spec.id.lowercased().contains(query) || spec.displayName.lowercased().contains(query)
+        }
     }
 }

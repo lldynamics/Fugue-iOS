@@ -12,6 +12,7 @@ struct ConversationExportSheet: View {
     @State private var previewURL: URL?
     @State private var error: String?
     @State private var preparing = false
+    @State private var copiedMarkdown = false
 
     enum Format: CaseIterable { case markdown, pdf }
 
@@ -87,22 +88,40 @@ struct ConversationExportSheet: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 0) {
                     Divider()
-                    Button {
-                        Task { await preparePreview() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if preparing {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "doc.text.magnifyingglass")
+                    HStack(spacing: DS.Spacing.sm) {
+                        if format == .markdown {
+                            Button {
+                                copyMarkdownDirectly(ids: selectedIDs)
+                            } label: {
+                                Label(
+                                    copiedMarkdown ? String(localized: "已复制") : String(localized: "复制"),
+                                    systemImage: copiedMarkdown ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(.subheadline.weight(.medium))
+                                .frame(minHeight: DS.TouchTarget.minimum)
                             }
-                            Text(preparing ? String(localized: "正在准备预览…") : String(localized: "预览导出文件"))
-                                .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .disabled(preparing || exportableMessages.isEmpty || selectedIDs?.isEmpty == true)
+                            .accessibilityIdentifier("export.copyMarkdown")
                         }
-                        .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+
+                        Button {
+                            Task { await preparePreview() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if preparing {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                }
+                                Text(preparing ? String(localized: "正在准备预览…") : String(localized: "预览导出文件"))
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: DS.TouchTarget.minimum)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(preparing || exportableMessages.isEmpty || selectedIDs?.isEmpty == true)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(preparing || exportableMessages.isEmpty || selectedIDs?.isEmpty == true)
                     .padding(.horizontal, DS.Spacing.lg)
                     .padding(.vertical, DS.Spacing.sm)
                 }
@@ -119,6 +138,19 @@ struct ConversationExportSheet: View {
                     iOSBoxApp.cleanupExpiredTemporaryExports()
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func copyMarkdownDirectly(ids: Set<UUID>?) {
+        var selection = options
+        selection.messageIDs = ids
+        UIPasteboard.general.string = ConversationExporter.makeMarkdown(for: conversation, options: selection)
+        AppPreferences.shared.triggerLightHaptic()
+        copiedMarkdown = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            copiedMarkdown = false
         }
     }
 

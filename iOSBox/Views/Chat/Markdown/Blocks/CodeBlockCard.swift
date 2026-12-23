@@ -1,6 +1,23 @@
 import SwiftUI
 import UIKit
 
+struct CodeBlockDisplayOptions {
+    var wrapLines = false
+    private var numbersRequested: Bool
+
+    init(showLineNumbers: Bool) {
+        numbersRequested = showLineNumbers
+    }
+
+    var showsLineNumbers: Bool { numbersRequested && !wrapLines }
+
+    mutating func toggleLineNumbers() {
+        // Toggle the visible state, even when wrapping temporarily hides numbers.
+        numbersRequested = !showsLineNumbers
+        wrapLines = false
+    }
+}
+
 struct CodeBlockCard: View {
     static let lineNumberColor = DS.Surface.inputHint
     let language: String
@@ -15,7 +32,7 @@ struct CodeBlockCard: View {
         activeDockedSource?.language == language && activeDockedSource?.code == code
     }
     @Environment(\.openDetachedArtifactWindow) private var openDetachedArtifactWindow
-    @State private var showLineNumbers = AppPreferences.shared.codeDefaultLineNumbers
+    @State private var display = CodeBlockDisplayOptions(showLineNumbers: AppPreferences.shared.codeDefaultLineNumbers)
     @State private var isExpanded = false
     @State private var showArtifactPreview = false
     @State private var showInlinePreview = false
@@ -30,6 +47,8 @@ struct CodeBlockCard: View {
     }
 
     var body: some View {
+        let showLineNumbers = display.showsLineNumbers
+        let wrapLines = display.wrapLines
         let lines = cacheable || showLineNumbers ? CodeBlockLines(code) : nil
         let isLongCode = cacheable && lines?.isLong == true
         let collapsed = isLongCode && !isExpanded
@@ -88,7 +107,22 @@ struct CodeBlockCard: View {
                 Spacer(minLength: 0)
 
                 Button {
-                    showLineNumbers.toggle()
+                    display.wrapLines.toggle()
+                } label: {
+                    MarkdownChromeChip(
+                        icon: "arrow.turn.down.left",
+                        foreground: wrapLines ? DS.AccentTheme.graphite.solidForeground : DS.Surface.inkSecondary,
+                        fill: wrapLines ? DS.AccentTheme.graphite.solidFill : DS.Surface.card
+                    )
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .accessibilityLabel("自动换行")
+                .accessibilityIdentifier("codeBlock.wrapLines")
+                .accessibilityAddTraits(wrapLines ? .isSelected : [])
+
+                Button {
+                    display.toggleLineNumbers()
                 } label: {
                     MarkdownChromeChip(
                         icon: showLineNumbers ? "list.number" : "number",
@@ -109,8 +143,15 @@ struct CodeBlockCard: View {
             .contextMenu {
                 Button {
                     UIPasteboard.general.string = code
+                    AppPreferences.shared.triggerLightHaptic()
                 } label: {
                     Label("复制代码", systemImage: "doc.on.doc")
+                }
+                Button {
+                    display.wrapLines.toggle()
+                } label: {
+                    Label(wrapLines ? String(localized: "取消自动换行") : String(localized: "开启自动换行"),
+                          systemImage: "arrow.turn.down.left")
                 }
                 if ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
                     if let openDockedArtifact {
@@ -142,25 +183,35 @@ struct CodeBlockCard: View {
             } else if showInlinePreview && !isDockedHere && ArtifactDocumentBuilder.isPreviewable(language: language) && cacheable {
                 LimitedInlineArtifactPreview(language: language, code: code)
             } else {
-                MarkdownHorizontalScroll {
-                    HStack(alignment: .top, spacing: 10) {
-                        if showLineNumbers, let lines {
-                            let visibleCount = collapsed ? CodeBlockLines.previewCount : lines.count
-                            Text((1...visibleCount).map(String.init).joined(separator: "\n"))
-                                .foregroundStyle(Self.lineNumberColor)
-                                .multilineTextAlignment(.trailing)
-                                .padding(.trailing, 8)
-                                .overlay(alignment: .trailing) {
-                                    DS.Surface.strongBorder.frame(width: 1).accessibilityHidden(true)
-                                }
-                        }
+                if wrapLines {
+                    HighlightedCode(code: displayCode, language: language, cacheable: cacheable)
+                        .textSelection(.enabled)
+                        .font(.footnote.monospaced())
+                        .lineSpacing(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(12)
+                } else {
+                    MarkdownHorizontalScroll {
+                        HStack(alignment: .top, spacing: 10) {
+                            if showLineNumbers, let lines {
+                                let visibleCount = collapsed ? CodeBlockLines.previewCount : lines.count
+                                Text((1...visibleCount).map(String.init).joined(separator: "\n"))
+                                    .foregroundStyle(Self.lineNumberColor)
+                                    .multilineTextAlignment(.trailing)
+                                    .padding(.trailing, 8)
+                                    .overlay(alignment: .trailing) {
+                                        DS.Surface.strongBorder.frame(width: 1).accessibilityHidden(true)
+                                    }
+                            }
 
-                        HighlightedCode(code: displayCode, language: language, cacheable: cacheable)
-                            .textSelection(.enabled)
+                            HighlightedCode(code: displayCode, language: language, cacheable: cacheable)
+                                .textSelection(.enabled)
+                        }
+                        .font(.footnote.monospaced())
+                        .lineSpacing(3)
+                        .padding(12)
                     }
-                    .font(.footnote.monospaced())
-                    .lineSpacing(3)
-                    .padding(12)
                 }
 
                 if isLongCode, let lines {

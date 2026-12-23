@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Share spare width equally across columns without shrinking a wide table.
 struct MarkdownTableColumns {
@@ -27,13 +28,37 @@ struct MarkdownTableView: View {
         let widths = table.estimatedColumnWidths(pointSize: cellSize)
         let columns = MarkdownTableColumns(widths: widths, dividerWidth: pixelLength)
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Image(systemName: "tablecells")
                     .font(.caption2)
                     .foregroundStyle(DS.Surface.inkSecondary)
                     .accessibilityHidden(true)
+                Text(verbatim: "\(table.rows.count) × \(table.columnCount)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(DS.Surface.inkSecondary)
+                    .accessibilityLabel(Text("\(table.rows.count) 行 \(table.columnCount) 列"))
                 Spacer()
                 MarkdownCopyButton(text: self.table.toTSV(), idleTitle: String(localized: "复制表格"))
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = table.toTSV()
+                            AppPreferences.shared.triggerLightHaptic()
+                        } label: {
+                            Label("复制为表格 (TSV)", systemImage: "tablecells")
+                        }
+                        Button {
+                            UIPasteboard.general.string = table.toMarkdown()
+                            AppPreferences.shared.triggerLightHaptic()
+                        } label: {
+                            Label("复制为 Markdown", systemImage: "doc.plaintext")
+                        }
+                        Button {
+                            UIPasteboard.general.string = table.toCSV()
+                            AppPreferences.shared.triggerLightHaptic()
+                        } label: {
+                            Label("复制为 CSV", systemImage: "doc.text")
+                        }
+                    }
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)

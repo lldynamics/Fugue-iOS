@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import FuguePersistence
 
@@ -164,6 +165,7 @@ struct ReadingNotesView: View {
     @State private var removal: ReadingAnnotation.Snapshot?
     @State private var error: String?
     @State private var exportDocument: ReadingNotesDocument?
+    @State private var copiedAllMarkdown = false
     @State private var searchQuery = ""
     @State private var onlyWithNotes = false
 
@@ -232,7 +234,24 @@ struct ReadingNotesView: View {
         .navigationTitle("阅读笔记")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    UIPasteboard.general.string = ReadingAnnotation.markdown(entries.map(\.snapshot))
+                    AppPreferences.shared.triggerLightHaptic()
+                    copiedAllMarkdown = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.8))
+                        copiedAllMarkdown = false
+                    }
+                } label: {
+                    Label(
+                        copiedAllMarkdown ? String(localized: "已复制") : String(localized: "复制 Markdown"),
+                        systemImage: copiedAllMarkdown ? "checkmark" : "doc.on.doc"
+                    )
+                }
+                .disabled(entries.isEmpty)
+                .accessibilityIdentifier("readingNotes.copyMarkdown")
+
                 Button {
                     exportDocument = ReadingNotesDocument(markdown: ReadingAnnotation.markdown(entries.map(\.snapshot)))
                 } label: { Label("导出 Markdown", systemImage: "square.and.arrow.up") }

@@ -21,6 +21,8 @@ struct NativePDFReaderView: View {
     @State private var selectionNormalizedRect: CGRect?
     @State private var dragOrigin: CGPoint?
     @State private var captureFeedback: String?
+    @State private var showsPageJump = false
+    @State private var pageJumpInput = ""
 
     private var maxAllowedPageIndex: Int {
         guard totalPages > 0 else { return 0 }
@@ -123,6 +125,11 @@ struct NativePDFReaderView: View {
                 selectionNormalizedRect = nil
                 dragOrigin = nil
             }
+            .onChange(of: currentPageIndex) {
+                selectionNormalizedRect = nil
+                dragOrigin = nil
+                captureFeedback = nil
+            }
 
             Divider()
 
@@ -140,15 +147,51 @@ struct NativePDFReaderView: View {
                 .disabled(range.lowerBound <= 0)
                 .accessibilityLabel("上一页")
 
-                Group {
-                    if range.lowerBound < range.upperBound {
-                        Text("第 \(range.lowerBound + 1)–\(range.upperBound + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
-                    } else {
-                        Text("第 \(range.lowerBound + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
+                Button {
+                    pageJumpInput = "\(range.lowerBound + 1)"
+                    showsPageJump = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Group {
+                            if range.lowerBound < range.upperBound {
+                                Text("第 \(range.lowerBound + 1)–\(range.upperBound + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
+                            } else {
+                                Text("第 \(range.lowerBound + 1) / \(max(1, maxAllowedPageIndex + 1)) 页")
+                            }
+                        }
+                        if maxAllowedPageIndex > 0 {
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2)
+                        }
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(maxAllowedPageIndex == 0)
+                .accessibilityIdentifier("pdfReader.jumpPage")
+                .accessibilityLabel(Text("跳转到指定页，当前第 \(range.lowerBound + 1) 页，共 \(max(1, maxAllowedPageIndex + 1)) 页"))
+                .contextMenu {
+                    if maxAllowedPageIndex > 0 {
+                        Button("第一页") { currentPageIndex = 0 }
+                        if maxAllowedPageIndex >= 3 {
+                            Button("25% 处（第 \(maxAllowedPageIndex / 4 + 1) 页）") {
+                                currentPageIndex = maxAllowedPageIndex / 4
+                            }
+                            Button("50% 处（第 \(maxAllowedPageIndex / 2 + 1) 页）") {
+                                currentPageIndex = maxAllowedPageIndex / 2
+                            }
+                            Button("75% 处（第 \((maxAllowedPageIndex * 3) / 4 + 1) 页）") {
+                                currentPageIndex = (maxAllowedPageIndex * 3) / 4
+                            }
+                        }
+                        Button("最后一页（第 \(maxAllowedPageIndex + 1) 页）") {
+                            currentPageIndex = maxAllowedPageIndex
+                        }
                     }
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
 
                 Button {
                     currentPageIndex = NativePDFSpreadNavigation.nextPage(
@@ -183,6 +226,24 @@ struct NativePDFReaderView: View {
                         .disabled((selectionNormalizedRect?.width ?? 0) < 0.02 || (selectionNormalizedRect?.height ?? 0) < 0.02)
                     } else {
                         Button {
+                            captureFeedback = nil
+                            captureFullPage()
+                        } label: {
+                            if viewportWidth > 0 && viewportWidth < 430 {
+                                Image(systemName: "doc.viewfinder")
+                                    .font(.caption.weight(.medium))
+                                    .frame(minWidth: 28, minHeight: 24)
+                            } else {
+                                Label("整页提问", systemImage: "doc.viewfinder")
+                                    .font(.caption.weight(.medium))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityLabel(Text("整页截图提问"))
+                        .accessibilityIdentifier("pdfReader.capturePage")
+
+                        Button {
                             selectionNormalizedRect = nil
                             captureFeedback = nil
                             isSelectingRegion = true
@@ -207,6 +268,19 @@ struct NativePDFReaderView: View {
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 4)
             }
+        }
+        .alert("跳转到指定页", isPresented: $showsPageJump) {
+            TextField("输入页码（1–\(max(1, maxAllowedPageIndex + 1))）", text: $pageJumpInput)
+                .keyboardType(.numberPad)
+            Button("跳转") {
+                if let target = NativePDFPageJumpParser.parsePageIndex(pageJumpInput, maxPage: maxAllowedPageIndex) {
+                    currentPageIndex = target
+                    AppPreferences.shared.triggerSelectionHaptic()
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前可浏览范围：第 1 至第 \(max(1, maxAllowedPageIndex + 1)) 页。")
         }
     }
 
@@ -244,6 +318,44 @@ struct NativePDFReaderView: View {
         isSelectingRegion = false
         selectionNormalizedRect = nil
         onCaptureImage?(attachment)
+    }
+
+    private func captureFullPage() {
+        let clampedPage = min(max(0, currentPageIndex), maxAllowedPageIndex)
+        guard let image = BookPDFSourceStore.renderCroppedRegion(
+            pdfURL: pdfURL,
+            pageIndex: clampedPage,
+            normalizedRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            scale: 2.0
+        ),
+        let attachment = AttachmentProcessor.processImage(
+            image,
+            fileName: "\(bookTitle)-p\(clampedPage + 1).jpg",
+            quality: .high
+        ) else {
+            captureFeedback = String(localized: "整页截图失败，请稍后重试。")
+            return
+        }
+        AppPreferences.shared.triggerLightHaptic()
+        onCaptureImage?(attachment)
+    }
+}
+
+enum NativePDFPageJumpParser {
+    /// Parses a 1-indexed user page number (supporting Arabic and full-width digits)
+    /// into a clamped 0-indexed page number within `0...max(0, maxPage)`.
+    static func parsePageIndex(_ input: String, maxPage: Int) -> Int? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = String(trimmed.unicodeScalars.map { scalar -> Character in
+            if scalar.value >= 0xFF10 && scalar.value <= 0xFF19,
+               let ascii = UnicodeScalar(scalar.value - 0xFF10 + 0x30) {
+                return Character(ascii)
+            }
+            return Character(scalar)
+        })
+        guard let oneIndexed = Int(normalized), oneIndexed >= 1 else { return nil }
+        return min(max(0, oneIndexed - 1), max(0, maxPage))
     }
 }
 

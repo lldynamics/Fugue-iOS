@@ -484,4 +484,102 @@ final class ReaderVoicePadEfficiencyTests: XCTestCase {
             canSend: true, isAppActive: true, isLocked: true
         ))
     }
+
+    // MARK: - Code/Table, PDF Jump & Model Capability Filter
+
+    func testRequestingLineNumbersWhileWrappedAlwaysShowsThem() {
+        for initiallyNumbered in [true, false] {
+            var display = CodeBlockDisplayOptions(showLineNumbers: initiallyNumbered)
+            display.wrapLines = true
+            XCTAssertFalse(display.showsLineNumbers)
+            display.wrapLines = false
+            XCTAssertEqual(display.showsLineNumbers, initiallyNumbered)
+            display.wrapLines = true
+            display.toggleLineNumbers()
+            XCTAssertTrue(display.showsLineNumbers)
+            XCTAssertFalse(display.wrapLines)
+            display.toggleLineNumbers()
+            XCTAssertFalse(display.showsLineNumbers)
+        }
+    }
+
+    func testCSVQuotesWindowsNewlinesAndKeepsNumericCellsNumeric() {
+        let table = MarkdownTable(header: ["value"], alignments: [], rows: [
+            ["first\r\nsecond"], ["\n  =1+2"], ["-12.5"]
+        ])
+        XCTAssertEqual(table.toCSV(), "value\n\"first\r\nsecond\"\n\"'\n  =1+2\"\n-12.5")
+        XCTAssertTrue(table.toTSV().hasSuffix("\n-12.5"))
+    }
+
+    func testMarkdownTableCSVAndMarkdownExport() {
+        let table = MarkdownTable(
+            header: ["项目", "说明 | 备注", "金额"],
+            alignments: [.leading, .center, .trailing],
+            rows: [
+                ["基础, \"A\"", "=SUM(A1:A2)", "42"],
+                ["短行"]
+            ]
+        )
+
+        let csv = table.toCSV()
+        XCTAssertEqual(
+            csv,
+            "项目,说明 | 备注,金额\n\"基础, \"\"A\"\"\",'=SUM(A1:A2),42\n短行,,"
+        )
+
+        let markdown = table.toMarkdown()
+        XCTAssertEqual(
+            markdown,
+            """
+            | 项目 | 说明 \\| 备注 | 金额 |
+            | --- | :---: | ---: |
+            | 基础, "A" | =SUM(A1:A2) | 42 |
+            | 短行 |  |  |
+            """
+        )
+    }
+
+    func testNativePDFPageJumpParserClampsAndNormalizesDigits() {
+        XCTAssertEqual(NativePDFPageJumpParser.parsePageIndex("1", maxPage: 9), 0)
+        XCTAssertEqual(NativePDFPageJumpParser.parsePageIndex("  １２ ", maxPage: 19), 11)
+        // Clamps above anti-spoiler maxPage rather than bypassing it.
+        XCTAssertEqual(NativePDFPageJumpParser.parsePageIndex("999", maxPage: 4), 4)
+        XCTAssertNil(NativePDFPageJumpParser.parsePageIndex("0", maxPage: 9))
+        XCTAssertNil(NativePDFPageJumpParser.parsePageIndex("-3", maxPage: 9))
+        XCTAssertNil(NativePDFPageJumpParser.parsePageIndex("abc", maxPage: 9))
+        XCTAssertNil(NativePDFPageJumpParser.parsePageIndex("   ", maxPage: 9))
+    }
+
+    func testModelPickerCapabilityFilterMatchesExpectedCapabilities() {
+        var reasoningVision = ModelSpec(
+            id: "claude-sonnet-4-5",
+            displayName: "Claude Sonnet 4.5",
+            supportsVision: true,
+            supportsReasoning: true
+        )
+        reasoningVision.isStarred = true
+
+        let textOnly = ModelSpec(
+            id: "local-tiny-7b",
+            displayName: "Local Tiny 7B",
+            supportsVision: false,
+            supportsReasoning: false
+        )
+
+        let baseURL = "https://api.anthropic.com/v1"
+        XCTAssertTrue(ModelPickerCapabilityFilter.all.matches(spec: textOnly, providerBaseURL: baseURL))
+        XCTAssertTrue(ModelPickerCapabilityFilter.reasoning.matches(spec: reasoningVision, providerBaseURL: baseURL))
+        XCTAssertFalse(ModelPickerCapabilityFilter.reasoning.matches(spec: textOnly, providerBaseURL: baseURL))
+        XCTAssertTrue(ModelPickerCapabilityFilter.vision.matches(spec: reasoningVision, providerBaseURL: baseURL))
+        XCTAssertFalse(ModelPickerCapabilityFilter.vision.matches(spec: textOnly, providerBaseURL: baseURL))
+        var reported = textOnly
+        reported.reportedMedia = ModelMediaCapabilities(inputs: ["text"])
+        XCTAssertFalse(ModelPickerCapabilityFilter.vision.matches(spec: reported, providerBaseURL: baseURL))
+        reported.reportedMedia = ModelMediaCapabilities(inputs: ["text", "image"])
+        XCTAssertTrue(ModelPickerCapabilityFilter.vision.matches(spec: reported, providerBaseURL: baseURL))
+        XCTAssertTrue(ModelPickerCapabilityFilter.longContext.matches(spec: reasoningVision, providerBaseURL: baseURL))
+        XCTAssertFalse(ModelPickerCapabilityFilter.longContext.matches(spec: textOnly, providerBaseURL: baseURL))
+        XCTAssertTrue(ModelPickerCapabilityFilter.starred.matches(spec: reasoningVision, providerBaseURL: baseURL))
+        XCTAssertFalse(ModelPickerCapabilityFilter.starred.matches(spec: textOnly, providerBaseURL: baseURL))
+    }
 }

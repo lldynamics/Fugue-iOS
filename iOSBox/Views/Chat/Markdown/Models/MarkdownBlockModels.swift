@@ -63,12 +63,57 @@ struct MarkdownTable: Equatable {
         ([header] + rows).map { row in
             row.map { value in
                 let flat = value.components(separatedBy: .newlines).joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
-                if let first = flat.trimmingCharacters(in: .whitespaces).first, "=+-@".contains(first), Double(flat) == nil {
-                    return "'" + flat
-                }
-                return flat
+                return Self.neutralizeFormulaPrefix(flat)
             }.joined(separator: "\t")
         }.joined(separator: "\n")
+    }
+
+    func toCSV() -> String {
+        let count = columnCount
+        return ([header] + rows).map { row in
+            (0..<count).map { column in
+                let raw = column < row.count ? row[column] : ""
+                let safe = Self.neutralizeFormulaPrefix(raw)
+                // Swift treats a CRLF pair as one Character.
+                if safe.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) {
+                    return "\"\(safe.replacingOccurrences(of: "\"", with: "\"\""))\""
+                }
+                return safe
+            }.joined(separator: ",")
+        }.joined(separator: "\n")
+    }
+
+    func toMarkdown() -> String {
+        let count = columnCount
+        guard count > 0 else { return "" }
+        func escapeCell(_ text: String) -> String {
+            text.components(separatedBy: .newlines)
+                .joined(separator: " ")
+                .replacingOccurrences(of: "|", with: "\\|")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        func formatRow(_ cells: [String]) -> String {
+            let padded = (0..<count).map { index in
+                index < cells.count ? escapeCell(cells[index]) : ""
+            }
+            return "| " + padded.joined(separator: " | ") + " |"
+        }
+        let separator = "| " + (0..<count).map { index -> String in
+            switch alignment(of: index) {
+            case .leading: return "---"
+            case .center: return ":---:"
+            case .trailing: return "---:"
+            }
+        }.joined(separator: " | ") + " |"
+        return ([formatRow(header), separator] + rows.map(formatRow)).joined(separator: "\n")
+    }
+
+    private static func neutralizeFormulaPrefix(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = trimmed.first, "=+-@".contains(first), Double(trimmed)?.isFinite != true {
+            return "'" + value
+        }
+        return value
     }
 }
 
